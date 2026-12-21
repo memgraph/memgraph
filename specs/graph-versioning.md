@@ -48,8 +48,8 @@ query skips row 3. Row 7 is checked only at startup.
 |---|---|---|
 | 1 | Enterprise build (versioning is compiled only under `MG_ENTERPRISE`) | `Query is part of the Enterprise feature. In order to run it, you need an Enterprise license.` |
 | 2 | Started with `--experimental-enabled=versioning` (startup-only) | `Graph versioning is disabled. Start Memgraph with --experimental-enabled=versioning to use branch queries.` for every branch query (§8) |
-| 3 | Valid Memgraph Enterprise license (runtime check) | Without it branches are read-only and droppable (§10); `CREATE BRANCH` and branch writes fail with `Graph versioning is an enterprise feature. A valid Memgraph Enterprise License is required.` |
-| 4 | The database runs in `IN_MEMORY_TRANSACTIONAL` | `Graph versioning requires IN_MEMORY_TRANSACTIONAL storage mode. It is not available in IN_MEMORY_ANALYTICAL or ON_DISK_TRANSACTIONAL.` |
+| 3 | Valid Memgraph Enterprise license | Without it at startup the database's branches are unavailable; lost at runtime, branches are read-only and droppable (§10). `CREATE BRANCH` and branch writes fail with `Graph versioning is an enterprise feature. A valid Memgraph Enterprise License is required.` |
+| 4 | The database runs in `IN_MEMORY_TRANSACTIONAL` | `Graph versioning requires IN_MEMORY_TRANSACTIONAL storage mode. It is not available in IN_MEMORY_ANALYTICAL.` |
 | 5 | The instance is MAIN | `Graph Versioning branches are not supported with replication in v1: branch operations are refused on a REPLICA. Run them on the MAIN instance.` |
 | 6 | The database started in `IN_MEMORY_TRANSACTIONAL` | `Graph versioning is not available for this database: it did not start in IN_MEMORY_TRANSACTIONAL storage mode.` (§8) |
 | 7 | Durability: WAL on (`--storage-wal-enabled=true`, i.e. `PERIODIC_SNAPSHOT_WITH_WAL`) **and** `--data-recovery-on-startup=true` | With the flag on, Memgraph does not start when WAL or recovery on startup is off or the startup storage mode is not `IN_MEMORY_TRANSACTIONAL`; the log gives the row 4 text, or `Graph versioning requires the WAL (PERIODIC_SNAPSHOT_WITH_WAL) and --data-recovery-on-startup=true.`, followed by ` Memgraph does not start with --experimental-enabled=versioning and these settings: change them, or start without the flag.` Every database uses the startup durability settings, so no query checks this row. |
@@ -69,10 +69,9 @@ queries do.
 | Query | Effect | Privilege | Errors (besides §3 and name rules) |
 |---|---|---|---|
 | `CREATE BRANCH <b>` | Forks the current database's `main` at its latest commit. The session does not switch. Issued from a branch, it still forks from `main`. Result: no rows. | `BRANCH_EDIT` | `Branch '<b>' already exists.`; `Cannot persist the branch registry: …` (nothing created) |
-| `DROP BRANCH <b>` | Discards the branch: its changes, files and fork pin. If **this** session is on `<b>`, it moves to `main` once the drop succeeded. "In use" means any other session attached to `<b>`: running or idle, a Bolt-pinned pooled connection, or an in-flight `USING BRANCH`. | `BRANCH_EDIT` | `Branch '<b>' does not exist.` (also for `main`); `Cannot drop branch '<b>': it is in use by another session. Use DROP BRANCH '<b>' FORCE.`; `Cannot persist the branch registry: …` (branch kept) |
-| `DROP BRANCH <b> FORCE` | Drops the branch first, then terminates the running transactions of every other session on `<b>` (best effort, as `DROP DATABASE … FORCE`). A transaction that cannot be terminated keeps running on its open view. Sessions are not closed: an idle session on `<b>` stays attached, and its next statement gets the dead-branch error (§5.3) until it switches away or disconnects. | `BRANCH_EDIT` and `TRANSACTION_MANAGEMENT` | `Branch '<b>' does not exist.` |
+| `DROP BRANCH <b>` | Discards the branch at once: its changes, files and fork pin. It never waits and never refuses a branch in use (as `DROP DATABASE … FORCE`); there is no `FORCE` option. If **this** session is on `<b>`, it moves to `main` once the drop succeeded (a Bolt-pinned session does not, §5.3). Other sessions on `<b>` are not terminated: their next query gets the dead-branch error (§5.3). A transaction open on `<b>` still commits or rolls back, but its writes are discarded with the branch. Files and the fork pin are freed when the last session or transaction holding the branch lets go (§7). | `BRANCH_EDIT` | `Branch '<b>' does not exist.` (also for `main`); `Cannot persist the branch registry: …` (branch kept) |
 | `USE BRANCH <b>` | Switches this session to `<b>` (or back with `USE BRANCH main`) until the next `USE BRANCH`, a `USE DATABASE` to another database, or disconnect. Result: one `STATUS` row, `Using branch <b>` or `Already using branch <b>`. | `BRANCH_USE`, except `USE BRANCH main` (§4.2) | `Branch '<b>' does not exist.` (session stays where it was); `Branch switching is prohibited if the session explicitly defines the database.` (Bolt `db` pin, §4.3) |
-| `USING BRANCH <b> <query>` | Runs one autocommit query on `<b>` (any branch or `main`). The session's current branch is unchanged. Combinable with other `USING` directives. Honoured under `EXPLAIN`/`PROFILE`. | `BRANCH_USE` (not for `main`), plus the query's own privileges | `Branch '<b>' does not exist.`; inside `BEGIN`: `USING BRANCH is not allowed inside an explicit transaction.`; `Branch can be set only once in the USING statement.`; on a subquery: `USING BRANCH applies to a whole query, not to a subquery.` |
+| `USING BRANCH <b> <query>` | Runs one autocommit Cypher query on `<b>` (any branch or `main`); like other `USING` directives it does not apply to `SHOW …` and other non-Cypher statements. The session's current branch is unchanged. Combinable with other `USING` directives. Honoured under `EXPLAIN`/`PROFILE`. | `BRANCH_USE` (not for `main`), plus the query's own privileges | `Branch '<b>' does not exist.`; inside `BEGIN`: `USING BRANCH is not allowed inside an explicit transaction.`; `Branch can be set only once in the USING statement.`; on a subquery: `USING BRANCH applies to a whole query, not to a subquery.` |
 | `SHOW BRANCHES [FOR DATABASE <db>]` | Lists `main` and every branch of the current database (or `<db>`). Columns below. | `BRANCH_USE`, authorised against the **listed** database | Unknown `<db>`: standard error |
 | `SHOW BRANCH [<b>]` | One row: the session's current branch, or `<b>`. Same columns. | `BRANCH_USE` | `Branch '<b>' does not exist.`; session on a dropped branch: dead-branch error (§5.3) |
 | Bolt `db="<database>@<b>"` | Runs the transaction on `<b>` of `<database>` (§4.3). `db="<database>"` means `main`. | `BRANCH_USE` when `<b>` is not `main` | `Branch '<b>' does not exist.` on BEGIN/RUN |
@@ -96,12 +95,11 @@ branch's in-memory structures are not built, §5.1, or the branch is unavailable
 pin, and the history it retains on main, restart from startup, while `age_seconds` still counts
 from creation, so it then overstates how long the pin has been held.
 
-**Name rules** (`CREATE`): 1–63 characters; letters, digits, `.`, `_`, `-`; start and end with a
-letter or digit; `main` is reserved. Errors: `Branch name must not be empty.`,
-`'main' is a reserved branch name.`, `Branch name must be at most 63 characters.`,
-`Branch name must not contain '@': it names a branch as <database>@<branch>.`,
-`Branch name may contain only letters, digits, '.', '_' and '-'.`,
-`Branch name must start and end with an alphanumeric character.`
+**Name rules** (`CREATE`): the database-name rule (1–63 bytes, no control characters, no leading
+or trailing space), plus no `@`; `main` is reserved. Errors:
+`Invalid branch name: a name must be 1-63 bytes long, contain no control characters, and not start or end with a space.`,
+`'main' is a reserved branch name.`,
+`Branch name must not contain '@': it names a branch as <database>@<branch>.`
 Names are unique among a database's live branches; a dropped branch's name can be reused.
 
 **Database names and `@`.** `@` is reserved for `<database>@<branch>` only while
@@ -119,11 +117,16 @@ change.
 `Branch '<b>' is unavailable: <reason>. Its files were left as they are in '<dir>'. To bring it back, restore them from a backup and restart Memgraph; to remove the branch and its files, run DROP BRANCH '<b>'.`
 `SHOW BRANCH[ES]` lists it with `status` `unavailable`; `DROP BRANCH` works.
 
-**Keywords.** New keyword: `BRANCH` (and `BRANCHES`). `USE`, `USING`, `SHOW`, `CREATE`, `DROP`,
-`FORCE` already exist. A keyword must be reserved only when the parser cannot tell it from an
+**Keywords.** New keyword: `BRANCH` (and `BRANCHES`). `USE`, `USING`, `SHOW`, `CREATE`, `DROP`
+already exist. A keyword must be reserved only when the parser cannot tell it from an
 identifier in some position. Every new rule starts with a fixed prefix (`CREATE BRANCH`,
 `USE BRANCH`, `USING BRANCH`, …), so `BRANCH` and `BRANCHES` are added to the non-reserved
 keyword list (`symbolicName`) and stay usable as labels, properties and variable names.
+
+**Procedures and triggers.** Branch management queries fail inside a procedure's nested query with
+`Branch statements cannot run inside a procedure.`, and `USING BRANCH` with
+`USING BRANCH cannot run inside a procedure.`; in a trigger statement `USING BRANCH` fails with
+`USING BRANCH is not allowed in a trigger statement.`
 
 ### 4.2 Privileges
 
@@ -133,13 +136,12 @@ other databases. They are ordinary privileges: granted with the usual `GRANT`/`R
 part of `ALL` (`GRANT ALL`, `DENY ALL`, `REVOKE ALL`, `SHOW PRIVILEGES`) whether or not versioning
 is enabled, and part of the replicated auth data. Users granted `ALL` before the upgrade that
 introduced them do not have them; run `GRANT ALL` again (versioning is experimental, so there is no
-automatic migration). `DROP BRANCH … FORCE` also needs `TRANSACTION_MANAGEMENT`, because it
-terminates other users' transactions (as `DROP DATABASE … FORCE` does). In addition:
+automatic migration). In addition:
 
 - The user needs normal access to the database the branch belongs to (`GRANT DATABASE`).
 - `BRANCH_USE` is checked when a session attaches to a branch other than `main`, as
   `MULTI_DATABASE_USE` is on `USE DATABASE`: `USE BRANCH <b>`, `USING BRANCH <b>` and Bolt
-  `db="x@b"` (each BEGIN/RUN). `main` needs database access only (`USE BRANCH main`,
+  `db="x@b"` (when the connection resolves it, §4.3). `main` needs database access only (`USE BRANCH main`,
   `USING BRANCH main`, `db="x@main"`), so a revoked user can always get back to `main`. Queries of
   an attached session are not re-checked: a `REVOKE BRANCH_USE` takes effect on the session's next
   attach or re-authentication.
@@ -155,9 +157,9 @@ A Bolt `db="x@b"` without `BRANCH_USE` fails with
 
 ### 4.3 Drivers and pooled connections
 
-A driver sends the `db` field on every BEGIN/RUN, so a pooled connection carries no hidden branch
-state. Setting the database name to `"<database>@<branch>"` therefore pins each transaction to
-a branch exactly as `db="<database>"` pins it to a database:
+A driver sends the `db` field on every BEGIN/RUN. Setting the database name to
+`"<database>@<branch>"` pins each transaction to a branch exactly as `db="<database>"` pins it to a
+database:
 
 ```python
 with driver.session(database="shop@supplier_fail") as s:   # every tx on branch supplier_fail
@@ -166,8 +168,11 @@ with driver.session(database="shop") as s:                 # main
     ...
 ```
 
-- The branch is resolved at BEGIN (explicit tx) or RUN (autocommit). A `db` that cannot be
-  resolved is a client error.
+- The branch is resolved at BEGIN (explicit tx) or RUN (autocommit) when the connection's `db`
+  value changes; while it stays the same, the connection keeps the branch it resolved, across
+  pooled driver sessions too. So a connection whose branch was dropped keeps getting the §5.3
+  errors, even after a branch with the same name is created, until it is closed or sends another
+  `db`. A `db` that cannot be resolved is a client error.
 - Routing is not branch-aware: HA is not supported in v1 (§9).
 - As with a `db` pin, `USE DATABASE` and `USE BRANCH` are refused on such a session;
   `USING BRANCH` is allowed (it changes no session state).
@@ -204,12 +209,15 @@ to every branch transaction opened after it, unless a session or next-transactio
 
 ### 5.3 A branch that disappears
 
-A branch can disappear under a session through `DROP BRANCH … FORCE` (after `DROP DATABASE … FORCE`
+A branch can disappear under a session through `DROP BRANCH` from any session (after `DROP DATABASE … FORCE`
 the session gets the database error instead). The session is **never** silently moved to `main`.
+A transaction open on the branch fails its next query; `COMMIT` and `ROLLBACK` still succeed, and
+its writes are discarded with the branch.
 Every following query except `USE BRANCH` and `USE DATABASE` fails with
 `Branch '<b>' no longer exists. Run USE BRANCH or USE DATABASE to continue.`
 until the session switches. With `db="x@b"` every new transaction fails with
-`Branch '<b>' no longer exists.` until the client changes `db`; the session is not terminated.
+`Branch '<b>' no longer exists.` until the client changes `db` or reconnects (a new connection
+resolves `db` again, so it gets `Branch '<b>' does not exist.`); the session is not terminated.
 If a branch with the same name was created since, the errors are
 `Branch '<b>' was dropped (a branch with the same name was created since). Run USE BRANCH <b> to use the new one, or USE DATABASE to continue.`
 and, with `db="x@b"`,
@@ -227,7 +235,7 @@ yet (§12 says what each needs). Only triggers, TTL and streams are main-only by
 | Index-backed scans (label, label+property incl. composite/nested/range, edge-type, edge-type+property, global property) | Yes: main's indexes as of the fork plus the branch's changes. Results equal a full scan. |
 | Point functions (`point.distance`, `point.withinbbox`) | Correct results via full scan plus filter; using the point index is not in v1 |
 | Text search, vector search | Not in v1 (refused); required long-term (agent workloads). These indexes live outside the MVCC store, so they need branch-aware versions (§12). Errors: `Text search is not supported on a branch in v1. Run it on main: USE BRANCH main.` and `Vector search is not supported on a branch in v1. Run it on main: USE BRANCH main.` The `text_search.*` and `vector_search.*` procedures behave the same |
-| Parallel execution | Not in v1. `USING PARALLEL EXECUTION` on a plan that could be parallelized fails with `USING PARALLEL EXECUTION is not supported on a branch in v1. Remove the directive, or run the query on main: USE BRANCH main.`; otherwise the query falls back to single-threaded with the usual notification |
+| Parallel execution | Not in v1. `USING PARALLEL EXECUTION` on a plan that could be parallelized fails with `USING PARALLEL EXECUTION is not supported on a branch in v1. Remove the directive, or run the query on main.`; otherwise the query falls back to single-threaded with the usual notification |
 | Constraints (existence, unique, type) | Not in v1; required long-term. A branch has no constraints: its writes are not checked against main's, `SHOW CONSTRAINT INFO` on a branch is empty, and constraint DDL on a branch is refused (schema DDL row below) |
 | Enums | Main's enums can be used in values |
 | Query modules / procedures | Yes; nested queries stay on the caller's branch. Approximate counts reflect the branch: main at the fork plus the branch's changes. |
@@ -235,8 +243,9 @@ yet (§12 says what each needs). Only triggers, TTL and streams are main-only by
 | Edge properties | Follow main's `--storage-properties-on-edges` |
 | Triggers, TTL, streams | Not planned for branches: they act on `main` only; branch writes fire no triggers |
 | `DUMP DATABASE` | The branch's data with main's indexes visible at the fork that main still has; ones created on main after the fork are left out. No constraints are written: a branch has none |
-| `CREATE SNAPSHOT`, `SHOW SNAPSHOTS`, `SHOW NEXT SNAPSHOT`, `FREE MEMORY`, `SET GLOBAL TRANSACTION ISOLATION LEVEL`, `LOCK` / `UNLOCK DATA DIRECTORY`, `DATA DIRECTORY LOCK STATUS` | Run on `main`, with an INFO notification `<statement> ran on main, not on branch '<b>'.` |
-| Schema DDL (index, constraint, enum, TTL, trigger, stream, description), `DROP ALL INDEXES` / `DROP ALL CONSTRAINTS`, `SHOW TRIGGERS`, `SHOW STREAMS`, `SHOW DESCRIPTIONS`, `ANALYZE GRAPH`, `DROP GRAPH`, `STORAGE MODE`, `RECOVER SNAPSHOT`, `EDGE IMPORT MODE`, `schema.assert` | Not in v1: in v1, schema and storage-wide state are `main`'s (§12 says what each item needs; TTL, trigger and stream DDL stay main-only). Error: `Schema and storage-global operations are not allowed on a branch. Run USE BRANCH main first.`; `schema.assert` under `USING BRANCH <b>`: `… Run the query on main: USING BRANCH main.` |
+| `CREATE SNAPSHOT`, `SHOW SNAPSHOTS`, `SHOW NEXT SNAPSHOT`, `FREE MEMORY`, `SET GLOBAL TRANSACTION ISOLATION LEVEL`, `LOCK` / `UNLOCK DATA DIRECTORY`, `DATA DIRECTORY LOCK STATUS` | Run on `main`, with an INFO notification `This statement ran on main, not on branch '<b>'.` |
+| `SHOW TRIGGERS`, `SHOW STREAMS`, `SHOW DESCRIPTIONS` | Main's: triggers, streams and descriptions belong to `main` |
+| Schema DDL (index, constraint, enum, TTL, trigger, stream, description), `DROP ALL INDEXES` / `DROP ALL CONSTRAINTS`, `ANALYZE GRAPH`, `DROP GRAPH`, `STORAGE MODE`, `RECOVER SNAPSHOT`, `EDGE IMPORT MODE`, `schema.assert` | Not in v1: in v1, schema and storage-wide state are `main`'s (§12 says what each item needs; TTL, trigger and stream DDL stay main-only). Error: `Schema and storage-global operations are not allowed on a branch. Run USE BRANCH main first.`; `schema.assert` under `USING BRANCH <b>`: `… Run the query on main: USING BRANCH main.` |
 | `SHOW INDEX INFO` | Main's current indexes, including ones created after the fork that the branch does not use |
 | `SHOW CONSTRAINT INFO` | Empty: a branch has no constraints |
 | `SHOW SCHEMA INFO` | Not in v1. Refused: `SHOW SCHEMA INFO on a branch is not in v1: schema info is tracked per storage engine, so main's does not include the branch's changes. Run USE BRANCH main first.` |
@@ -255,8 +264,8 @@ costs per operation are under **Costs on a branch** (§7).
 |---|---|---|
 | Reads and writes on `main` | Allowed | Invisible to branches |
 | Index, constraint, TTL, trigger DDL on `main` | Allowed | Branches keep reading main@fork. A branch uses an index only if it was visible at the fork; an index created, or dropped and re-created, on `main` after the fork is not used and the branch falls back to a scan. An index dropped on `main` falls back to a scan. Main's constraints never apply to a branch (§6). |
-| `CREATE ENUM`, `ALTER ENUM … ADD/UPDATE` | Refused: `Cannot create an enum while branches exist: in v1 each branch keeps its own copy of the enum store, so the change would not reach it. Drop all branches first.` (`alter an enum` for `ALTER ENUM`) | Each branch has its own copy of the enum store, taken when the branch is first used (§12) |
-| `STORAGE MODE` (to another mode), `DROP GRAPH`, `RECOVER SNAPSHOT` | Refused: `Cannot {switch storage mode\|drop the graph\|recover a snapshot} while branches exist: it would replace the data every branch reads. Drop all branches first.` Unavailable branches also block. `STORAGE MODE` to the current mode is not refused. With versioning off nothing is refused, as on master (§8) | They replace the data every branch reads |
+| `CREATE ENUM`, `ALTER ENUM … ADD/UPDATE` | Refused: `Cannot change enums while branches exist: in v1 each branch keeps its own copy of the enum store, so the change would not reach it. Drop all branches first.` | Each branch has its own copy of the enum store, taken when the branch is first used (§12) |
+| `STORAGE MODE` (to another mode), `DROP GRAPH`, `RECOVER SNAPSHOT` | Refused: `Cannot switch storage mode while branches exist: it would replace the data every branch reads. Drop all branches first.`; `DROP GRAPH` and `RECOVER SNAPSHOT`: `Cannot run this query while branches exist: it would replace the data every branch reads. Drop all branches first.` Unavailable branches also block. `STORAGE MODE` to the current mode is not refused. With versioning off nothing is refused, as on master (§8) | They replace the data every branch reads |
 | Durability settings (WAL mode, recovery on startup) | Startup-only | Changing them across a restart does not drop branches (§8) |
 | `RENAME DATABASE` | Allowed | Branches follow the database |
 | `SUSPEND` / `RESUME DATABASE` (COLD tenants) | Allowed on MAIN; `SUSPEND` is refused while any session, including one on a branch, is on the database | Branches are kept on disk and rebuilt on resume |
@@ -278,7 +287,7 @@ first-attach builds, each for at most `--storage-access-timeout-sec` (§5.1).
 
 | What | Grows with | Freed when |
 |---|---|---|
-| Memory: main's old versions newer than the **oldest** fork point (GC cannot reclaim them), plus the undo buffers of main transactions that abort after it | Main's write churn since that fork, not branch count or size. Per retained property write ~113 B real (tracked as ~355 B: allocator page padding, as on master with any long-running reader, and the memory limit uses the tracked figure); several KB per `DETACH DELETE`d vertex. Measured: ~620k main writes with one empty branch alive held +58 MB RSS / +157 MB tracked | The next GC after the oldest branch is dropped (within one to two `--storage-gc-cycle-sec` periods, or at once with `FREE MEMORY`). Versions newer than the next-oldest fork stay until that branch is dropped too; dropping a branch that is not the oldest frees nothing on main. A branch dropped with `FORCE` while sessions are on it, and a branch transaction still running, keep the pin until they end |
+| Memory: main's old versions newer than the **oldest** fork point (GC cannot reclaim them), plus the undo buffers of main transactions that abort after it | Main's write churn since that fork, not branch count or size. Per retained property write ~113 B real (tracked as ~355 B: allocator page padding, as on master with any long-running reader, and the memory limit uses the tracked figure); several KB per `DETACH DELETE`d vertex. Measured: ~620k main writes with one empty branch alive held +58 MB RSS / +157 MB tracked | The next GC after the oldest branch is dropped (within one to two `--storage-gc-cycle-sec` periods, or at once with `FREE MEMORY`). Versions newer than the next-oldest fork stay until that branch is dropped too; dropping a branch that is not the oldest frees nothing on main. A dropped branch keeps its pin and files while a session is still on it (until that session's next query, switch or disconnect) or a transaction on it is open |
 | Disk: at most one snapshot beyond `--storage-snapshot-retention-count` (the newest at or below the oldest fork point) plus the WAL after it; with no such snapshot, WAL from the first file | Main's write volume since that fork | The oldest branch is dropped |
 | UNIQUE-access statements on `main` wait for open branch transactions (above; idle branch sessions block nothing) | n/a | Transaction ends |
 
@@ -317,22 +326,23 @@ restarts and crashes with its fork point and contents intact. Sessions must sele
 a restart.
 
 A branch failing to recover does not stop startup (except the limitations below) and does not affect
-main or any other branch. Only two things stop startup: with the flag on, the configuration checks (WAL or recovery on startup off,
-a non-transactional startup mode, `@` in a database name; §3, §4.1), and a database whose branch
-ledger cannot be read. A branch that cannot be rebuilt
-correctly is **unavailable**: it stays registered (ledger entry, files, fork pin and retention floor
-kept), cannot be selected (the error names the reason), `SHOW BRANCH[ES]` lists it with `status`
+main or any other branch. Only three things stop startup: with the flag on, the configuration checks (WAL or recovery on startup off,
+a non-transactional startup mode, `@` in a database name; §3, §4.1), a database whose branch
+ledger cannot be read, and branches on an instance starting as REPLICA (§9). A branch that cannot be rebuilt
+correctly is **unavailable**: it stays registered (ledger entry, files and main's retention floor
+kept; it holds no fork pin), cannot be selected (the error names the reason), `SHOW BRANCH[ES]` lists it with `status`
 `unavailable` and the reason, and `DROP BRANCH` removes it. A warning naming
 `Graph Versioning` is logged. Conditions, checked in order:
 
 | Condition at startup | Result |
 |---|---|
 | Branch ledger cannot be read from the durability store, or its value is corrupt | That database does not start: `Database '<db>' (<uuid>) cannot start: <reason>. The branch ledger is stored in the DBMS durability store (databases/.durability); restore it from a backup.` At startup Memgraph stops, as for any database that cannot be recovered; `RESUME DATABASE` of a cold database fails and the database stays cold. Nothing is deleted. |
+| No valid license at startup (§10) | Main is recovered unbounded and every branch of the database is unavailable: `no valid enterprise license at startup; restart with a valid license to recover it` |
 | Main cannot be replayed to the fork points | Bounded recovery or the tail replay fails: main is recovered unbounded and every branch is unavailable. Main's recovered history ends before a branch's fork point: that branch is unavailable |
 | A branch's directory or its `wal/` directory is missing (`CREATE BRANCH` makes both) | Unavailable: `The branch directory '<dir>' is missing, so the branch's committed writes are lost` (or `The WAL directory …`) |
 | A branch's WAL is damaged | Main's WAL rules apply to the file still being written (unreadable or empty: skipped; otherwise used up to its last complete transaction). If no file is readable the branch starts as forked, with a warning. A finalized file that cannot be read makes the branch unavailable, because it held committed transactions. Where main would refuse to start (e.g. a gap in the sequence), only that branch is unavailable; a branch's WAL files with repeated or out-of-order sequence numbers also make it unavailable. The reason names the file: `The finalized branch WAL file '<path>' is damaged: <error>` when its header cannot be read, `The branch WAL file '<path>' is damaged: <error>` when replaying it fails. |
 | A gid the branch created is used by a main object (main reused it while the branch was not recovered, e.g. with the flag off) | Unavailable: `gid conflict with main: <vertex\|edge> <gid> exists in main, which reused it while this branch was not recovered; only DROP BRANCH resolves it` |
-| A `branches/<n>` directory with no ledger entry (a create that crashed before its ledger write, or a drop's leftovers) | Warning naming the directory; it is ignored and left as is. A later `CREATE BRANCH` that gets number `<n>` clears it first |
+| A `branches/<n>` directory with no ledger entry (a create that crashed before its ledger write, or a drop's leftovers) | Warning naming the directory; it is ignored and left as is. A later `CREATE BRANCH` that gets number `<n>` moves it aside to `branches/.old/` first, with a warning; nothing under `.old/` is deleted in v1 |
 | Main itself cannot be recovered | Standard Memgraph behaviour |
 
 **Database not started in `IN_MEMORY_TRANSACTIONAL`.** It has no branch registry (v1 limitation):
@@ -370,21 +380,23 @@ Not supported in v1.
 
 - Every branch query fails on a REPLICA with
   `Graph Versioning branches are not supported with replication in v1: branch operations are refused on a REPLICA. Run them on the MAIN instance.`
-- Branches are dropped on a REPLICA (on resync, restart, resume of a cold database, and coordinator
-  demotion).
-- A user `SET REPLICATION ROLE TO REPLICA` is refused while branches exist:
-  `Cannot set the replication role to REPLICA while branches exist: Graph Versioning branches are not supported with replication in v1. Drop the branches first with DROP BRANCH, then retry. Databases with branches: <list>.`
+- A REPLICA never holds branches; branches are never dropped automatically. While any database
+  (hot or cold) has branches, `SET REPLICATION ROLE TO REPLICA` is refused with
+  `Cannot set the replication role to REPLICA while branches exist: Graph Versioning branches are not supported with replication in v1. Drop the branches first with DROP BRANCH, then retry. Databases with branches: <list>.`,
+  and a coordinator demotion fails with the same text in the log.
+- An instance whose stored role is REPLICA and that has branches does not start replication: it
+  logs `Starting as REPLICA with branches present. <the text above>` and Memgraph stops.
+- `CREATE BRANCH` checks the role again after the branch is registered; if the instance is no
+  longer MAIN, the branch is dropped again and the query fails with the REPLICA error above.
 - Routing is not branch-aware.
-- The role is checked when `CREATE BRANCH` is prepared, so a `CREATE BRANCH` racing a coordinator
-  demotion can leave one branch on the new REPLICA. Every branch query is refused there, and the
-  next resync or restart as REPLICA drops it.
 
 ## 10. Licensing and flag
 
 | Build / license | Branch behaviour |
 |---|---|
 | Community build | No versioning logic is compiled in (all versioning code is under `#ifdef MG_ENTERPRISE`). `--experimental-enabled=versioning` is rejected as an unknown experiment. Every branch query fails with `Query is part of the Enterprise feature. In order to run it, you need an Enterprise license.` |
-| Enterprise build, no valid license | Read-only and droppable. `CREATE BRANCH` and writes on a branch are refused. `SHOW BRANCH[ES]`, `USE BRANCH` / `USING BRANCH` for reads, switching back to `main`, and `DROP BRANCH [FORCE]` work, so a session is never stuck on a branch and main's retention can be released. Startup restores branches. |
+| Enterprise build, no valid license at startup (including `RESUME DATABASE`) | Every branch of the database is unavailable (§8): listed, droppable, its files and main's retention floor kept. A restart (or resume) with a valid license recovers it. `CREATE BRANCH` is refused. |
+| Enterprise build, license lost at runtime | Read-only and droppable. `CREATE BRANCH` and writes on a branch are refused. `SHOW BRANCH[ES]`, `USE BRANCH` / `USING BRANCH` for reads, switching back to `main`, and `DROP BRANCH` work, so a session is never stuck on a branch and main's retention can be released. |
 | Enterprise build, valid license | Everything in this spec |
 
 **Flag.** `--experimental-enabled=versioning` is startup-only. With it off Memgraph behaves as
@@ -396,8 +408,8 @@ still be rebuilt.
 
 **Metrics** (enterprise builds only; Prometheus; also in `SHOW METRICS INFO`; totals across
 databases, no per-database label). Counters are per process: they reset on restart, and restored
-branches are not counted as created. `dropped_total` includes automatic drops; branches removed
-together with their database (`DROP DATABASE`) are not counted. `active_branches` counts live and
+branches are not counted as created. Branches removed together with their database
+(`DROP DATABASE`) are not counted as dropped. `active_branches` counts live and
 unavailable branches of loaded databases; a suspended (cold) database's branches
 leave the gauge until it is resumed.
 
@@ -406,14 +418,11 @@ leave the gauge until it is resumed.
 | `memgraph_versioning_branches_created_total` | `VersioningBranchesCreated` | counter |
 | `memgraph_versioning_branches_dropped_total` | `VersioningBranchesDropped` | counter |
 | `memgraph_versioning_active_branches` | `VersioningActiveBranches` | gauge |
-| `memgraph_versioning_active_sessions` | `VersioningActiveSessions` | gauge (branch attachments: counts a session parked under `USING BRANCH` and each in-flight `USING BRANCH` query, so one session can count twice) |
 
-**Logs.** Every automatic drop (on a REPLICA: resync, restart, resume, coordinator demotion), every
-branch set aside as unavailable at startup, every branch directory without a ledger entry, and every
-branch directory that cannot be removed is logged as a warning naming `Graph Versioning`. A failed
-automatic drop is an error per branch, `Failed to drop branch '<branch>' of database <db> <occasion>:
-<reason>`; on a resume the database then stays cold, with a warning containing `Failed to drop the
-branches of the resumed database on REPLICA.`
+**Logs.** Every branch set aside as unavailable at startup, every branch directory without a ledger
+entry or moved aside to `.old/`, and every branch directory that cannot be removed is logged as a
+warning naming `Graph Versioning`. Per-session branch use is in `SHOW BRANCHES` (`sessions`), not in
+a metric.
 
 Not exposed in v1: per-branch memory and disk (branch memory shares the database's allocator), and
 how much of main's retained history each fork pin holds. `SHOW BRANCHES` shows which branch holds
@@ -444,7 +453,7 @@ they stay main-only (§6).
 | Point index on a branch | Not in v1 (full-scan fallback, correct results) | Implementation only |
 | Parallel execution on a branch | Not in v1 (`USING PARALLEL EXECUTION` errors when the plan could be parallelized; otherwise single-threaded, §6) | Making the branch scans (fork stream ⊕ overlays ⊕ branch-created objects) splittable into chunks |
 | Branch WAL compaction (branch snapshots) | Not in v1 | Implementation only |
-| Caps on branch count, size, age | Not in v1 (names are limited to 63 characters, §4.1) | Operating experience to pick bounds |
+| Caps on branch count, size, age | Not in v1 (names are limited to 63 bytes, §4.1) | Operating experience to pick bounds |
 | Per-branch memory/disk reporting | Not in v1 | Per-branch accounting: branch memory shares the database allocator |
 | Per-branch ACLs / ownership | Not in v1 | Implementation only |
 | `CREATE` / `ALTER ENUM` on `main` while branches exist | Not in v1 | Sharing main's enum store with branches: each branch has its own copy, so a change on `main` would not reach it |
