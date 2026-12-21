@@ -15,6 +15,7 @@
 #include <iterator>
 #include <optional>
 #include <ranges>
+#include <string>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -110,9 +111,24 @@ LabelTerm Normalise(LabelTerm term, bool &changed) {
 
 }  // namespace
 
+std::string LabelTerm::Dynamic::LookupText() const {
+  std::vector<std::string> parts;
+  const Expression *base = expression;
+  // `property_path_` holds the keys a lookup reads, and a lookup built from one key holds that one. Names
+  // come out innermost last, so the whole run is reversed once at the end.
+  while (const auto *lookup = utils::Downcast<const query::PropertyLookup>(base)) {
+    for (const auto &property : lookup->property_path_ | std::views::reverse) parts.push_back(property.name);
+    base = lookup->expression_;
+  }
+  const auto *identifier = utils::Downcast<const Identifier>(base);
+  if (identifier == nullptr) return {};
+  parts.push_back(identifier->name_);
+  return parts | std::views::reverse | std::views::join_with('.') | std::ranges::to<std::string>();
+}
+
 LabelsTest *LabelsTest::Make(AstStorage &storage, Expression *subject, LabelTerm term) {
   // A label named by an expression is evaluated per row, so the term is held whole.
-  if (term.AnyDynamic([](const LabelTerm::Dynamic &) { return true; })) {
+  if (term.HasDynamic()) {
     return storage.Create<LabelsTest>(subject, std::move(term));
   }
   if (auto labels = term.Conjunction()) {

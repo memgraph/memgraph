@@ -1904,7 +1904,7 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
 
     auto filters = matching.filters;
     std::vector<Symbol> new_symbols;
-    std::unordered_map<Symbol, std::vector<Symbol>> named_paths;
+    auto named_paths = matching.named_paths;
 
     last_op = HandleExpansions(std::move(last_op),
                                matching,
@@ -1915,6 +1915,16 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
                                named_paths,
                                filters,
                                storage::View::OLD);
+    if (!named_paths.empty()) {
+      impl::ThrowPlannerBug("Expected to generate all named paths.");
+    }
+    // Checked against the matching rather than the copy above, which starting empty would drain vacuously.
+    // A path the expression reads but nothing bound comes back null, dropping every row instead of failing.
+    for (const auto &named_path : matching.named_paths) {
+      if (!bound_symbols.contains(named_path.first)) {
+        impl::ThrowPlannerBug("Expected a generated named path to have a bound symbol.");
+      }
+    }
     last_op = ApplyNestedPatternComprehensions(
         std::move(last_op), matching.nested_pattern_comprehensions, symbol_table, bound_symbols, storage::View::OLD);
     last_op = std::make_unique<Produce>(std::move(last_op), std::vector{matching.result_expr});

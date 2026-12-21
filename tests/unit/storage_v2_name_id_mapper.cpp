@@ -23,6 +23,9 @@
 #include <fmt/format.h>
 #include <gtest/gtest.h>
 
+#include "storage/v2/inmemory/storage.hpp"
+#include "storage/v2/durability/used_ids.hpp"
+#include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/name_id_mapper.hpp"
 #include "storage/v2/name_lookup_cache.hpp"
 
@@ -239,4 +242,65 @@ TEST(NameLookupCache, ManyNamesEachKeepTheirOwnId) {
   for (uint64_t i = 0; i < kNames; ++i) ASSERT_EQ(cache.NameToId(name(i)), i) << name(i);
   // Reverse, so a table that evicted early names has to go back to the mapper for them.
   for (uint64_t i = kNames; i-- > 0;) ASSERT_EQ(cache.NameToId(name(i)), i) << name(i);
+}
+
+TEST(NameIdMapper, LabelLookupThatMissesInternsNothing) {
+  memgraph::storage::InMemoryStorage storage;
+  EXPECT_FALSE(storage.NameToLabelIfExists("Missing").has_value());
+  const auto seen = storage.NameToLabel("Seen");
+  EXPECT_EQ(storage.NameToLabelIfExists("Seen"), seen);
+  EXPECT_FALSE(storage.NameToLabelIfExists("MissingAfterSeen").has_value());
+  // The miss took no id: the next name gets the one after "Seen".
+  EXPECT_EQ(storage.NameToLabel("Next").AsUint(), seen.AsUint() + 1);
+}
+
+// The mapper section names an id once, which only works while one id names one thing. These pin that the
+// writer refuses an id reaching it under a second kind rather than writing one of the two names.
+TEST(UsedIds, DeduplicatesAnIdSeenTwiceAsOneKind) {
+  memgraph::storage::durability::UsedIds used;
+  used.Insert(memgraph::storage::LabelId::FromUint(7));
+  used.Insert(memgraph::storage::LabelId::FromUint(7));
+
+  EXPECT_EQ(used.Size(), 1U);
+  EXPECT_EQ(used.Sorted(), (std::vector<uint64_t>{7}));
+}
+
+TEST(UsedIds, KeepsIdsOfEveryKindWhileTheNumberingSeparatesThem) {
+  memgraph::storage::durability::UsedIds used;
+  used.Insert(memgraph::storage::LabelId::FromUint(3));
+  used.Insert(memgraph::storage::PropertyId::FromUint(1));
+  used.Insert(memgraph::storage::EdgeTypeId::FromUint(2));
+
+  EXPECT_EQ(used.Sorted(), (std::vector<uint64_t>{1, 2, 3}));
+}
+
+// Numbering the kinds separately would let two of them reach one id. A set of bare ids cannot tell that
+// apart from the same id twice, and would drop a name into a file read back much later.
+TEST(UsedIdsDeathTest, RefusesAnIdUsedAsTwoKinds) {
+  memgraph::storage::durability::UsedIds used;
+  used.Insert(memgraph::storage::LabelId::FromUint(0));
+
+  EXPECT_DEATH(used.Insert(memgraph::storage::PropertyId::FromUint(0)), "used as two kinds");
+}
+
+// One name-id space serves labels, properties and edge types, so a name interned as any of them answers a
+// lookup for all of them, in either direction. Only the nullopt direction carries a guarantee, and that is
+// the one a read relies on, so this costs a reader nothing.
+//
+// It is recorded because the migration path is where it bites. A snapshot written before the kinds are
+// numbered apart carries a section that does not say which kind a name was used as, and interning each name
+// into all three mappers recovers the data correctly while restoring exactly this. The case fails once the
+// numbering is separated, which is where that has to be decided rather than inherited.
+TEST(NameIdMapper, OneNameIdSpaceAnswersAcrossKinds) {
+  memgraph::storage::InMemoryStorage storage;
+
+  const auto property = storage.NameToProperty("only_ever_a_property");
+  const auto as_label = storage.NameToLabelIfExists("only_ever_a_property");
+  ASSERT_TRUE(as_label.has_value());
+  EXPECT_EQ(as_label->AsUint(), property.AsUint());
+
+  const auto label = storage.NameToLabel("only_ever_a_label");
+  const auto as_property = storage.NameToPropertyIfExists("only_ever_a_label");
+  ASSERT_TRUE(as_property.has_value());
+  EXPECT_EQ(as_property->AsUint(), label.AsUint());
 }

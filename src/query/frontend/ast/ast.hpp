@@ -1174,10 +1174,23 @@ class LabelsTest : public Expression {
   DEFVISITABLE(ExpressionVisitor<TypedValue const *>);
   DEFVISITABLE(ExpressionVisitor<void>);
 
+  /// Calls `fn` with the subject, then with each dynamic label's expression, in written order.
+  template <typename Fn>
+  void ForEachOperand(const Fn &fn) const {
+    fn(expression_);
+    if (const auto *term = Term()) term->ForEachDynamic([&](const LabelTerm::Dynamic &leaf) { fn(leaf.expression); });
+  }
+
+  /// The same operands, as the slots that hold them, for a caller that puts a different expression in one.
+  /// A walk that only reads wants `ForEachOperand`, and asking for this says at the call which one it is.
+  template <typename Fn>
+  void ForEachOperandToRewrite(const Fn &fn) {
+    fn(expression_);
+    if (auto *term = Term()) term->ForEachDynamicToRewrite([&](LabelTerm::Dynamic &leaf) { fn(leaf.expression); });
+  }
+
   bool Accept(HierarchicalTreeVisitor &visitor) override {
-    if (visitor.PreVisit(*this)) {
-      expression_->Accept(visitor);
-    }
+    if (visitor.PreVisit(*this)) ForEachOperand([&](Expression *operand) { operand->Accept(visitor); });
     return visitor.PostVisit(*this);
   }
 
@@ -1195,6 +1208,8 @@ class LabelsTest : public Expression {
 
   /// The label expression this tests whole, or nullptr for plain labels.
   const LabelTerm *Term() const { return std::get_if<LabelTerm>(&test_); }
+
+  LabelTerm *Term() { return std::get_if<LabelTerm>(&test_); }
 
   Expression *expression_{nullptr};
   /// Plain labels, which index selection reads and filter collection merges into, or a label expression they

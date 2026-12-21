@@ -622,9 +622,9 @@ std::vector<std::pair<uint64_t, VectorEdgeTypeFilter const *>> VectorEdgeIndex::
 }
 
 void VectorEdgeIndex::SerializeAllVectorEdgeIndices(durability::BaseEncoder *encoder,
-                                                    std::unordered_set<uint64_t> &mapped_ids) const {
+                                                    durability::UsedIds &mapped_ids) const {
   auto write_mapping = [&](auto mapping) {
-    mapped_ids.insert(mapping.AsUint());
+    mapped_ids.Insert(mapping);
     encoder->WriteUint(mapping.AsUint());
   };
 

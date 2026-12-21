@@ -15,7 +15,8 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
-#include <string_view>
+#include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -39,8 +40,8 @@ struct LabelTerm {
     LabelIx label;
   };
 
-  /// A label named at runtime: `$(expr)`, `$any(expr)`, or a property lookup `variable.prop`, which only
-  /// writes read. The expression yields a name or a list of names.
+  /// A label named at runtime: `$(expr)`, `$all(expr)`, `$any(expr)`, or a property lookup `variable.prop`,
+  /// which only writes read. The expression yields a name or a list of names.
   struct Dynamic {
     /// How the query named the labels. `$(x)` and `$all(x)` are one spelling: each requires every label `x`
     /// names, so nothing downstream tells them apart. Ask the predicates below rather than comparing this.
@@ -58,15 +59,9 @@ struct LabelTerm {
     /// Whether the query spelled this `m.k` rather than `$(...)`. Only a write accepts that spelling.
     constexpr bool IsPropertyLookup() const { return spelling == Spelling::kPropertyLookup; }
 
-    /// Why a read position cannot take this leaf. Symbol generation raises it for a query; evaluation raises
-    /// it for a term built after symbol generation, which no query produces.
-    constexpr std::string_view ReadRefusal() const {
-      return IsPropertyLookup()
-                 ? "A label named by a property lookup ('m.k') can only be written by CREATE, SET and REMOVE. "
-                   "For a label whose name contains a dot, put the name in backticks."
-                 : "A dynamic label in MATCH, MERGE or an expression is not supported yet; it can be written by "
-                   "CREATE, SET and REMOVE.";
-    }
+    /// The `variable.prop.sub` a property-lookup leaf was written as, rebuilt from its lookup chain. Empty
+    /// when the expression is not a lookup chain over a variable, which no property-lookup leaf holds.
+    std::string LookupText() const;
 
     Expression *expression{nullptr};
     Spelling spelling{Spelling::kAll};
@@ -122,10 +117,21 @@ struct LabelTerm {
   template <typename Fn>
   void ForEachDynamic(const Fn &fn) const;
 
+  /// The same walk, handing out leaves to change rather than to read. Named apart from `ForEachDynamic`
+  /// so that reaching a leaf a caller can write to says so where the call is, rather than following from
+  /// what the receiver happened to be.
+  template <typename Fn>
+  void ForEachDynamicToRewrite(const Fn &fn);
+
   /// Whether `pred` holds for some `Dynamic` leaf; stops at the first one. The only walk over dynamic
   /// leaves, so a new alternative of `node` is handled here and nowhere else.
   template <typename Pred>
   bool AnyDynamic(const Pred &pred) const;
+
+  /// Whether some label is named by an expression, so the term is evaluated per row.
+  bool HasDynamic() const {
+    return AnyDynamic([](const Dynamic &) { return true; });
+  }
 
   std::variant<Label, Dynamic, Wildcard, And, Or, Not> node;
 };
@@ -173,6 +179,13 @@ void LabelTerm::ForEachDynamic(const Fn &fn) const {
     fn(leaf);
     return false;
   });
+}
+
+template <typename Fn>
+void LabelTerm::ForEachDynamicToRewrite(const Fn &fn) {
+  // One walk serves both, and this is the only place that undoes its constness. `this` is not const, so
+  // every leaf it reaches belongs to a term the caller may already write to.
+  ForEachDynamic([&](const Dynamic &leaf) { fn(const_cast<Dynamic &>(leaf)); });
 }
 
 }  // namespace memgraph::query
