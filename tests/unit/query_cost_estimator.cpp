@@ -745,6 +745,22 @@ TEST_F(QueryCostEstimator, Union) {
   EXPECT_COST(CostParam::kUnion * (no_vertices + no_vertices));
 }
 
+TEST_F(QueryCostEstimator, DistinctPaysPerInputRow) {
+  auto const no_vertices = 4;
+  AddVertices(no_vertices, 0, 0);
+  auto input = std::make_shared<ScanAll>(std::make_shared<Once>(), NextSymbol());
+  MakeOp<Distinct>(input, std::vector<Symbol>{NextSymbol()});
+  EXPECT_COST(no_vertices * CostParam::kScanAll + no_vertices * CostParam::kDistinct);
+}
+
+TEST_F(QueryCostEstimator, DistinctKeepsCardinality) {
+  auto const no_vertices = 4;
+  AddVertices(no_vertices, 0, 0);
+  auto input = std::make_shared<ScanAll>(std::make_shared<Once>(), NextSymbol());
+  MakeOp<Distinct>(input, std::vector<Symbol>{NextSymbol()});
+  EXPECT_FLOAT_EQ(Cardinality(), no_vertices);
+}
+
 TEST_F(QueryCostEstimator, Conditional) {
   // MATCH (n) CALL (n) { WHEN true THEN MATCH (b), (c) RETURN b WHEN true THEN MATCH (a) RETURN a }, then a Filter:
   // taking a branch costs the predicates up to it plus its body; the costliest case and the widest body multiply the

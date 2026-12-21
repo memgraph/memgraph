@@ -368,6 +368,12 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
 
 #undef POST_VISIT_COST_FIRST
 
+  bool PostVisit(Distinct &) override {
+    // Every input row is hashed and checked; how many survive is unknown, so the cardinality stays.
+    IncrementCost(CostParam::kDistinct);
+    return true;
+  }
+
   bool PostVisit(Unwind &unwind) override {
     // Unwind cost depends more on the number of lists that get unwound
     // much less on the number of outputs
