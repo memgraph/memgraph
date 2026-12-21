@@ -23,6 +23,7 @@ class FineGrainedAuthChecker;
 
 namespace memgraph::storage {
 class EdgeAccessor;
+class NameLookupCache;
 class Storage;
 class VertexAccessor;
 }  // namespace memgraph::storage
@@ -31,55 +32,67 @@ namespace memgraph::glue {
 
 /// @param storage::VertexAccessor for converting to
 ///        communication::bolt::Vertex.
-/// @param storage::Storage for getting label and property names.
+/// @param storage::Storage for names when `names` is null.
 /// @param storage::View for deciding which vertex attributes are visible.
+/// @param names the query's name cache; when set, every name comes from it.
 ///
 /// @throw std::bad_alloc
 storage::Result<communication::bolt::Vertex> ToBoltVertex(const storage::VertexAccessor &vertex,
                                                           const storage::Storage &db, storage::View view,
-                                                          query::FineGrainedAuthChecker const *auth_checker);
+                                                          query::FineGrainedAuthChecker const *auth_checker,
+                                                          storage::NameLookupCache *names);
 
 /// @param storage::EdgeAccessor for converting to communication::bolt::Edge.
-/// @param storage::Storage for getting edge type and property names.
+/// @param storage::Storage for names when `names` is null.
 /// @param storage::View for deciding which edge attributes are visible.
+/// @param names the query's name cache; when set, every name comes from it.
 ///
 /// @throw std::bad_alloc
 storage::Result<communication::bolt::Edge> ToBoltEdge(const storage::EdgeAccessor &edge, const storage::Storage &db,
                                                       storage::View view,
-                                                      query::FineGrainedAuthChecker const *auth_checker);
+                                                      query::FineGrainedAuthChecker const *auth_checker,
+                                                      storage::NameLookupCache *names);
 
 /// @param query::Path for converting to communication::bolt::Path.
 /// @param storage::Storage for ToBoltVertex and ToBoltEdge.
 /// @param storage::View for ToBoltVertex and ToBoltEdge.
+/// @param names the query's name cache; when set, every name comes from it.
 ///
 /// @throw std::bad_alloc
 storage::Result<communication::bolt::Path> ToBoltPath(const query::Path &path, const storage::Storage &db,
                                                       storage::View view,
-                                                      query::FineGrainedAuthChecker const *auth_checker);
+                                                      query::FineGrainedAuthChecker const *auth_checker,
+                                                      storage::NameLookupCache *names);
 
 /// @param query::Graph for converting to communication::bolt::Map.
 /// @param storage::Storage for ToBoltVertex and ToBoltEdge.
 /// @param storage::View for ToBoltVertex and ToBoltEdge.
+/// @param names the query's name cache; when set, every name comes from it.
 ///
 /// @throw std::bad_alloc
 storage::Result<communication::bolt::map_t> ToBoltGraph(const query::Graph &graph, const storage::Storage &db,
                                                         storage::View view,
-                                                        query::FineGrainedAuthChecker const *auth_checker);
+                                                        query::FineGrainedAuthChecker const *auth_checker,
+                                                        storage::NameLookupCache *names);
 
-communication::bolt::map_t ToBoltVirtualGraph(const query::VirtualGraph &vg, const storage::Storage &db);
+communication::bolt::map_t ToBoltVirtualGraph(const query::VirtualGraph &vg, const storage::Storage &db,
+                                              storage::NameLookupCache *names);
 
 /// @param query::TypedValue for converting to communication::bolt::Value.
 /// @param storage::Storage for ToBoltVertex and ToBoltEdge.
 /// @param storage::View for ToBoltVertex and ToBoltEdge.
+/// @param names the query's name cache; when set, every name comes from it.
 ///
 /// @throw std::bad_alloc
 storage::Result<communication::bolt::Value> ToBoltValue(const query::TypedValue &value, const storage::Storage *db,
                                                         storage::View view,
-                                                        query::FineGrainedAuthChecker const *auth_checker);
+                                                        query::FineGrainedAuthChecker const *auth_checker,
+                                                        storage::NameLookupCache *names);
 
 query::TypedValue ToTypedValue(const communication::bolt::Value &value, storage::Storage const *storage);
 
-communication::bolt::Value ToBoltValue(const storage::PropertyValue &value, const storage::Storage &storage);
+communication::bolt::Value ToBoltValue(const storage::PropertyValue &value, const storage::Storage &storage,
+                                       storage::NameLookupCache *names);
 
 storage::ExternalPropertyValue ToExternalPropertyValue(communication::bolt::Value const &value,
                                                        storage::Storage const *storage);

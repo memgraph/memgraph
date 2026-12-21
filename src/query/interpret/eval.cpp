@@ -150,7 +150,7 @@ TypedValue ExpressionEvaluator::Visit(AllPropertiesLookup &all_properties_lookup
     case TypedValue::Type::Vertex: {
       const auto &vertex = expression_result.ValueVertex();
       for (const auto &[property_id, value] : GetAllProperties(vertex)) {
-        auto key = TypedValue::TString(dba_->PropertyToName(property_id), ctx_->memory);
+        auto key = TypedValue::TString(names_.PropertyName(property_id), ctx_->memory);
         // Keep embeddings lazy in the projected map: a map retained by collect / ORDER BY then holds
         // O(refs), not O(N*dim) floats. Materialization happens only at compare/hash/serialize.
         result.emplace(std::move(key), MakePropertyValue(vertex, property_id, value));
@@ -160,15 +160,15 @@ TypedValue ExpressionEvaluator::Visit(AllPropertiesLookup &all_properties_lookup
     case TypedValue::Type::Edge: {
       const auto &edge = expression_result.ValueEdge();
       for (const auto &[property_id, value] : GetAllProperties(edge)) {
-        auto key = TypedValue::TString(dba_->PropertyToName(property_id), ctx_->memory);
+        auto key = TypedValue::TString(names_.PropertyName(property_id), ctx_->memory);
         result.emplace(std::move(key), MakePropertyValue(edge, property_id, value));
       }
       return {result, ctx_->memory};
     }
     case TypedValue::Type::VirtualEdge: {
       for (auto const &[prop_id, prop_value] : expression_result.ValueVirtualEdge().Properties()) {
-        result.emplace(TypedValue::TString(dba_->PropertyToName(prop_id), ctx_->memory),
-                       TypedValue(prop_value, GetNameIdMapper(), ctx_->memory));
+        result.emplace(TypedValue::TString(names_.PropertyName(prop_id), ctx_->memory),
+                       TypedValue(prop_value, GetNameCache(), ctx_->memory));
       }
       return {result, ctx_->memory};
     }
@@ -248,8 +248,8 @@ TypedValue ExpressionEvaluator::Visit(AllPropertiesLookup &all_properties_lookup
     }
     case TypedValue::Type::VirtualNode: {
       for (auto const &[prop_id, prop_value] : expression_result.ValueVirtualNode().Properties()) {
-        result.emplace(TypedValue::TString(dba_->PropertyToName(prop_id), ctx_->memory),
-                       TypedValue(prop_value, GetNameIdMapper(), ctx_->memory));
+        result.emplace(TypedValue::TString(names_.PropertyName(prop_id), ctx_->memory),
+                       TypedValue(prop_value, GetNameCache(), ctx_->memory));
       }
       return {result, ctx_->memory};
     }
@@ -326,7 +326,7 @@ TypedValue ExpressionEvaluator::Visit(PropertyLookup &property_lookup) {
   };
   auto read_property = [this, &property_lookup](auto const &record) -> TypedValue {
     if (ctx_->compact_property_values) return LazyPropertyValue(record, property_lookup.property_);
-    return {GetProperty(record, property_lookup.property_), GetNameIdMapper(), ctx_->memory};
+    return {GetProperty(record, property_lookup.property_), GetNameCache(), ctx_->memory};
   };
   switch (expression_result_ptr->type()) {
     case TypedValue::Type::Null:
@@ -339,13 +339,13 @@ TypedValue ExpressionEvaluator::Visit(PropertyLookup &property_lookup) {
       auto prop_id = names_.ToProperty(property_lookup.property_.name);
       auto prop_value = expression_result_ptr->ValueVirtualEdge().GetProperty(prop_id);
       if (prop_value.IsNull()) return TypedValue(ctx_->memory);
-      return {std::move(prop_value), GetNameIdMapper(), ctx_->memory};
+      return {std::move(prop_value), GetNameCache(), ctx_->memory};
     }
     case TypedValue::Type::VirtualNode: {
       auto prop_id = names_.ToProperty(property_lookup.property_.name);
       auto prop_value = expression_result_ptr->ValueVirtualNode().GetProperty(prop_id);
       if (prop_value.IsNull()) return TypedValue(ctx_->memory);
-      return {std::move(prop_value), GetNameIdMapper(), ctx_->memory};
+      return {std::move(prop_value), GetNameCache(), ctx_->memory};
     }
     case TypedValue::Type::Map: {
       auto const &map = expression_result_ptr->ValueMap();
@@ -356,35 +356,35 @@ TypedValue ExpressionEvaluator::Visit(PropertyLookup &property_lookup) {
     case TypedValue::Type::Duration: {
       const auto &prop_name = property_lookup.property_.name;
       if (auto read = storage::ReadFieldNamed(expression_result_ptr->ValueDuration(), prop_name)) {
-        return {*read, GetNameIdMapper(), ctx_->memory};
+        return {*read, GetNameCache(), ctx_->memory};
       }
       throw unknown_field(prop_name, "Duration");
     }
     case TypedValue::Type::Date: {
       const auto &prop_name = property_lookup.property_.name;
       if (auto read = storage::ReadFieldNamed(expression_result_ptr->ValueDate(), prop_name)) {
-        return {*read, GetNameIdMapper(), ctx_->memory};
+        return {*read, GetNameCache(), ctx_->memory};
       }
       throw unknown_field(prop_name, "Date");
     }
     case TypedValue::Type::LocalTime: {
       const auto &prop_name = property_lookup.property_.name;
       if (auto read = storage::ReadFieldNamed(expression_result_ptr->ValueLocalTime(), prop_name)) {
-        return {*read, GetNameIdMapper(), ctx_->memory};
+        return {*read, GetNameCache(), ctx_->memory};
       }
       throw unknown_field(prop_name, "LocalTime");
     }
     case TypedValue::Type::LocalDateTime: {
       const auto &prop_name = property_lookup.property_.name;
       if (auto read = storage::ReadFieldNamed(expression_result_ptr->ValueLocalDateTime(), prop_name)) {
-        return {*read, GetNameIdMapper(), ctx_->memory};
+        return {*read, GetNameCache(), ctx_->memory};
       }
       throw unknown_field(prop_name, "LocalDateTime");
     }
     case TypedValue::Type::ZonedDateTime: {
       const auto &prop_name = property_lookup.property_.name;
       if (auto read = storage::ReadFieldNamed(expression_result_ptr->ValueZonedDateTime(), prop_name)) {
-        return {*read, GetNameIdMapper(), ctx_->memory};
+        return {*read, GetNameCache(), ctx_->memory};
       }
       throw unknown_field(prop_name, "ZonedDateTime");
     }
@@ -392,7 +392,7 @@ TypedValue ExpressionEvaluator::Visit(PropertyLookup &property_lookup) {
       const auto &prop_name = property_lookup.property_.name;
       const auto &point_2d = expression_result_ptr->ValuePoint2d();
       if (auto read = storage::ReadFieldNamed(point_2d, prop_name)) {
-        return {*read, GetNameIdMapper(), ctx_->memory};
+        return {*read, GetNameCache(), ctx_->memory};
       }
       throw point_field_error(prop_name, point_2d.crs(), "Point2d");
     }
@@ -400,7 +400,7 @@ TypedValue ExpressionEvaluator::Visit(PropertyLookup &property_lookup) {
       const auto &prop_name = property_lookup.property_.name;
       const auto &point_3d = expression_result_ptr->ValuePoint3d();
       if (auto read = storage::ReadFieldNamed(point_3d, prop_name)) {
-        return {*read, GetNameIdMapper(), ctx_->memory};
+        return {*read, GetNameCache(), ctx_->memory};
       }
       throw point_field_error(prop_name, point_3d.crs(), "Point3d");
     }

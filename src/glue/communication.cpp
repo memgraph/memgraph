@@ -24,6 +24,7 @@
 #include "query/typed_value.hpp"
 #include "query/virtual_graph.hpp"
 #include "storage/v2/edge_accessor.hpp"
+#include "storage/v2/name_lookup_cache.hpp"
 #include "storage/v2/point.hpp"
 #include "storage/v2/property_value.hpp"
 #include "storage/v2/storage.hpp"
@@ -40,6 +41,14 @@ using bolt_map_t = memgraph::communication::bolt::map_t;
 using namespace std::string_view_literals;
 
 namespace memgraph::glue {
+
+namespace {
+/// The query's cache when the caller has one, else the storage's mapper: every name one
+/// encoding needs comes from the same source.
+storage::NameSource NamesOf(const storage::Storage &db, storage::NameLookupCache *names) {
+  return {names, db.name_id_mapper_.get()};
+}
+}  // namespace
 
 auto BoltMapToMgType(bolt_map_t const &value, storage::Storage const *storage)
     -> std::optional<storage::ExternalPropertyValue> {
@@ -111,24 +120,28 @@ query::TypedValue ToTypedValue(const Value &value, storage::Storage const *stora
 
 storage::Result<communication::bolt::Vertex> ToBoltVertex(const query::VertexAccessor &vertex,
                                                           const storage::Storage &db, storage::View view,
-                                                          query::FineGrainedAuthChecker const *auth_checker) {
-  return ToBoltVertex(vertex.impl_, db, view, auth_checker);
+                                                          query::FineGrainedAuthChecker const *auth_checker,
+                                                          storage::NameLookupCache *names) {
+  return ToBoltVertex(vertex.impl_, db, view, auth_checker, names);
 }
 
 storage::Result<communication::bolt::Edge> ToBoltEdge(const query::EdgeAccessor &edge, const storage::Storage &db,
                                                       storage::View view,
-                                                      query::FineGrainedAuthChecker const *auth_checker) {
-  return ToBoltEdge(edge.impl_, db, view, auth_checker);
+                                                      query::FineGrainedAuthChecker const *auth_checker,
+                                                      storage::NameLookupCache *names) {
+  return ToBoltEdge(edge.impl_, db, view, auth_checker, names);
 }
 
 namespace {
-communication::bolt::Edge ToBoltEdge(const query::VirtualEdge &ve, const storage::Storage &db) {
+communication::bolt::Edge ToBoltEdge(const query::VirtualEdge &ve, const storage::Storage &db,
+                                     storage::NameLookupCache *names) {
   auto id = communication::bolt::Id::FromUint(ve.Gid().AsUint());
   auto from = communication::bolt::Id::FromUint(ve.FromGid().AsUint());
   auto to = communication::bolt::Id::FromUint(ve.ToGid().AsUint());
   bolt_map_t properties;
+  const auto source = NamesOf(db, names);
   for (const auto &[prop_id, prop_value] : ve.Properties()) {
-    properties[db.PropertyToName(prop_id)] = ToBoltValue(prop_value, db);
+    properties.emplace(source.IdToName(prop_id.AsUint()), ToBoltValue(prop_value, db, names));
   }
   auto element_id = std::to_string(id.AsInt());
   auto from_element_id = std::to_string(from.AsInt());
@@ -143,14 +156,16 @@ communication::bolt::Edge ToBoltEdge(const query::VirtualEdge &ve, const storage
                                    .to_element_id = std::move(to_element_id)};
 }
 
-communication::bolt::Vertex ToBoltVertex(const query::VirtualNode &node, const storage::Storage &db) {
+communication::bolt::Vertex ToBoltVertex(const query::VirtualNode &node, const storage::Storage &db,
+                                         storage::NameLookupCache *names) {
   auto id = communication::bolt::Id::FromUint(node.Gid().AsUint());
   std::vector<std::string> labels;
   labels.reserve(node.Labels().size());
   for (const auto &label : node.Labels()) labels.emplace_back(label);
   bolt_map_t properties;
+  const auto source = NamesOf(db, names);
   for (const auto &[prop_id, prop_value] : node.Properties()) {
-    properties[db.PropertyToName(prop_id)] = ToBoltValue(prop_value, db);
+    properties.emplace(source.IdToName(prop_id.AsUint()), ToBoltValue(prop_value, db, names));
   }
   auto element_id = std::to_string(id.AsInt());
   return communication::bolt::Vertex{
@@ -159,7 +174,7 @@ communication::bolt::Vertex ToBoltVertex(const query::VirtualNode &node, const s
 }  // namespace
 
 storage::Result<Value> ToBoltValue(const query::TypedValue &value, const storage::Storage *db, storage::View view,
-                                   query::FineGrainedAuthChecker const *auth_checker) {
+                                   query::FineGrainedAuthChecker const *auth_checker, storage::NameLookupCache *names) {
   auto check_db = [db]() {
     if (db == nullptr) [[unlikely]]
       throw communication::bolt::ValueException("Database needed for TypedValue conversion.");
@@ -192,7 +207,7 @@ storage::Result<Value> ToBoltValue(const query::TypedValue &value, const storage
     case query::TypedValue::Type::Map: {
       bolt_map_t map;
       for (const auto &kv : value.ValueMap()) {
-        auto maybe_value = ToBoltValue(kv.second, db, view, auth_checker);
+        auto maybe_value = ToBoltValue(kv.second, db, view, auth_checker, names);
         if (!maybe_value) return std::unexpected{maybe_value.error()};
         map.emplace(kv.first, std::move(*maybe_value));
       }
@@ -204,7 +219,7 @@ storage::Result<Value> ToBoltValue(const query::TypedValue &value, const storage
       std::vector<Value> values;
       values.reserve(value.ValueList().size());
       for (const auto &v : value.ValueList()) {
-        auto maybe_value = ToBoltValue(v, db, view, auth_checker);
+        auto maybe_value = ToBoltValue(v, db, view, auth_checker, names);
         if (!maybe_value) return std::unexpected{maybe_value.error()};
         values.emplace_back(std::move(*maybe_value));
       }
@@ -212,31 +227,31 @@ storage::Result<Value> ToBoltValue(const query::TypedValue &value, const storage
     }
     case query::TypedValue::Type::Vertex: {
       check_db();
-      auto maybe_vertex = ToBoltVertex(value.ValueVertex(), *db, view, auth_checker);
+      auto maybe_vertex = ToBoltVertex(value.ValueVertex(), *db, view, auth_checker, names);
       if (!maybe_vertex) return std::unexpected{maybe_vertex.error()};
       return storage::Result<Value>{std::in_place, std::move(*maybe_vertex)};
     }
     case query::TypedValue::Type::Edge: {
       check_db();
-      auto maybe_edge = ToBoltEdge(value.ValueEdge(), *db, view, auth_checker);
+      auto maybe_edge = ToBoltEdge(value.ValueEdge(), *db, view, auth_checker, names);
       if (!maybe_edge) return std::unexpected{maybe_edge.error()};
       return storage::Result<Value>{std::in_place, std::move(*maybe_edge)};
     }
     case query::TypedValue::Type::Path: {
       check_db();
-      auto maybe_path = ToBoltPath(value.ValuePath(), *db, view, auth_checker);
+      auto maybe_path = ToBoltPath(value.ValuePath(), *db, view, auth_checker, names);
       if (!maybe_path) return std::unexpected{maybe_path.error()};
       return storage::Result<Value>{std::in_place, std::move(*maybe_path)};
     }
     case query::TypedValue::Type::Graph: {
       check_db();
-      auto maybe_graph = ToBoltGraph(value.ValueGraph(), *db, view, auth_checker);
+      auto maybe_graph = ToBoltGraph(value.ValueGraph(), *db, view, auth_checker, names);
       if (!maybe_graph) return std::unexpected{maybe_graph.error()};
       return storage::Result<Value>{std::in_place, std::move(*maybe_graph)};
     }
     case query::TypedValue::Type::VirtualGraph: {
       check_db();
-      auto maybe_vg = ToBoltVirtualGraph(value.ValueVirtualGraph(), *db);
+      auto maybe_vg = ToBoltVirtualGraph(value.ValueVirtualGraph(), *db, names);
       return storage::Result<Value>{std::in_place, std::move(maybe_vg)};
     }
     case query::TypedValue::Type::Enum: {
@@ -259,12 +274,12 @@ storage::Result<Value> ToBoltValue(const query::TypedValue &value, const storage
 
     case query::TypedValue::Type::VirtualEdge: {
       check_db();
-      return storage::Result<Value>{std::in_place, ToBoltEdge(value.ValueVirtualEdge(), *db)};
+      return storage::Result<Value>{std::in_place, ToBoltEdge(value.ValueVirtualEdge(), *db, names)};
     }
 
     case query::TypedValue::Type::VirtualNode: {
       check_db();
-      return storage::Result<Value>{std::in_place, ToBoltVertex(value.ValueVirtualNode(), *db)};
+      return storage::Result<Value>{std::in_place, ToBoltVertex(value.ValueVirtualNode(), *db, names)};
     }
 
     case query::TypedValue::Type::VectorRef: {
@@ -285,14 +300,16 @@ storage::Result<Value> ToBoltValue(const query::TypedValue &value, const storage
 
 storage::Result<communication::bolt::Vertex> ToBoltVertex(const storage::VertexAccessor &vertex,
                                                           const storage::Storage &db, storage::View view,
-                                                          query::FineGrainedAuthChecker const *auth_checker) {
+                                                          query::FineGrainedAuthChecker const *auth_checker,
+                                                          storage::NameLookupCache *names) {
   auto id = communication::bolt::Id::FromUint(vertex.Gid().AsUint());
   auto maybe_labels = vertex.Labels(view);
   if (!maybe_labels) return std::unexpected{maybe_labels.error()};
   std::vector<std::string> labels;
   labels.reserve(maybe_labels->size());
+  const auto source = NamesOf(db, names);
   for (const auto &label : *maybe_labels) {
-    labels.push_back(db.LabelToName(label));
+    labels.emplace_back(source.IdToName(label.AsUint()));
   }
   auto maybe_properties = vertex.Properties(view);
   if (!maybe_properties) return std::unexpected{maybe_properties.error()};
@@ -308,7 +325,7 @@ storage::Result<communication::bolt::Vertex> ToBoltVertex(const storage::VertexA
     if (std::ranges::contains(hidden_properties, prop.first)) {
       continue;
     }
-    properties[db.PropertyToName(prop.first)] = ToBoltValue(prop.second, db);
+    properties.emplace(source.IdToName(prop.first.AsUint()), ToBoltValue(prop.second, db, names));
   }
   // Introduced in Bolt v5 (for now just send the ID)
   auto element_id = std::to_string(id.AsInt());
@@ -318,11 +335,13 @@ storage::Result<communication::bolt::Vertex> ToBoltVertex(const storage::VertexA
 
 storage::Result<communication::bolt::Edge> ToBoltEdge(const storage::EdgeAccessor &edge, const storage::Storage &db,
                                                       storage::View view,
-                                                      query::FineGrainedAuthChecker const *auth_checker) {
+                                                      query::FineGrainedAuthChecker const *auth_checker,
+                                                      storage::NameLookupCache *names) {
   auto id = communication::bolt::Id::FromUint(edge.Gid().AsUint());
   auto from = communication::bolt::Id::FromUint(edge.FromVertex().Gid().AsUint());
   auto to = communication::bolt::Id::FromUint(edge.ToVertex().Gid().AsUint());
-  auto type = db.EdgeTypeToName(edge.EdgeType());
+  const auto source = NamesOf(db, names);
+  auto type = std::string{source.IdToName(edge.EdgeType().AsUint())};
   auto maybe_properties = edge.Properties(view);
   if (!maybe_properties) return std::unexpected{maybe_properties.error()};
   const auto hidden_properties = flags::run_time::GetOmitVectorIndexPropertiesOnReturn()
@@ -337,7 +356,7 @@ storage::Result<communication::bolt::Edge> ToBoltEdge(const storage::EdgeAccesso
     if (std::ranges::contains(hidden_properties, prop.first)) {
       continue;
     }
-    properties[db.PropertyToName(prop.first)] = ToBoltValue(prop.second, db);
+    properties.emplace(source.IdToName(prop.first.AsUint()), ToBoltValue(prop.second, db, names));
   }
   // Introduced in Bolt v5 (for now just send the ID)
   const auto element_id = std::to_string(id.AsInt());
@@ -349,18 +368,19 @@ storage::Result<communication::bolt::Edge> ToBoltEdge(const storage::EdgeAccesso
 
 storage::Result<communication::bolt::Path> ToBoltPath(const query::Path &path, const storage::Storage &db,
                                                       storage::View view,
-                                                      query::FineGrainedAuthChecker const *auth_checker) {
+                                                      query::FineGrainedAuthChecker const *auth_checker,
+                                                      storage::NameLookupCache *names) {
   std::vector<communication::bolt::Vertex> vertices;
   vertices.reserve(path.vertices().size());
   for (const auto &v : path.vertices()) {
-    auto maybe_vertex = ToBoltVertex(v, db, view, auth_checker);
+    auto maybe_vertex = ToBoltVertex(v, db, view, auth_checker, names);
     if (!maybe_vertex) return std::unexpected{maybe_vertex.error()};
     vertices.emplace_back(std::move(*maybe_vertex));
   }
   std::vector<communication::bolt::Edge> edges;
   edges.reserve(path.edges().size());
   for (const auto &e : path.edges()) {
-    auto maybe_edge = ToBoltEdge(e, db, view, auth_checker);
+    auto maybe_edge = ToBoltEdge(e, db, view, auth_checker, names);
     if (!maybe_edge) return std::unexpected{maybe_edge.error()};
     edges.emplace_back(std::move(*maybe_edge));
   }
@@ -368,12 +388,13 @@ storage::Result<communication::bolt::Path> ToBoltPath(const query::Path &path, c
 }
 
 storage::Result<bolt_map_t> ToBoltGraph(const query::Graph &graph, const storage::Storage &db, storage::View view,
-                                        query::FineGrainedAuthChecker const *auth_checker) {
+                                        query::FineGrainedAuthChecker const *auth_checker,
+                                        storage::NameLookupCache *names) {
   bolt_map_t map;
   std::vector<Value> vertices;
   vertices.reserve(graph.vertices().size());
   for (const auto &v : graph.vertices()) {
-    auto maybe_vertex = ToBoltVertex(v, db, view, auth_checker);
+    auto maybe_vertex = ToBoltVertex(v, db, view, auth_checker, names);
     if (!maybe_vertex) return std::unexpected{maybe_vertex.error()};
     vertices.emplace_back(std::move(*maybe_vertex));
   }
@@ -382,7 +403,7 @@ storage::Result<bolt_map_t> ToBoltGraph(const query::Graph &graph, const storage
   std::vector<Value> edges;
   edges.reserve(graph.edges().size());
   for (const auto &e : graph.edges()) {
-    auto maybe_edge = ToBoltEdge(e, db, view, auth_checker);
+    auto maybe_edge = ToBoltEdge(e, db, view, auth_checker, names);
     if (!maybe_edge) return std::unexpected{maybe_edge.error()};
     edges.emplace_back(std::move(*maybe_edge));
   }
@@ -391,19 +412,20 @@ storage::Result<bolt_map_t> ToBoltGraph(const query::Graph &graph, const storage
   return std::move(map);
 }
 
-bolt_map_t ToBoltVirtualGraph(const query::VirtualGraph &vg, const storage::Storage &db) {
+bolt_map_t ToBoltVirtualGraph(const query::VirtualGraph &vg, const storage::Storage &db,
+                              storage::NameLookupCache *names) {
   bolt_map_t map;
   std::vector<Value> nodes;
   nodes.reserve(vg.nodes().size());
   for (const auto &[gid, vn] : vg.nodes()) {
-    nodes.emplace_back(ToBoltVertex(*vn, db));
+    nodes.emplace_back(ToBoltVertex(*vn, db, names));
   }
   map.emplace("nodes", Value(std::move(nodes)));
 
   std::vector<Value> edges;
   edges.reserve(vg.edges().size());
   for (const auto &ve : vg.edges()) {
-    edges.emplace_back(ToBoltEdge(ve, db));
+    edges.emplace_back(ToBoltEdge(ve, db, names));
   }
   map.emplace("edges", Value(std::move(edges)));
 
@@ -473,7 +495,8 @@ storage::ExternalPropertyValue ToExternalPropertyValue(communication::bolt::Valu
   }
 }
 
-Value ToBoltValue(const storage::PropertyValue &value, const storage::Storage &storage) {
+Value ToBoltValue(const storage::PropertyValue &value, const storage::Storage &storage,
+                  storage::NameLookupCache *names) {
   switch (value.type()) {
     case storage::PropertyValue::Type::Null:
       return Value();
@@ -491,7 +514,7 @@ Value ToBoltValue(const storage::PropertyValue &value, const storage::Storage &s
       std::vector<Value> vec;
       vec.reserve(values.size());
       for (const auto &v : values) {
-        vec.push_back(ToBoltValue(v, storage));
+        vec.push_back(ToBoltValue(v, storage, names));
       }
       return vec;
     }
@@ -529,8 +552,9 @@ Value ToBoltValue(const storage::PropertyValue &value, const storage::Storage &s
     case storage::PropertyValue::Type::Map: {
       const auto &map = value.ValueMap();
       bolt_map_t dv_map;
+      const auto source = NamesOf(storage, names);
       for (const auto &kv : map) {
-        dv_map.emplace(storage.PropertyToName(kv.first), ToBoltValue(kv.second, storage));
+        dv_map.emplace(source.IdToName(kv.first.AsUint()), ToBoltValue(kv.second, storage, names));
       }
       return Value(std::move(dv_map));
     }

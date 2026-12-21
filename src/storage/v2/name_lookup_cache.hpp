@@ -11,10 +11,9 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <optional>
-#include <string>
 #include <string_view>
 
 #include <boost/unordered/unordered_flat_map.hpp>
@@ -23,9 +22,11 @@
 
 namespace memgraph::storage {
 
-/// Remembers the ids of the names one unit of work resolves, so a name asked for
+/// Remembers the ids and names one unit of work resolves, so a name or id asked for
 /// twice costs one SkipList search rather than two. One worker owns one cache and
 /// no other thread touches it, so the lookup needs no atomics.
+///
+/// Both maps hold views of the mapper's own strings, so a lookup copies no string.
 ///
 /// Bound to its mapper at construction, which is what lets an entry be kept with no
 /// validity check: the same name has different ids in different databases, and a
@@ -44,6 +45,7 @@ class NameLookupCache {
     if (this == &other) return *this;
     mapper_ = other.mapper_;
     ids_.clear();
+    names_.clear();
     return *this;
   }
 
@@ -56,8 +58,8 @@ class NameLookupCache {
     if (const auto it = ids_.find(name); it != ids_.end()) [[likely]] {
       return it->second;
     }
-    const uint64_t id = mapper_->NameToId(name);
-    ids_.emplace(name, id);
+    const auto [id, stored] = mapper_->NameToIdAndName(name);
+    ids_.emplace(stored, id);
     return id;
   }
 
@@ -67,23 +69,55 @@ class NameLookupCache {
     if (const auto it = ids_.find(name); it != ids_.end()) [[likely]] {
       return it->second;
     }
-    const auto id = mapper_->NameToIdIfExists(name);
-    if (id.has_value()) ids_.emplace(name, *id);
-    return id;
+    const auto found = mapper_->NameToIdAndNameIfExists(name);
+    if (!found.has_value()) return std::nullopt;
+    ids_.emplace(found->second, found->first);
+    return found->first;
+  }
+
+  /// The name of an id the mapper holds; asserts on an unknown id, as the mapper does.
+  std::string_view IdToName(uint64_t id) {
+    if (const auto it = names_.find(id); it != names_.end()) [[likely]] {
+      return it->second;
+    }
+    const std::string_view name = mapper_->IdToName(id);
+    names_.emplace(id, name);
+    return name;
   }
 
  private:
-  struct NameHash {
-    using is_transparent = void;
-
-    size_t operator()(std::string_view name) const { return std::hash<std::string_view>{}(name); }
-  };
-
-  // Heterogeneous, so looking a name up as anything string-like copies nothing.
-  using Ids = boost::unordered_flat_map<std::string, uint64_t, NameHash, std::equal_to<>>;
+  // Keys and names are views of the mapper's strings, never of the caller's.
+  using Ids = boost::unordered_flat_map<std::string_view, uint64_t>;
+  using Names = boost::unordered_flat_map<uint64_t, std::string_view>;
 
   NameIdMapper *mapper_;
   Ids ids_;
+  Names names_;
+};
+
+/// Where a stored value's map keys get their names: the query's cache, or the mapper
+/// itself for work with no query behind it.
+class NameSource {
+ public:
+  NameSource(std::nullptr_t) {}  // NOLINT(google-explicit-constructor)
+
+  NameSource(NameIdMapper *mapper) : mapper_{mapper} {}  // NOLINT(google-explicit-constructor)
+
+  NameSource(NameLookupCache *cache) : cache_{cache} {}  // NOLINT(google-explicit-constructor)
+
+  /// The cache when it is set, else the mapper.
+  NameSource(NameLookupCache *cache, NameIdMapper *mapper) : cache_{cache}, mapper_{mapper} {}
+
+  explicit operator bool() const { return cache_ != nullptr || mapper_ != nullptr; }
+
+  std::string_view IdToName(uint64_t id) const {
+    if (cache_ != nullptr) return cache_->IdToName(id);
+    return mapper_->IdToName(id);
+  }
+
+ private:
+  NameLookupCache *cache_{nullptr};
+  NameIdMapper *mapper_{nullptr};
 };
 
 }  // namespace memgraph::storage

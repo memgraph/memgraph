@@ -385,6 +385,12 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
     return dba_->GetStorageAccessor()->GetNameIdMapper();
   }
 
+  /// The query's cache, which an accessor always comes with.
+  storage::NameLookupCache *GetNameCache() const {
+    RequireAccessor("Resolving a name");
+    return names_.Cache();
+  }
+
   int64_t GetHopsCounter() { return hops_counter_ != nullptr ? *hops_counter_ : 0; }
 
   TypedValue Visit(NamedExpression &named_expression) override {
@@ -624,14 +630,14 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
       if (!index.IsString()) throw QueryRuntimeException("Expected a string as a property name, got {}.", index.type());
       const auto &vertex = lhs_ptr->ValueVertex();
       if (ctx_->compact_property_values) return LazyPropertyValue(vertex, index.ValueString());
-      return {GetProperty(vertex, index.ValueString()), GetNameIdMapper(), ctx_->memory};
+      return {GetProperty(vertex, index.ValueString()), GetNameCache(), ctx_->memory};
     }
 
     if (lhs_ptr->IsEdge()) {
       if (!index.IsString()) throw QueryRuntimeException("Expected a string as a property name, got {}.", index.type());
       const auto &edge = lhs_ptr->ValueEdge();
       if (ctx_->compact_property_values) return LazyPropertyValue(edge, index.ValueString());
-      return {GetProperty(edge, index.ValueString()), GetNameIdMapper(), ctx_->memory};
+      return {GetProperty(edge, index.ValueString()), GetNameCache(), ctx_->memory};
     };
 
     // lhs is Null
@@ -1217,7 +1223,7 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
 
   /// How a value read at this evaluator's view is to be handed back.
   PropertyValueContext ValueContext() {
-    return PropertyValueContext{.view = view_, .names = GetNameIdMapper(), .memory = ctx_->memory};
+    return PropertyValueContext{.view = view_, .names = GetNameCache(), .memory = ctx_->memory};
   }
 
   /// The answer this evaluator's reads were given is only known while running, so it picks which

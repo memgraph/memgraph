@@ -111,11 +111,11 @@ TypedValue::TypedValue(VirtualNode &&vn, allocator_type alloc) : alloc_{alloc}, 
   alloc_trait::construct(alloc_, &virtual_node_v, ptr);
 }
 
-TypedValue::TypedValue(const storage::PropertyValue &value, storage::NameIdMapper *name_id_mapper)
+TypedValue::TypedValue(const storage::PropertyValue &value, storage::NameSource names)
     // TODO: MemoryResource in storage::PropertyValue
-    : TypedValue(value, name_id_mapper, utils::NewDeleteResource()) {}
+    : TypedValue(value, names, utils::NewDeleteResource()) {}
 
-TypedValue::TypedValue(const storage::PropertyValue &value, storage::NameIdMapper *name_id_mapper, allocator_type alloc)
+TypedValue::TypedValue(const storage::PropertyValue &value, storage::NameSource names, allocator_type alloc)
     : alloc_{alloc} {
   switch (value.type()) {
     case storage::PropertyValue::Type::Null:
@@ -142,7 +142,7 @@ TypedValue::TypedValue(const storage::PropertyValue &value, storage::NameIdMappe
       const auto &vec = value.ValueList();
       alloc_trait::construct(alloc_, &list_v);
       for (const auto &v : vec) {
-        list_v.emplace_back(v, name_id_mapper);
+        list_v.emplace_back(v, names);
       }
       return;
     }
@@ -178,15 +178,15 @@ TypedValue::TypedValue(const storage::PropertyValue &value, storage::NameIdMappe
       return;
     }
     case storage::PropertyValue::Type::Map: {
-      if (!name_id_mapper) {
-        throw std::runtime_error("NameIdMapper is required for TypedValue::Map");
+      if (!names) {
+        throw std::runtime_error("A name source is required for TypedValue::Map");
       }
       type_ = Type::Map;
       const auto &map = value.ValueMap();
       alloc_trait::construct(alloc, &map_v);
       for (const auto &kv : map) {
-        auto key = name_id_mapper->IdToName(kv.first.AsUint());
-        map_v.emplace(TString(key, alloc), TypedValue(kv.second, name_id_mapper, alloc));
+        auto key = names.IdToName(kv.first.AsUint());
+        map_v.emplace(TString(key, alloc), TypedValue(kv.second, names, alloc));
       }
       return;
     }
@@ -254,11 +254,11 @@ TypedValue::TypedValue(const storage::PropertyValue &value, storage::NameIdMappe
   LOG_FATAL("Unsupported type");
 }
 
-TypedValue::TypedValue(storage::PropertyValue &&other, storage::NameIdMapper *name_id_mapper) /* noexcept */
+TypedValue::TypedValue(storage::PropertyValue &&other, storage::NameSource names) /* noexcept */
     // TODO: MemoryResource in storage::PropertyValue, so this can be noexcept
-    : TypedValue(std::move(other), name_id_mapper, utils::NewDeleteResource()) {}
+    : TypedValue(std::move(other), names, utils::NewDeleteResource()) {}
 
-TypedValue::TypedValue(storage::PropertyValue &&other, storage::NameIdMapper *name_id_mapper, allocator_type alloc)
+TypedValue::TypedValue(storage::PropertyValue &&other, storage::NameSource names, allocator_type alloc)
     : alloc_{alloc} {
   switch (other.type()) {
     case storage::PropertyValue::Type::Null:
@@ -287,7 +287,7 @@ TypedValue::TypedValue(storage::PropertyValue &&other, storage::NameIdMapper *na
       // PropertyValue uses std::allocator, hence copy here
       alloc_trait::construct(alloc_, &list_v);
       for (const auto &v : vec) {
-        list_v.emplace_back(v, name_id_mapper);
+        list_v.emplace_back(v, names);
       }
       break;
     }
@@ -323,16 +323,16 @@ TypedValue::TypedValue(storage::PropertyValue &&other, storage::NameIdMapper *na
       break;
     }
     case storage::PropertyValue::Type::Map: {
-      if (!name_id_mapper) {
-        throw TypedValueException("NameIdMapper is required for TypedValue::Map");
+      if (!names) {
+        throw TypedValueException("A name source is required for TypedValue::Map");
       }
       type_ = Type::Map;
       auto &map = other.ValueMap();
       alloc_trait::construct(alloc_, &map_v);
       // PropertyValue uses std::allocator, hence copy here
       for (const auto &kv : map) {
-        auto key = name_id_mapper->IdToName(kv.first.AsUint());
-        map_v.emplace(TString(key, alloc), TypedValue(kv.second, name_id_mapper, alloc));
+        auto key = names.IdToName(kv.first.AsUint());
+        map_v.emplace(TString(key, alloc), TypedValue(kv.second, names, alloc));
       }
       break;
     }
