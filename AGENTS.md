@@ -13,8 +13,8 @@ Memgraph is an in-memory graph database written in C++.
 - `mgcxx/` — third-party text/vector search. **Do not edit.**
 - `environment/` — OS dependency setup
 - `release/` — packaging and the containerised builder
-- `ADRs/` — architecture decision records
-- `specs/` — design specifications
+- `ADRs/` — architecture decision records: one significant, hard-to-reverse decision each (see `ADRs/README.md`)
+- `specs/` — product-level feature specifications: what a feature does, the behavior users can rely on, and its limitations (see `specs/README.md`)
 - `skills/` — agent skills that ship with the repo
 
 ## Build
@@ -73,7 +73,19 @@ CI runs every suite through the containerised builder instead:
 
 Suites: `unit`, `gql-behave`, `query_modules_unit`, `query_modules_e2e`, `e2e-parallel`, `stress-plain`, `stress-ssl`, `durability`, `durability-large`.
 
-<!-- TODO(kate): the local invocation for e2e without mgbuild — the docs only give the containerised one. -->
+To run e2e tests locally, after a build and `./init-test`:
+
+```
+source /opt/toolchain-v8/activate
+source tests/ve3/bin/activate
+cd tests/e2e
+./run.sh                          # every workload
+./run.sh "<workload name>"        # one workload; names are in each folder's workloads.yaml
+./run_parallel.sh 8               # in 8 processes, as CI's e2e-parallel suite
+```
+
+- The tests run from `build/tests/e2e`, so rebuild after changing anything under `tests/e2e`, even a Python file.
+- GraphQL workloads need Node; set `DISABLE_NODE=true` to skip them. Stream workloads need Kafka and Pulsar; CI sets `KAFKA_BOOTSTRAP_SERVERS`, `PULSAR_SERVICE_URL` and `PULSAR_ADMIN_URL`.
 
 Rules:
 
@@ -96,7 +108,9 @@ pre-commit run --all-files
 ## Conventions
 
 - Pull requests target `master`.
-- Read the relevant record in `ADRs/` before changing an area it covers. If a change makes a new architectural decision, add an ADR rather than arguing it in the PR description.
+- Read the relevant record in `ADRs/` and spec in `specs/` before changing an area they cover.
+- If a change makes a significant, hard-to-reverse architectural decision, propose an ADR as `ADRs/README.md` describes; the most senior engineer on the project decides whether one is needed. Never edit an existing ADR's content: amend it or supersede it with a new one.
+- If a change alters behavior a spec describes, amend the spec and note what changed and why.
 - Claim an issue by commenting on it before starting, so work is not duplicated.
 
 ## Commit messages
