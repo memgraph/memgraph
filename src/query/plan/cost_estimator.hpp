@@ -12,25 +12,27 @@
 #pragma once
 
 #include <cmath>
+#include <optional>
+#include <unordered_map>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include <range/v3/all.hpp>
 
 #include "query/parameters.hpp"
 #include "query/plan/cost_constants.hpp"
+#include "query/plan/in_list_estimate.hpp"
+#include "query/plan/index_hints.hpp"
 #include "query/plan/operator.hpp"
-#include "query/plan/rewrite/index_lookup.hpp"
+#include "storage/v2/id_types.hpp"
+#include "storage/v2/indices/label_index_stats.hpp"
+#include "storage/v2/indices/label_property_index_stats.hpp"
+#include "utils/bound.hpp"
 #include "utils/math.hpp"
+#include "utils/typeinfo.hpp"
 
 namespace memgraph::query::plan {
-
-// The `IN` -> `Unwind` lowering wraps the original list in toSet(coalesce(list, [])).
-// Extracts and returns the inner `ListLiteral` if the expression matches that
-// form, else returns `nullptr`.
-inline auto ExtractListFromInUnwind(Expression *expr) -> ListLiteral * {
-  auto *func = utils::Downcast<Function>(expr);
-  if (!func || func->function_name_ != "TOSET" || func->arguments_.size() != 1) return nullptr;
-  auto *coalesce = utils::Downcast<Coalesce>(func->arguments_[0]);
-  if (!coalesce || coalesce->expressions_.empty()) return nullptr;
-  return utils::Downcast<ListLiteral>(coalesce->expressions_[0]);
-}
 
 /**
  * The symbol statistics specify essential DB statistics which

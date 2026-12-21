@@ -35,6 +35,8 @@
 #include "frontend/ast/ast.hpp"
 #include "frontend/ast/ast_storage.hpp"
 #include "query/plan/cost_constants.hpp"
+#include "query/plan/in_list_estimate.hpp"
+#include "query/plan/index_hints.hpp"
 #include "query/plan/operator.hpp"
 #include "query/plan/preprocess.hpp"
 #include "query/plan/rewrite/balanced_union.hpp"
@@ -49,92 +51,6 @@ import memgraph.utils.fnv;
 DECLARE_int64(query_vertex_count_to_expand_existing);
 
 namespace memgraph::query::plan {
-
-namespace {
-template <class TDbAccessor>
-auto property_path_converter(TDbAccessor *db) {
-  return [=](PropertyIxPath const &property_path) -> storage::PropertyPath {
-    return property_path.path |
-           ranges::views::transform([&](auto const &prop_ix) { return db->NameToProperty(prop_ix.name); }) |
-           ranges::to_vector;
-  };
-}
-}  // namespace
-
-// Sum the estimated vertex count for each element in an IN-list on a single
-// index slot. Resolves each element at plan time and calls VerticesCount with
-// pvrs[slot] set to that element's value. All other entries in pvrs must
-// already be resolved.
-template <typename TDbAccessor>
-auto EstimateInListSum(TDbAccessor *db, storage::LabelId label, std::vector<storage::PropertyPath> const &properties,
-                       ListLiteral const &list, size_t slot, std::vector<storage::PropertyValueRange> &pvrs,
-                       Parameters const &parameters) -> std::optional<double> {
-  auto *mapper = db->GetNameIdMapper();
-  double sum = 0.0;
-  for (auto *elem : list.elements_) {
-    auto resolved = ExpressionRange::Equal(elem).ResolveAtPlantime(parameters, mapper);
-    if (!resolved) return std::nullopt;
-    pvrs[slot] = *resolved;
-    sum += db->VerticesCount(label, properties, pvrs);
-  }
-  return sum;
-}
-
-/// The slots whose range is an `IN` list unresolved at plan time, left open so each can be counted on its own.
-/// Shared, because the estimate and the Unwind factor above it must agree on which slots those are.
-inline auto TakeUnresolvedInSlots(std::vector<ExpressionRange> const &expression_ranges,
-                                  std::vector<std::optional<storage::PropertyValueRange>> &maybe_ranges)
-    -> std::vector<size_t> {
-  std::vector<size_t> in_slots;
-  for (size_t slot = 0; slot != expression_ranges.size(); ++slot) {
-    if (maybe_ranges[slot] || !expression_ranges[slot].membership_list_) continue;
-    in_slots.push_back(slot);
-    maybe_ranges[slot] = storage::PropertyValueRange::IsNotNull();
-  }
-  return in_slots;
-}
-
-/// Rows a label-properties scan yields when an `IN` list on it is only known once the query runs. Each list is
-/// counted element by element; several are combined by assuming they vary independently, which the clamp to the
-/// whole range keeps honest. Absent when no estimate can be made, so each caller supplies its own fallback.
-///
-/// Neither floored nor divided here: whether an Unwind above the scan has already multiplied the cardinality by
-/// the list length differs between the callers, so it belongs with the caller that knows.
-template <typename TDbAccessor>
-auto EstimateInListRows(TDbAccessor *db, storage::LabelId label, std::vector<storage::PropertyPath> const &properties,
-                        std::vector<ExpressionRange> const &expression_ranges,
-                        std::vector<std::optional<storage::PropertyValueRange>> maybe_ranges,
-                        Parameters const &parameters) -> std::optional<double> {
-  auto const in_slots = TakeUnresolvedInSlots(expression_ranges, maybe_ranges);
-  if (in_slots.empty()) return std::nullopt;
-  // A slot that is neither resolved nor an IN list leaves the whole shape unknown.
-  if (ranges::any_of(maybe_ranges, [](auto const &pvr) { return pvr == std::nullopt; })) return std::nullopt;
-
-  auto pvrs = maybe_ranges | ranges::views::transform([](auto const &opt) { return *opt; }) | ranges::to_vector;
-  if (in_slots.size() == 1) {
-    return EstimateInListSum(db,
-                             label,
-                             properties,
-                             *expression_ranges[in_slots.front()].membership_list_,
-                             in_slots.front(),
-                             pvrs,
-                             parameters);
-  }
-
-  auto const total = db->VerticesCount(label, properties, pvrs);
-  if (total == 0) return 0.0;
-  double result = 1.0;
-  for (auto slot : in_slots) {
-    auto const marginal =
-        EstimateInListSum(db, label, properties, *expression_ranges[slot].membership_list_, slot, pvrs, parameters);
-    if (!marginal) return std::nullopt;
-    result *= *marginal;
-    // The next list is counted with this one open again, as the others already are.
-    pvrs[slot] = storage::PropertyValueRange::IsNotNull();
-  }
-  result /= std::pow(static_cast<double>(total), static_cast<double>(in_slots.size() - 1));
-  return std::min(result, static_cast<double>(total));
-}
 
 /// The range a property filter stands for. An `IN` carries its list separately, since the scan reads one element
 /// per input row rather than the list.
@@ -160,98 +76,6 @@ inline auto FilterToExpressionRange(FilterInfo const &filter, ListLiteral *membe
       return ExpressionRange::IsNotNull();
   }
 }
-
-/// Holds a given query's index hints after sorting them by type
-struct IndexHints {
-  IndexHints() = default;
-
-  template <class TDbAccessor>
-  IndexHints(std::vector<IndexHint> index_hints, TDbAccessor *db) {
-    for (const auto &index_hint : index_hints) {
-      const auto index_type = index_hint.index_type_;
-      const auto label_name = index_hint.label_ix_.name;
-      if (index_type == IndexHint::IndexType::LABEL) {
-        if (!db->LabelIndexReady(db->NameToLabel(label_name))) {
-          spdlog::debug("Index for label {} doesn't exist", label_name);
-          continue;
-        }
-        label_index_hints_.emplace_back(index_hint);
-      } else if (index_type == IndexHint::IndexType::LABEL_PROPERTIES) {
-        auto properties =
-            index_hint.property_ixs_ | ranges::views::transform(property_path_converter(db)) | ranges::to_vector;
-
-        // Fetching the corresponding index to the hint
-        if (!db->LabelPropertyIndexReady(db->NameToLabel(label_name), properties)) {
-          auto property_names = index_hint.property_ixs_ |
-                                ranges::views::transform([&](auto &&path) { return fmt::format("{}", path); }) |
-                                ranges::views::join(", ") | ranges::to<std::string>;
-          spdlog::debug("Index for label doesn't exist: {} with properties {}", label_name, property_names);
-          continue;
-        }
-        label_property_index_hints_.emplace_back(index_hint);
-      } else if (index_type == IndexHint::IndexType::POINT) {
-        auto property_name = index_hint.property_ixs_[0].path[0].name;
-        if (!db->PointIndexExists(db->NameToLabel(label_name), db->NameToProperty(property_name))) {
-          spdlog::debug("Point index for label {} and property {} doesn't exist", label_name, property_name);
-          continue;
-        }
-        point_index_hints_.emplace_back(index_hint);
-      } else if (index_type == IndexHint::IndexType::VERTEX_PROPERTY) {
-        auto property_name = index_hint.property_ixs_[0].path[0].name;
-        if (!db->VertexPropertyIndexReady(db->NameToProperty(property_name))) {
-          spdlog::debug("Vertex-property index for property {} doesn't exist", property_name);
-          continue;
-        }
-        vertex_property_index_hints_.emplace_back(index_hint);
-      }
-    }
-  }
-
-  template <class TDbAccessor>
-  bool HasLabelIndex(TDbAccessor *db, storage::LabelId label) const {
-    return std::ranges::any_of(label_index_hints_,
-                               [&](auto const &hint) { return db->NameToLabel(hint.label_ix_.name) == label; });
-  }
-
-  template <class TDbAccessor>
-  bool HasLabelPropertiesIndex(TDbAccessor *db, storage::LabelId label,
-                               std::span<storage::PropertyPath const> property_paths) const {
-    for (const auto &[index_type, label_hint, properties_prefix] : label_property_index_hints_) {
-      auto label_id = db->NameToLabel(label_hint.name);
-      if (label_id != label) continue;
-
-      auto property_ids = properties_prefix | ranges::views::transform(property_path_converter(db)) | ranges::to_vector;
-      // Check if paths are the same
-      for (const auto &path : property_paths) {
-        if (std::ranges::contains(property_ids, path)) {
-          return true;
-        }
-      }
-    }
-    return false;
-  }
-
-  // TODO: look into making index hints work for point indexes
-  template <class TDbAccessor>
-  bool HasPointIndex(TDbAccessor *db, storage::LabelId label, storage::PropertyId property) const {
-    return std::ranges::any_of(point_index_hints_, [&](auto const &hint) {
-      return db->NameToLabel(hint.label_ix_.name) == label &&
-             db->NameToProperty(hint.property_ixs_[0].path[0].name) == property;
-    });
-  }
-
-  template <class TDbAccessor>
-  bool HasVertexPropertyIndex(TDbAccessor *db, storage::PropertyId property) const {
-    return std::ranges::any_of(vertex_property_index_hints_, [&](auto const &hint) {
-      return db->NameToProperty(hint.property_ixs_[0].path[0].name) == property;
-    });
-  }
-
-  std::vector<IndexHint> label_index_hints_{};
-  std::vector<IndexHint> label_property_index_hints_{};
-  std::vector<IndexHint> point_index_hints_{};  // TODO: check this is used somewhere
-  std::vector<IndexHint> vertex_property_index_hints_{};
-};
 
 namespace impl {
 
