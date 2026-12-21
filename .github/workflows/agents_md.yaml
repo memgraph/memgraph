@@ -51,4 +51,7 @@ jobs:
       - name: Run pre-commit on the files this change touches
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || 'HEAD~1' }}
-        run: python3 -m pre_commit run --show-diff-on-failure --from-ref "$BASE_SHA" --to-ref HEAD
+        run: |
+          # Only the files this branch changes, not ones master changed since it branched off.
+          mapfile -t files < <(git diff --name-only --diff-filter=ACMR "$(git merge-base "$BASE_SHA" HEAD)" HEAD)
+          python3 -m pre_commit run --show-diff-on-failure --files "${files[@]}"
