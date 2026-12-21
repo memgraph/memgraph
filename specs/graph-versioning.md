@@ -69,7 +69,7 @@ queries do.
 | Query | Effect | Privilege | Errors (besides §3 and name rules) |
 |---|---|---|---|
 | `CREATE BRANCH <b>` | Forks the current database's `main` at its latest commit. The session does not switch. Issued from a branch, it still forks from `main`. Result: no rows. | `BRANCH_EDIT` | `Branch '<b>' already exists.`; `Cannot persist the branch registry: …` (nothing created) |
-| `DROP BRANCH <b>` | Discards the branch at once: its changes, files and fork pin. It never waits and never refuses a branch in use (as `DROP DATABASE … FORCE`); there is no `FORCE` option. If **this** session is on `<b>`, it moves to `main` once the drop succeeded (a Bolt-pinned session does not, §5.3). Other sessions on `<b>` are not terminated: their next query gets the dead-branch error (§5.3). A transaction open on `<b>` still commits or rolls back, but its writes are discarded with the branch. Files and the fork pin are freed when the last session or transaction holding the branch lets go (§7). | `BRANCH_EDIT` | `Branch '<b>' does not exist.` (also for `main`); `Cannot persist the branch registry: …` (branch kept) |
+| `DROP BRANCH <b>` | Discards the branch at once: its changes, files and fork pin. It never waits and never refuses a branch in use (as `DROP DATABASE … FORCE`); there is no `FORCE` option. If **this** session is on `<b>`, it moves to `main` once the drop succeeded (a Bolt-pinned session does not, §5.3). Other sessions on `<b>` are not terminated: their next query gets the dead-branch error (§5.3). A transaction open on `<b>` can roll back and, if it wrote nothing, commit; `COMMIT` of a transaction that wrote fails with `Branch '<b>' was dropped; the transaction cannot be committed.` The branch's own fork pin is released at once; a transaction already open on it keeps its own pin until it ends, and the branch cannot be opened again. Files are freed when the last session or transaction holding the branch lets go (§7). | `BRANCH_EDIT` | `Branch '<b>' does not exist.` (also for `main`); `Cannot persist the branch registry: …` (branch kept) |
 | `USE BRANCH <b>` | Switches this session to `<b>` (or back with `USE BRANCH main`) until the next `USE BRANCH`, a `USE DATABASE` to another database, or disconnect. Result: one `STATUS` row, `Using branch <b>` or `Already using branch <b>`. | `BRANCH_USE`, except `USE BRANCH main` (§4.2) | `Branch '<b>' does not exist.` (session stays where it was); `Branch switching is prohibited if the session explicitly defines the database.` (Bolt `db` pin, §4.3) |
 | `USING BRANCH <b> <query>` | Runs one autocommit Cypher query on `<b>` (any branch or `main`); like other `USING` directives it does not apply to `SHOW …` and other non-Cypher statements. The session's current branch is unchanged. Combinable with other `USING` directives. Honoured under `EXPLAIN`/`PROFILE`. | `BRANCH_USE` (not for `main`), plus the query's own privileges | `Branch '<b>' does not exist.`; inside `BEGIN`: `USING BRANCH is not allowed inside an explicit transaction.`; `Branch can be set only once in the USING statement.`; on a subquery: `USING BRANCH applies to a whole query, not to a subquery.` |
 | `SHOW BRANCHES [FOR DATABASE <db>]` | Lists `main` and every branch of the current database (or `<db>`). Columns below. | `BRANCH_USE`, authorised against the **listed** database | Unknown `<db>`: standard error |
@@ -211,8 +211,8 @@ to every branch transaction opened after it, unless a session or next-transactio
 
 A branch can disappear under a session through `DROP BRANCH` from any session (after `DROP DATABASE … FORCE`
 the session gets the database error instead). The session is **never** silently moved to `main`.
-A transaction open on the branch fails its next query; `COMMIT` and `ROLLBACK` still succeed, and
-its writes are discarded with the branch.
+A transaction open on the branch fails its next query; `ROLLBACK` succeeds, and `COMMIT` succeeds only if
+the transaction wrote nothing (a writing transaction gets the dropped error; its writes are gone with the branch).
 Every following query except `USE BRANCH` and `USE DATABASE` fails with
 `Branch '<b>' no longer exists. Run USE BRANCH or USE DATABASE to continue.`
 until the session switches. With `db="x@b"` every new transaction fails with
@@ -271,7 +271,7 @@ costs per operation are under **Costs on a branch** (§7).
 | `SUSPEND` / `RESUME DATABASE` (COLD tenants) | Allowed on MAIN; `SUSPEND` is refused while any session, including one on a branch, is on the database | Branches are kept on disk and rebuilt on resume |
 | `DROP DATABASE` | Allowed; deletes its branches | Without `FORCE` it fails while any session is on the database or one of its branches (standard "in use" error); with `FORCE` those sessions are terminated |
 
-`CREATE BRANCH` holds main's shared (READ) storage access, with no timeout, until the branch is
+`CREATE BRANCH` takes main's shared (READ) storage access when it runs (standard storage-access timeout; it opens no session accessor at prepare), and holds it until the branch is
 registered, plus the branch registry lock; `DROP BRANCH` takes only the registry lock. The refused
 operations check for branches under main's exclusive (UNIQUE) access; `RECOVER SNAPSHOT` checks
 when it is prepared and holds that access for its whole run. So a branch cannot be created while a
