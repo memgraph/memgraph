@@ -102,6 +102,52 @@ TEST_P(PatternVM_MatchingParam, Case) {
   }
 }
 
+// Which pattern anchors a multi-pattern rule is a cost decision: compute_join_plan
+// ranks by variable count and breaks ties on declaration order, so reversing the
+// declaration order can pick a different anchor and a different traversal. The
+// match set it yields must be identical, duplicates included, since the rewrite
+// engine's behaviour must not depend on how a rule happened to list its patterns.
+TEST_P(PatternVM_MatchingParam, PatternOrderDoesNotChangeMatches) {
+  auto const &test_case = GetParam();
+  if (!(test_case.tags & Multi)) {
+    GTEST_SKIP() << "single-pattern case has no join order to permute";
+  }
+
+  (void)test_case.run(*this);
+  rebuild_egraph();
+  rebuild_index();
+
+  auto collect = [this] {
+    run_compiled();
+    MatchBindings mb(compiled_->var_slots(), ctx.arena());
+    std::vector<Bindings> out;
+    out.reserve(matches.size());
+    for (auto pattern_match : matches) {
+      auto match = mb.match(pattern_match);
+      Bindings bound;
+      for (auto const &[var, _] : compiled_->var_slots()) {
+        bound.emplace(var, match[var]);
+      }
+      out.push_back(std::move(bound));
+    }
+    std::ranges::sort(out);
+    return out;
+  };
+
+  auto const declared = collect();
+
+  auto reversed = patterns_;
+  std::ranges::reverse(reversed);
+  use_patterns(std::move(reversed));
+  auto const permuted = collect();
+
+  ASSERT_EQ(permuted.size(), declared.size()) << "pattern order changed the number of matches";
+  for (std::size_t i = 0; i < declared.size(); ++i) {
+    EXPECT_EQ(permuted[i], declared[i]) << "match " << i << " differs: declared order " << declared[i].format()
+                                        << ", reversed order " << permuted[i].format();
+  }
+}
+
 // clang-format off
 auto const kMatchingCases = std::to_array<MatchingTestCase>({
 
@@ -1014,6 +1060,75 @@ TEST_F(PatternVM_Matching, MultiPattern_MultipleJoinMatches) {
 
   bool idents_same = (egraph.find(ident1) == egraph.find(ident2));
   EXPECT_EQ(matches.size(), idents_same ? 1u : 2u);
+}
+
+TEST_F(PatternVM_Matching, MultiPattern_JoinOnAVarBoundBelowAnEarlierEntry) {
+  // ?x is bound by the second pattern's child, not at its entry e-class, and
+  // the third pattern joins on it.
+  auto a = leaf(Op::A);
+  auto b = leaf(Op::B);
+  node(Op::Neg, a);
+  node(Op::Neg, b);
+  rebuild_index();
+
+  use_patterns(TestPattern::build(Op::Neg, {Var{kVarY}}),
+               TestPattern::build(Op::Neg, {Var{kVarX}}),
+               TestPattern::build(Op::Neg, {Var{kVarX}}));
+  run_compiled();
+
+  EXPECT_EQ(matches.size(), 4u);
+}
+
+TEST_F(PatternVM_Matching, MultiPattern_UnsharedVarAfterARejectedEntryCandidate) {
+  // Both e-classes hold a Neg, but only Neg(a) has the arity the first
+  // pattern needs; ?x pairs with every e-class for that one match.
+  auto a = leaf(Op::Neg);
+  node(Op::Neg, a);
+  rebuild_index();
+
+  use_patterns(TestPattern::build(Op::Neg, {Var{kVarY}}), make_var_pattern(kVarX));
+  run_compiled();
+
+  EXPECT_EQ(matches.size(), 2u);
+}
+
+TEST_F(PatternVM_Matching, ParentWalk_RootBindingCheckedAfterASiblingAlternativeFails) {
+  // A = {F(), A(), F(B), G(A,A), G(A,B)}, B = {F(A,A)}. ?y = F(F(?y), G(?x, ?y))
+  // enters at the inner F and walks up to the root, which binds ?y. A's first
+  // G e-node, G(A,A), gives ?y = A and fails the root's binding; the second,
+  // G(A,B), matches. The merge order puts G(A,A) first.
+  auto find = [&](EClassId id) { return egraph.find(id); };
+  auto f_leaf = leaf(Op::F);
+  auto a_leaf = leaf(Op::A);
+  auto b = node(Op::F, find(f_leaf), find(f_leaf));
+  merge(f_leaf, a_leaf);
+  auto f_of_b = node(Op::F, find(b));
+  merge(f_of_b, leaf(Op::A));
+  auto g_ab = node(Op::G, find(f_leaf), find(b));
+  auto g_aa = node(Op::G, find(f_leaf), find(f_of_b));
+  merge(g_ab, g_aa);
+  merge(g_ab, leaf(Op::A));
+  rebuild_egraph();
+  rebuild_index();
+
+  use_patterns(TestPattern::build(kVarY, Op::F, {Sym(Op::F, Var{kVarY}), Sym(Op::G, Var{kVarX}, Var{kVarY})}));
+  run_compiled();
+
+  verify({{{kVarX, find(f_leaf)}, {kVarY, find(b)}}});
+}
+
+TEST_F(PatternVM_Matching, Dedup_TupleReachedFromTwoRoots) {
+  // Two Bind e-nodes in different e-classes give the same tuple, since the
+  // root is not bound.
+  auto x = leaf(Op::Const);
+  egraph.emplace(Op::Bind, {x, x, x}, 0);
+  egraph.emplace(Op::Bind, {x, x, x}, 1);
+  rebuild_index();
+
+  use_patterns(TestPattern::build(Op::Bind, {Var{kVarY}, Var{kVarX}, Var{kVarX}}));
+  run_compiled();
+
+  EXPECT_EQ(matches.size(), 1u);
 }
 
 TEST_F(PatternVM_Matching, Dedup_WideEClass) {
