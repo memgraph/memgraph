@@ -385,9 +385,21 @@ Not supported in v1.
   `Cannot set the replication role to REPLICA while branches exist: Graph Versioning branches are not supported with replication in v1. Drop the branches first with DROP BRANCH, then retry. Databases with branches: <list>.`,
   and a coordinator demotion fails with the same text in the log.
 - An instance whose stored role is REPLICA and that has branches does not start replication: it
-  logs `Starting as REPLICA with branches present. <the text above>` and Memgraph stops.
-- `CREATE BRANCH` checks the role again after the branch is registered; if the instance is no
-  longer MAIN, the branch is dropped again and the query fails with the REPLICA error above.
+  logs `Starting as REPLICA with branches present. Cannot start as REPLICA while branches exist: … Start this instance as MAIN, drop the branches with DROP BRANCH, then set the REPLICA role again. Databases with branches: <list>.` and Memgraph stops.
+- Branches and HA are not combined in v1:
+  - `REGISTER REPLICA` on a MAIN is refused while any database has branches:
+    `Couldn't register replica <name> because branches exist: Graph Versioning branches are not supported with replication in v1. Drop all branches with DROP BRANCH and retry.`
+    (a coordinator's register reports `A database on main has Graph Versioning branches, which are not supported with replication in v1.`).
+  - `CREATE BRANCH` on a MAIN with registered replicas fails with
+    `Cannot create a branch while replicas are registered: Graph Versioning branches are not supported with replication in v1. Unregister the replicas with DROP REPLICA and retry.`;
+    on an instance managed by a coordinator with
+    `Cannot create a branch on an instance managed by a coordinator: Graph Versioning branches are not supported with high availability in v1.`
+  - `CREATE BRANCH` checks the role and the registered replicas again after the branch is registered (under the
+    replication lock that `REGISTER REPLICA` and the role change take); if either changed, the branch is dropped again
+    and the query fails with the matching error, so a branch and a replica never coexist.
+- With `--experimental-enabled=versioning` off none of these checks run (as master); branch directories left from an
+  earlier run do not block the REPLICA role. Turning versioning back on after the instance was a REPLICA is not
+  supported: drop the branch directories first.
 - Routing is not branch-aware.
 
 ## 10. Licensing and flag
