@@ -24,6 +24,7 @@
 #include "query/common.hpp"
 #include "query/frontend/semantic/symbol.hpp"
 #include "query/parameters.hpp"
+#include "query/plan/cursor_teardown.hpp"
 #include "query/plan/point_distance_condition.hpp"
 #include "query/plan/preprocess.hpp"
 #include "query/procedure/module_fwd.hpp"
@@ -144,9 +145,17 @@ using UniqueCursorPtr = std::unique_ptr<Cursor, std::move_only_function<void(Cur
 template <class TCursor, class... TArgs>
 UniqueCursorPtr MakeUniqueCursorPtr(utils::Allocator<TCursor> allocator, TArgs &&...args) {
   auto *cursor = allocator.template new_object<TCursor>(std::forward<TArgs>(args)...);
-  auto dtr = [allocator](Cursor *base_ptr) mutable {
-    auto *p = static_cast<TCursor *>(base_ptr);
-    allocator.delete_object(p);
+  // A cursor owns the cursor below it, so releasing the top of a chain would nest one
+  // frame per cursor. Going through DestroyCursorWithoutNesting walks the chain instead.
+  // The type is recovered by the function pointer, so no state travels with the cursor.
+  auto *resource = allocator.resource();
+  auto dtr = [resource](Cursor *base_ptr) {
+    DestroyCursorWithoutNesting(
+        base_ptr,
+        [](Cursor *p, std::pmr::memory_resource *mem) {
+          utils::Allocator<TCursor>{mem}.delete_object(static_cast<TCursor *>(p));
+        },
+        resource);
   };
   return UniqueCursorPtr(cursor, std::move(dtr));
 }

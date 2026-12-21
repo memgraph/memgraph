@@ -132,6 +132,11 @@ add_unit_test(query_cost_estimator
     LINK_TARGETS mg-query
 )
 
+add_unit_test(query_plan_deep_cursor_teardown
+    SOURCES query_plan_deep_cursor_teardown.cpp
+    LINK_TARGETS mg-query
+)
+
 add_unit_test(glue_communication
     SOURCES glue_communication.cpp
     LINK_TARGETS mg-query mg-glue
