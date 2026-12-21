@@ -383,16 +383,9 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
     // try to determine how many values will be yielded by Unwind
     // if the Unwind expression is a list literal, we can deduce cardinality
     // exactly, otherwise we approximate
-    double unwind_value;
-    if (auto *literal = utils::Downcast<query::ListLiteral>(unwind.input_expression_)) {
-      unwind_value = literal->elements_.size();
-    } else if (auto *list = ExtractListFromInUnwind(unwind.input_expression_)) {
-      unwind_value = list->elements_.size();
-    } else {
-      unwind_value = MiscParam::kUnwindNoLiteral;
-    }
-
-    cardinality_ *= unwind_value;
+    auto *list = ExtractListFromInUnwind(unwind.input_expression_);
+    if (!list) list = unwind.input_expression_;
+    cardinality_ *= ListLengthAtPlantime(list, parameters).value_or(MiscParam::kUnwindNoLiteral);
     return true;
   }
 
@@ -712,40 +705,61 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
     return factor;
   }
 
+  /// Rows one unknown value selects from a single-property index: a quarter of the index for a join key (see
+  /// ReadsMatchedElement), else the average group floored at one row, sampled only then.
+  template <typename TAverage>
+  double UnknownValueRowsFor(Expression *value, double entries, TAverage average) const {
+    if (entries <= 0) return 0.0;
+    if (ReadsMatchedElement(value, table_)) return entries * CardParam::kFilter;
+    return std::max(average(), 1.0);
+  }
+
+  /// Rows per input row of an EQUAL or IN seek on a single-property index. `count_of(value)` counts one value;
+  /// `average()` is the index's average group, sampled only when some value is unknown at plan time.
+  template <typename TCountOf, typename TAverage>
+  double PointSeekRows(ExpressionRange const &range, double entries, TCountOf count_of, TAverage average) {
+    auto *mapper = db_accessor_->GetStorageAccessor()->GetNameIdMapper();
+    if (range.type_ == ExpressionRange::Type::EQUAL) {
+      if (auto val = ConstPropertyValue(range.lower_->value())) return count_of(storage::ToPropertyValue(*val, mapper));
+      return UnknownValueRowsFor(range.lower_->value(), entries, average);
+    }
+    auto *literal = MembershipLiteral(range);
+    if (!literal) {
+      // A list not read element by element: its length times the rows per value, capped at the index.
+      auto const length =
+          ListLengthAtPlantime(range.membership_list_, parameters).value_or(MiscParam::kUnwindNoLiteral);
+      return std::min(length * UnknownValueRowsFor(range.membership_list_, entries, average), entries) / length;
+    }
+    double sum = 0.0;
+    std::size_t unknown = 0;
+    for (auto *elem : literal->elements_) {
+      auto resolved = ExpressionRange::Equal(elem).ResolveAtPlantime(parameters, mapper);
+      if (!resolved) {
+        ++unknown;
+        continue;
+      }
+      // A Null element matches nothing and carries no bound to read.
+      if (resolved->type_ == storage::PropertyRangeType::INVALID) continue;
+      sum += static_cast<double>(count_of(resolved->lower_->value()));
+    }
+    if (unknown > 0)
+      sum += static_cast<double>(unknown) * UnknownValueRowsFor(range.membership_list_, entries, average);
+    auto const n = static_cast<double>(literal->elements_.size());
+    return n > 0 ? sum / n : sum;
+  }
+
   double EstimateVertexPropertyCardinality(storage::PropertyId property, ExpressionRange const &range) {
     using Type = ExpressionRange::Type;
     switch (range.type_) {
       case Type::IS_NOT_NULL:
         return db_accessor_->VerticesCount(property);
-      case Type::EQUAL: {
-        if (auto val = ConstPropertyValue(range.lower_->value())) {
-          return db_accessor_->VerticesCount(
-              property, storage::ToPropertyValue(*val, db_accessor_->GetStorageAccessor()->GetNameIdMapper()));
-        }
-        return db_accessor_->VerticesCount(property) * CardParam::kFilter;
-      }
-      case Type::IN: {
-        if (auto *list = MembershipLiteral(range)) {
-          auto *mapper = db_accessor_->GetStorageAccessor()->GetNameIdMapper();
-          double sum = 0.0;
-          for (auto *elem : list->elements_) {
-            auto resolved = ExpressionRange::Equal(elem).ResolveAtPlantime(parameters, mapper);
-            if (!resolved) return db_accessor_->VerticesCount(property) * CardParam::kFilter;
-            // An element holding a Null matches nothing, and an empty range says so by carrying no
-            // bounds at all. It contributes nothing to the sum, and reading a bound it never set
-            // would read one that was never there.
-            if (resolved->type_ == storage::PropertyRangeType::INVALID) continue;
-            sum += db_accessor_->VerticesCount(property, resolved->lower_->value());
-          }
-          auto n = static_cast<double>(list->elements_.size());
-          return n > 0 ? sum / n : sum;
-        }
-        if (auto val = ConstPropertyValue(range.lower_->value())) {
-          return db_accessor_->VerticesCount(
-              property, storage::ToPropertyValue(*val, db_accessor_->GetStorageAccessor()->GetNameIdMapper()));
-        }
-        return db_accessor_->VerticesCount(property) * CardParam::kFilter;
-      }
+      case Type::EQUAL:
+      case Type::IN:
+        return PointSeekRows(
+            range,
+            static_cast<double>(db_accessor_->VerticesCount(property)),
+            [&](auto const &value) { return db_accessor_->VerticesCount(property, value); },
+            [&] { return db_accessor_->AverageVertexGroupSize(property); });
       case Type::STARTS_WITH: {
         // The prefix upper bound only materialises once the range is resolved, so estimating from
         // the raw bounds would count every value >= the prefix instead of just the prefix span.
@@ -782,23 +796,13 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
     switch (range.type_) {
       case Type::IS_NOT_NULL:
         return db_accessor_->EdgesCount(edge_type, property);
-      case Type::EQUAL: {
-        if (auto val = ConstPropertyValue(range.lower_->value())) {
-          return db_accessor_->EdgesCount(
-              edge_type,
-              property,
-              storage::ToPropertyValue(*val, db_accessor_->GetStorageAccessor()->GetNameIdMapper()));
-        }
-        return db_accessor_->EdgesCount(edge_type, property) * CardParam::kFilter;
-      }
+      case Type::EQUAL:
       case Type::IN:
-        if (auto val = ConstPropertyValue(range.lower_->value())) {
-          return db_accessor_->EdgesCount(
-              edge_type,
-              property,
-              storage::ToPropertyValue(*val, db_accessor_->GetStorageAccessor()->GetNameIdMapper()));
-        }
-        return db_accessor_->EdgesCount(edge_type, property) * CardParam::kFilter;
+        return PointSeekRows(
+            range,
+            static_cast<double>(db_accessor_->EdgesCount(edge_type, property)),
+            [&](auto const &value) { return db_accessor_->EdgesCount(edge_type, property, value); },
+            [&] { return db_accessor_->AverageEdgeGroupSize(edge_type, property); });
       case Type::STARTS_WITH: {
         // The prefix upper bound only materialises once the range is resolved, so estimating from
         // the raw bounds would count every value >= the prefix instead of just the prefix span.
@@ -833,19 +837,13 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
     switch (range.type_) {
       case Type::IS_NOT_NULL:
         return db_accessor_->EdgesCount(property);
-      case Type::EQUAL: {
-        if (auto val = ConstPropertyValue(range.lower_->value())) {
-          return db_accessor_->EdgesCount(
-              property, storage::ToPropertyValue(*val, db_accessor_->GetStorageAccessor()->GetNameIdMapper()));
-        }
-        return db_accessor_->EdgesCount(property) * CardParam::kFilter;
-      }
+      case Type::EQUAL:
       case Type::IN:
-        if (auto val = ConstPropertyValue(range.lower_->value())) {
-          return db_accessor_->EdgesCount(
-              property, storage::ToPropertyValue(*val, db_accessor_->GetStorageAccessor()->GetNameIdMapper()));
-        }
-        return db_accessor_->EdgesCount(property) * CardParam::kFilter;
+        return PointSeekRows(
+            range,
+            static_cast<double>(db_accessor_->EdgesCount(property)),
+            [&](auto const &value) { return db_accessor_->EdgesCount(property, value); },
+            [&] { return db_accessor_->AverageEdgeGroupSize(property); });
       case Type::STARTS_WITH: {
         // The prefix upper bound only materialises once the range is resolved, so estimating from
         // the raw bounds would count every value >= the prefix instead of just the prefix span.
@@ -934,19 +932,20 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
     auto const in_slots = TakeUnresolvedInSlots(expression_ranges, in_slots_view);
     double unwind_factor = 1.0;
     for (auto slot : in_slots) {
-      unwind_factor *= static_cast<double>(MembershipLiteral(expression_ranges[slot])->elements_.size());
+      // The Unwind above counts the same list the same way, so the two cannot disagree.
+      unwind_factor *= ListLengthAtPlantime(expression_ranges[slot].membership_list_, parameters)
+                           .value_or(MiscParam::kUnwindNoLiteral);
     }
 
-    // A list with no elements matches nothing, whatever the index comes to hold.
-    if (unwind_factor == 0) return 0.0;
-
-    auto const rows =
-        EstimateInListRows(db_accessor_, label, properties, expression_ranges, std::move(maybe_ranges), parameters);
+    auto const rows = EstimateUnknownLabelPropertiesRows(
+        db_accessor_, label, properties, expression_ranges, std::move(maybe_ranges), parameters, table_);
     // Everything returned here is per input row, the blanket guess included: it stands for the whole scan, and
     // the Unwind above multiplies whatever it gets by the list length.
-    if (!rows) return db_accessor_->VerticesCount(label, properties) * CardParam::kFilter / unwind_factor;
-    // Floored over the whole list, then spread across the rows the Unwind feeds in. An estimate of none is
-    // floored like any other: the index can come to hold a matching element before the scan runs.
+    auto const entries = static_cast<double>(db_accessor_->VerticesCount(label, properties));
+    if (!rows) return entries * CardParam::kFilter / unwind_factor;
+    // An empty index yields nothing; else floored, since the index can come to hold a match before the scan runs,
+    // then spread across the rows the Unwind feeds in.
+    if (entries <= 0) return 0.0;
     return AtLeastOneRow(*rows) / unwind_factor;
   }
 
