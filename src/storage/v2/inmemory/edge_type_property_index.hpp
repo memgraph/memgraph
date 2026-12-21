@@ -289,6 +289,9 @@ struct EdgeTypePropertyIndexActiveIndices {
 
   uint64_t ApproximateEdgeCount(EdgeTypeId edge_type, PropertyId property, const PropertyValue &value) const;
 
+  /// Mean entries per distinct value; 0 for an empty or missing index.
+  double AverageGroupSize(EdgeTypeId edge_type, PropertyId property) const;
+
   uint64_t ApproximateEdgeCount(EdgeTypeId edge_type, PropertyId property,
                                 const std::optional<utils::Bound<PropertyValue>> &lower,
                                 const std::optional<utils::Bound<PropertyValue>> &upper) const;

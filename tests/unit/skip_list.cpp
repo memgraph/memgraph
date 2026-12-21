@@ -11,11 +11,14 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <iterator>
 #include <limits>
+#include <numeric>
 #include <optional>
 #include <random>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -1252,6 +1255,85 @@ TEST(SkipList, EstimateAverageNumberOfEquals5) {
         acc.estimate_average_number_of_equals([](const auto &a, const auto &b) { return a.key == b.key; }, 1);
     ASSERT_EQ(count, kMaxElements);
   }
+}
+
+namespace {
+
+// A list of Counter{key, n}, group `key` holding `sizes[key]` entries.
+void FillGroups(memgraph::utils::SkipList<Counter> *list, std::vector<int64_t> const &sizes) {
+  auto acc = list->access();
+  for (int64_t key = 0; key < static_cast<int64_t>(sizes.size()); ++key) {
+    for (int64_t n = 0; n < sizes[key]; ++n) MG_ASSERT(acc.insert(Counter{key, n}).second);
+  }
+}
+
+// The estimate over `builds` lists of the same groups, each built afresh so node heights differ, as a share of
+// the true entries / distinct.
+double MeanGroupSizeShare(std::vector<int64_t> const &sizes, int builds) {
+  auto const entries = std::accumulate(sizes.begin(), sizes.end(), int64_t{0});
+  auto const truth = static_cast<double>(entries) / static_cast<double>(sizes.size());
+  double sum = 0;
+  for (int build = 0; build < builds; ++build) {
+    memgraph::utils::SkipList<Counter> list;
+    FillGroups(&list, sizes);
+    auto acc = list.access();
+    sum += acc.estimate_average_group_size([](Counter const &entry) { return entry.key; });
+  }
+  return sum / builds / truth;
+}
+
+std::vector<int64_t> UniformGroups(int64_t entries, int64_t group) {
+  return std::vector<int64_t>(static_cast<std::size_t>(entries / group), group);
+}
+
+// Half the entries in one group, the rest in groups of 10.
+std::vector<int64_t> SkewedGroups(int64_t entries) {
+  auto sizes = UniformGroups(entries / 2, 10);
+  sizes.insert(sizes.begin() + static_cast<std::ptrdiff_t>(sizes.size() / 2), entries / 2);
+  return sizes;
+}
+
+}  // namespace
+
+// Groups are sampled in proportion to their size, so the harmonic mean of the sampled sizes is entries / distinct.
+// A plain mean reads it high; a walk capped at sqrt(N) per group reads it low.
+TEST(SkipList, AverageGroupSizeIsNotBiasedLow) {
+  constexpr int kBuilds = 20;
+
+  struct Case {
+    std::string name;
+    std::vector<int64_t> sizes;
+  };
+
+  std::vector<Case> cases;
+  for (int64_t const entries : {int64_t{5000}, int64_t{200'000}}) {
+    for (int64_t const group : {int64_t{10}, int64_t{100}, int64_t{1000}, entries / 20}) {
+      cases.push_back({fmt::format("N={} uniform g={}", entries, group), UniformGroups(entries, group)});
+    }
+  }
+  for (int64_t const entries : {int64_t{20'000}, int64_t{200'000}}) {
+    cases.push_back({fmt::format("N={} skewed", entries), SkewedGroups(entries)});
+  }
+  for (auto const &[name, sizes] : cases) {
+    auto const share = MeanGroupSizeShare(sizes, kBuilds);
+    EXPECT_GE(share, 0.8) << name;
+    EXPECT_LE(share, 1.25) << name;
+  }
+}
+
+// A list of at most kSkipListGroupSampleNodes entries is walked whole: 50 entries in 17 groups average 50/17, not 2.
+TEST(SkipList, AverageGroupSizeSmallListIsExact) {
+  std::vector<int64_t> sizes(17, 3);
+  sizes.back() = 2;
+  memgraph::utils::SkipList<Counter> list;
+  FillGroups(&list, sizes);
+  auto acc = list.access();
+  ASSERT_EQ(acc.size(), 50);
+  ASSERT_LE(acc.size(), memgraph::utils::kSkipListGroupSampleNodes);
+  EXPECT_DOUBLE_EQ(acc.estimate_average_group_size([](Counter const &entry) { return entry.key; }), 50.0 / 17);
+
+  memgraph::utils::SkipList<Counter> empty;
+  EXPECT_EQ(empty.access().estimate_average_group_size([](Counter const &entry) { return entry.key; }), 0.0);
 }
 
 namespace {

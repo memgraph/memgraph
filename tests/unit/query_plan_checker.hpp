@@ -12,9 +12,12 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include <climits>
+#include <cstddef>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -1270,6 +1273,18 @@ class FakeDbAccessor {
   void SetVertexPropertyIndexCount(memgraph::storage::PropertyId property, int64_t count) {
     vertex_property_index_[property] = count;
   }
+
+  // No plan test sets an average group: an unknown key selects one row.
+  double AverageVertexGroupSize(memgraph::storage::LabelId, std::span<memgraph::storage::PropertyPath const>,
+                                std::size_t) const {
+    return 1.0;
+  }
+
+  double AverageVertexGroupSize(memgraph::storage::PropertyId) const { return 1.0; }
+
+  double AverageEdgeGroupSize(memgraph::storage::EdgeTypeId, memgraph::storage::PropertyId) const { return 1.0; }
+
+  double AverageEdgeGroupSize(memgraph::storage::PropertyId) const { return 1.0; }
 
   memgraph::storage::LabelId NameToLabel(const std::string &name) {
     auto found = labels_.find(name);
