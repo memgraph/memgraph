@@ -69,9 +69,9 @@ queries do.
 | Query | Effect | Privilege | Errors (besides §3 and name rules) |
 |---|---|---|---|
 | `CREATE BRANCH <b>` | Forks the current database's `main` at its latest commit. The session does not switch. Issued from a branch, it still forks from `main`. Result: no rows. | `BRANCH_EDIT` | `Branch '<b>' already exists.`; `Cannot persist the branch registry: …` (nothing created) |
-| `DROP BRANCH <b>` | Discards the branch at once: its changes, files and fork pin. It never waits and never refuses a branch in use (as `DROP DATABASE … FORCE`); there is no `FORCE` option. If **this** session is on `<b>`, it moves to `main` once the drop succeeded (a Bolt-pinned session does not, §5.3). Other sessions on `<b>` are not terminated: their next query gets the dead-branch error (§5.3). A transaction open on `<b>` can roll back and, if it wrote nothing, commit; `COMMIT` of a transaction that wrote fails with `Branch '<b>' was dropped; the transaction cannot be committed.` The branch's own fork pin is released at once; a transaction already open on it keeps its own pin until it ends, and the branch cannot be opened again. Files are freed when the last session or transaction holding the branch lets go (§7). | `BRANCH_EDIT` | `Branch '<b>' does not exist.` (also for `main`); `Cannot persist the branch registry: …` (branch kept) |
+| `DROP BRANCH <b>` | Discards the branch at once: its changes, files and fork pin. It never waits and never refuses a branch in use (as `DROP DATABASE … FORCE`); there is no `FORCE` option. If **this** session is on `<b>`, it moves to `main` once the drop succeeded (a Bolt-pinned session does not, §5.3). Other sessions on `<b>` are not terminated: their next query gets the dead-branch error (§5.3); a Bolt db-pinned connection is then closed. A transaction open on `<b>` can roll back and, if it wrote nothing, commit; `COMMIT` of a transaction that wrote fails with `Branch '<b>' was dropped; the transaction cannot be committed.` The branch's own fork pin is released at once; a transaction already open on it keeps its own pin until it ends, and the branch cannot be opened again. Files are freed when the last session or transaction holding the branch lets go (§7). | `BRANCH_EDIT` | `Branch '<b>' does not exist.` (also for `main`); `Cannot persist the branch registry: …` (branch kept) |
 | `USE BRANCH <b>` | Switches this session to `<b>` (or back with `USE BRANCH main`) until the next `USE BRANCH`, a `USE DATABASE` to another database, or disconnect. Result: one `STATUS` row, `Using branch <b>` or `Already using branch <b>`. | `BRANCH_USE`, except `USE BRANCH main` (§4.2) | `Branch '<b>' does not exist.` (session stays where it was); `Branch switching is prohibited if the session explicitly defines the database.` (Bolt `db` pin, §4.3) |
-| `USING BRANCH <b> <query>` | Runs one autocommit Cypher query on `<b>` (any branch or `main`); like other `USING` directives it does not apply to `SHOW …` and other non-Cypher statements. The session's current branch is unchanged. Combinable with other `USING` directives. Honoured under `EXPLAIN`/`PROFILE`. | `BRANCH_USE` (not for `main`), plus the query's own privileges | `Branch '<b>' does not exist.`; inside `BEGIN`: `USING BRANCH is not allowed inside an explicit transaction.`; `Branch can be set only once in the USING statement.`; on a subquery: `USING BRANCH applies to a whole query, not to a subquery.` |
+| `USING BRANCH <b> <query>` | Runs one autocommit Cypher query on `<b>` (any branch or `main`); like other `USING` directives it does not apply to `SHOW …` and other non-Cypher statements. The session's own branch is never changed by `USING BRANCH`. Combinable with other `USING` directives. Honoured under `EXPLAIN`/`PROFILE`. | `BRANCH_USE` (not for `main`), plus the query's own privileges | `Branch '<b>' does not exist.`; inside `BEGIN`: `USING BRANCH is not allowed inside an explicit transaction.`; `Branch can be set only once in the USING statement.`; on a `CALL` subquery: `USING BRANCH applies to a whole query, not to a subquery.`; inside a `COUNT`/`EXISTS`/`COLLECT` subquery: `<X> subqueries cannot use USING BRANCH.`; a target dropped after the query was prepared fails at transaction setup: `The branch is no longer available: it was dropped.` |
 | `SHOW BRANCHES [FOR DATABASE <db>]` | Lists `main` and every branch of the current database (or `<db>`). Columns below. | `BRANCH_USE`, authorised against the **listed** database | Unknown `<db>`: standard error |
 | `SHOW BRANCH [<b>]` | One row: the session's current branch, or `<b>`. Same columns. | `BRANCH_USE` | `Branch '<b>' does not exist.`; session on a dropped branch: dead-branch error (§5.3) |
 | Bolt `db="<database>@<b>"` | Runs the transaction on `<b>` of `<database>` (§4.3). `db="<database>"` means `main`. | `BRANCH_USE` when `<b>` is not `main` | `Branch '<b>' does not exist.` on BEGIN/RUN |
@@ -105,11 +105,13 @@ Names are unique among a database's live branches; a dropped branch's name can b
 **Database names and `@`.** `@` is reserved for `<database>@<branch>` only while
 `--experimental-enabled=versioning` is on; otherwise nothing changes, so this is not a breaking
 change.
-- With the flag on, `CREATE` / `RENAME DATABASE` reject names containing `@`:
+- With the flag on, `CREATE DATABASE`, `RENAME DATABASE` and a database created by system
+  replication on a REPLICA reject names containing `@`:
   `Database name '<db>' is invalid: '@' is reserved for <database>@<branch> addressing.`
 - With the flag on, a Bolt `db` value is split at its last `@`. Errors:
   `Invalid database name '<db>': both parts of <database>@<branch> must be non-empty.` and
   `Invalid database name '<db>': '@' may appear only once, as in <database>@<branch>.`
+- With the flag off, `@` in database names and Bolt `db` values behaves as on master.
 - **Upgrade:** with the flag on, Memgraph does not start if any existing database name contains
   `@`, naming each one. Start without the flag, `RENAME DATABASE` each of them, then enable it again.
 
@@ -139,12 +141,12 @@ introduced them do not have them; run `GRANT ALL` again (versioning is experimen
 automatic migration). In addition:
 
 - The user needs normal access to the database the branch belongs to (`GRANT DATABASE`).
-- `BRANCH_USE` is checked when a session attaches to a branch other than `main`, as
-  `MULTI_DATABASE_USE` is on `USE DATABASE`: `USE BRANCH <b>`, `USING BRANCH <b>` and Bolt
-  `db="x@b"` (when the connection resolves it, §4.3). `main` needs database access only (`USE BRANCH main`,
-  `USING BRANCH main`, `db="x@main"`), so a revoked user can always get back to `main`. Queries of
-  an attached session are not re-checked: a `REVOKE BRANCH_USE` takes effect on the session's next
-  attach or re-authentication.
+- `BRANCH_USE` is checked when a session attaches to a branch other than `main`: `USE BRANCH <b>`,
+  `USING BRANCH <b>` and Bolt `db="x@b"` (when the connection resolves it, §4.3). As
+  `MULTI_DATABASE_USE` on `USE DATABASE`, it is checked against the session's privileges as loaded,
+  so a `REVOKE` applies to new sessions. A Bolt db-pinned session on a branch re-checks `BRANCH_USE`
+  on every query. `main` needs database access only (`USE BRANCH main`, `USING BRANCH main`,
+  `db="x@main"`), so a revoked user can always get back to `main`.
 - Queries run on a branch need their usual privileges (`MATCH` → READ, `CREATE` → WRITE, …).
   Fine-grained (label/property) access control applies on a branch exactly as on `main`.
 - There are no per-branch ACLs: any holder of `BRANCH_USE` on a database can use any of its
@@ -170,9 +172,12 @@ with driver.session(database="shop") as s:                 # main
 
 - The branch is resolved at BEGIN (explicit tx) or RUN (autocommit) when the connection's `db`
   value changes; while it stays the same, the connection keeps the branch it resolved, across
-  pooled driver sessions too. So a connection whose branch was dropped keeps getting the §5.3
-  errors, even after a branch with the same name is created, until it is closed or sends another
-  `db`. A `db` that cannot be resolved is a client error.
+  pooled driver sessions too. A connection whose branch was dropped is closed (§5.3); its
+  reconnect resolves `db` again. A `db` that cannot be resolved is a client error.
+- A request that names a `db`, sets an impersonated user, or leaves a pin (no `db` on a db-pinned
+  session) resets the session to the `<database>@<branch>` it names, else to `main`; any other
+  request keeps the session's branch. A failed pin (unknown branch, missing privilege) leaves the
+  session's database and branch unchanged.
 - Routing is not branch-aware: HA is not supported in v1 (§9).
 - As with a `db` pin, `USE DATABASE` and `USE BRANCH` are refused on such a session;
   `USING BRANCH` is allowed (it changes no session state).
@@ -215,10 +220,11 @@ A transaction open on the branch fails its next query; `ROLLBACK` succeeds, and 
 the transaction wrote nothing (a writing transaction gets the dropped error; its writes are gone with the branch).
 Every following query except `USE BRANCH` and `USE DATABASE` fails with
 `Branch '<b>' no longer exists. Run USE BRANCH or USE DATABASE to continue.`
-until the session switches. With `db="x@b"` every new transaction fails with
-`Branch '<b>' no longer exists.` until the client changes `db` or reconnects (a new connection
-resolves `db` again, so it gets `Branch '<b>' does not exist.`); the session is not terminated.
-If a branch with the same name was created since, the errors are
+until the session switches. A Bolt db-pinned connection (`db="x@b"`) cannot switch, so it is
+closed when the session releases the dropped branch: on its first request after the drop, or at
+the end of the transaction open on it; that request still gets `Branch '<b>' no longer exists.`. A pooled driver that reconnects with
+the same `db` resolves it again: it gets `Branch '<b>' does not exist.`, or attaches a branch of
+that name created since. If a branch with the same name was created since, the errors are
 `Branch '<b>' was dropped (a branch with the same name was created since). Run USE BRANCH <b> to use the new one, or USE DATABASE to continue.`
 and, with `db="x@b"`,
 `Branch '<b>' was dropped (a branch with the same name was created since); this connection stays on the dropped one. Reconnect, or change the client's database, to use the new '<b>'.`
@@ -238,19 +244,21 @@ yet (§12 says what each needs). Only triggers, TTL and streams are main-only by
 | Parallel execution | Not in v1. `USING PARALLEL EXECUTION` on a branch (session or `USING BRANCH <b>`) is refused at prepare, whatever the plan, with `USING PARALLEL EXECUTION is not supported on a branch in v1. Remove the directive, or run it on main.`; otherwise the query falls back to single-threaded with the usual notification |
 | Constraints (existence, unique, type) | Not in v1; required long-term. A branch has no constraints: its writes are not checked against main's, `SHOW CONSTRAINT INFO` on a branch is empty, and constraint DDL on a branch is refused (schema DDL row below) |
 | Enums | Main's enums can be used in values |
-| Query modules / procedures | Yes; nested queries stay on the caller's branch. Approximate counts reflect the branch: main at the fork plus the branch's changes. |
+| Query modules / procedures | Yes; nested queries (`mgp_execute_query`) run on the branch of the caller's transaction, a `USING BRANCH` target included (`main` under `USING BRANCH main`); if that branch was dropped, the nested query fails with `Branch '<b>' no longer exists.`. Approximate counts reflect the branch: main at the fork plus the branch's changes. |
 | Periodic commit | Yes |
 | Edge properties | Follow main's `--storage-properties-on-edges` |
 | Triggers, TTL, streams | Not planned for branches: they act on `main` only; branch writes fire no triggers |
-| `DUMP DATABASE` | The branch's data with main's indexes visible at the fork that main still has; ones created on main after the fork are left out. No constraints or triggers are written: a branch has no constraints, and triggers are main's |
+| `DUMP DATABASE` | The branch's data. Label, property and edge indexes: main's visible at the fork that main still has; ones created on main after the fork are left out. Text, point, vector and TTL indexes and descriptions: main's current. No constraints or triggers are written: a branch has no constraints, and triggers are main's |
 | `CREATE SNAPSHOT`, `SHOW SNAPSHOTS`, `SHOW NEXT SNAPSHOT`, `FREE MEMORY`, `SET GLOBAL TRANSACTION ISOLATION LEVEL`, `LOCK` / `UNLOCK DATA DIRECTORY`, `DATA DIRECTORY LOCK STATUS` | Run on `main`, with an INFO notification `This statement ran on main, not on branch '<b>'.` |
 | `SHOW TRIGGERS`, `SHOW STREAMS`, `SHOW DESCRIPTIONS` | Main's: triggers, streams and descriptions belong to `main` |
 | Schema DDL (index, constraint, enum, TTL, trigger, stream, description), `DROP ALL INDEXES` / `DROP ALL CONSTRAINTS`, `ANALYZE GRAPH`, `DROP GRAPH`, `STORAGE MODE`, `RECOVER SNAPSHOT`, `EDGE IMPORT MODE`, `schema.assert` | Not in v1: in v1, schema and storage-wide state are `main`'s (§12 says what each item needs; TTL, trigger and stream DDL stay main-only). Error: `Schema and storage-global operations are not allowed on a branch. Run it on main instead.`; `schema.assert` under `USING BRANCH <b>` gets the same error |
-| `SHOW INDEX INFO` | Main's current indexes, including ones created after the fork that the branch does not use |
+| `SHOW INDEX INFO` | Label, property and edge indexes as of the fork, as `DUMP` and the index procedures list them; text, point and vector indexes and the `count` column are main's current |
 | `SHOW CONSTRAINT INFO` | Empty: a branch has no constraints |
 | `SHOW SCHEMA INFO` | Not in v1. Refused: `SHOW SCHEMA INFO on a branch is not in v1: schema info is tracked per storage engine, so main's does not include the branch's changes. Run it on main instead.` |
-| Label / edge-type listings | Main's ∪ the branch's |
-| `SHOW STORAGE INFO` | Vertex/edge counts are the branch's: main's approximate counts at the fork, plus objects the branch created, minus base objects deleted by committed branch transactions; independent of main's later writes. Average degree is derived from them as on main; `unreleased_delta_objects` is the branch's own count (as `unreleased_deltas` in `SHOW BRANCHES`); a `branch` row names the branch |
+| `SHOW NODE_LABELS INFO`, `SHOW EDGE_TYPES INFO` | Main's current names plus the branch's own |
+| `description()`, text-index lookups | Answer as on `main` |
+| `SHOW STORAGE INFO` | Vertex/edge counts are the branch's: main's approximate counts at the fork, plus objects the branch created, minus base objects the branch deleted (edges when the delete is applied, vertices when it commits); independent of main's later writes. With deleted base vertices it opens a branch read accessor, so while main holds exclusive (UNIQUE) access it errors after `--storage-access-timeout-sec` (`Cannot count the vertices branch '<b>' deleted, so its vertex count is unavailable: …`), never a wrong number. Average degree is derived from them as on main; `unreleased_delta_objects` is the branch's own count (as `unreleased_deltas` in `SHOW BRANCHES`); a `branch` row names the branch; memory, disk and isolation rows are the database's |
+| `SHOW METRICS INFO`, Prometheus gauges, `SHOW VECTOR INDEX INFO` sizes | Main's |
 
 Vertex and edge ids (`id(n)`) of branch-created objects come from main's counters, so ids are
 unique across `main` and all branches of the database.
