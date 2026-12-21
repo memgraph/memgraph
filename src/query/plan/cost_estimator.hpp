@@ -181,18 +181,21 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
   }
 
   bool PostVisit(ScanAllByEdgeTypeProperty &op) override {
+    IncrementCost(CostParam::kIndexSeekProbe);
     cardinality_ *= EstimateEdgeTypePropertyCardinality(op.GetEdgeType(), op.property_, op.expression_range_);
     IncrementCost(CostParam::kScanAllByEdgeTypeProperty);
     return true;
   }
 
   bool PostVisit(ScanAllByEdgeProperty &op) override {
+    IncrementCost(CostParam::kIndexSeekProbe);
     cardinality_ *= EstimateEdgePropertyCardinality(op.property_, op.expression_range_);
     IncrementCost(CostParam::kScanAllByEdgeProperty);
     return true;
   }
 
   bool PostVisit(ScanAllByVertexProperty &op) override {
+    IncrementCost(CostParam::kIndexSeekProbe);
     cardinality_ *= EstimateVertexPropertyCardinality(op.property_, op.expression_range_);
     IncrementCost(CostParam::kScanAllByVertexProperty);
     return true;
@@ -277,6 +280,7 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
   }
 
   bool PostVisit(ScanParallelByEdgeTypeProperty &op) override {
+    IncrementCost(CostParam::kIndexSeekProbe);
     cardinality_ *= EstimateEdgeTypePropertyCardinality(op.edge_type_, op.property_, op.expression_range_);
     IncrementCost(CostParam::kScanAllByEdgeTypeProperty);
     num_threads_ = 1;  // End of parallel section
@@ -284,6 +288,7 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
   }
 
   bool PostVisit(ScanParallelByEdgeProperty &op) override {
+    IncrementCost(CostParam::kIndexSeekProbe);
     cardinality_ *= EstimateEdgePropertyCardinality(op.property_, op.expression_range_);
     IncrementCost(CostParam::kScanAllByEdgeProperty);
     num_threads_ = 1;  // End of parallel section
@@ -291,6 +296,7 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
   }
 
   bool PostVisit(ScanParallelByVertexProperty &op) override {
+    IncrementCost(CostParam::kIndexSeekProbe);
     cardinality_ *= EstimateVertexPropertyCardinality(op.property_, op.expression_range_);
     IncrementCost(CostParam::kScanAllByVertexProperty);
     num_threads_ = 1;  // End of parallel section
@@ -868,14 +874,17 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
   struct ScanWork {
     double rows;
     double entries;
+    /// A range no value can satisfy never reaches the index, so it pays no probe.
+    bool satisfiable{true};
   };
 
-  /// Walking an entry and turning it into a row are separate charges, and the second grows with how many
-  /// properties the index holds, since a wider entry is more to read and to re-check.
+  /// Positioning the index, walking an entry and turning it into a row are separate charges, and the last grows
+  /// with how many properties the index holds, since a wider entry is more to read and to re-check.
   static double ScanWorkCost(ScanWork const &scan, std::size_t index_arity) {
     auto const per_row = CostParam::kScanAllByLabelPropertiesRow +
                          CostParam::kScanAllByLabelPropertiesRowPerSlot * static_cast<double>(index_arity);
-    return CostParam::kScanAllByLabelPropertiesEntry * scan.entries + per_row * scan.rows;
+    auto const probe = scan.satisfiable ? CostParam::kIndexSeekProbe : 0.0;
+    return probe + CostParam::kScanAllByLabelPropertiesEntry * scan.entries + per_row * scan.rows;
   }
 
   ScanWork EstimateLabelPropertiesScan(storage::LabelId label, std::vector<storage::PropertyPath> const &properties,
@@ -888,7 +897,7 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
     if (ranges::none_of(maybe_ranges, [](auto const &pvr) { return pvr == std::nullopt; })) {
       auto pvrs = maybe_ranges | ranges::views::transform([](auto const &opt) { return *opt; }) | ranges::to_vector;
       auto const scan = db_accessor_->EstimateIndexScan(label, properties, pvrs);
-      if (!scan.satisfiable) return {.rows = 0.0, .entries = 0.0};
+      if (!scan.satisfiable) return {.rows = 0.0, .entries = 0.0, .satisfiable = false};
       auto const rows = AtLeastOneRow(static_cast<double>(scan.rows));
       return {.rows = rows, .entries = std::max(static_cast<double>(scan.entries), rows)};
     }

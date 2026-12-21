@@ -29,6 +29,7 @@
 #include <filesystem>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <fmt/format.h>
@@ -558,6 +559,9 @@ TEST_F(IndexDifferentialTest, EveryPlanShapeReadsAnUndirectedSelfLoopTheSameWay)
   Run("MATCH (n) DETACH DELETE n;");
   Run("CREATE (a:S {id: 0}), (b:S {id: 1}) "
       "CREATE (a)-[:D {p: 1}]->(b), (a)-[:D {p: 1}]->(a);");
+  // Edgeless :S vertices make scanning the label dearer than one index probe, so the filtered query still
+  // reaches the property scans; they hold no edge and add no row.
+  Run("UNWIND range(1, 50) AS i CREATE (:S {id: 100 + i});");
 
   constexpr std::string_view kTail = "RETURN toString(x.id) + '-' + toString(y.id) AS pair ORDER BY pair;";
   auto const plain = "MATCH (x:S)-[r:D]-(y:S) " + std::string{kTail};

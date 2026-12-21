@@ -9,6 +9,8 @@
 // by the Apache License, Version 2.0, included in the file
 // licenses/APL.txt.
 
+#include <algorithm>
+
 #include <gtest/gtest.h>
 #include <memory>
 
@@ -176,7 +178,7 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesConstant) {
                                      label,
                                      std::vector{ms::PropertyPath{prop_a}},
                                      std::vector{ExpressionRange::Equal(const_val)});
-    EXPECT_COST(1 * CostParam::kScanAllByLabelProperties);
+    EXPECT_COST(CostParam::kIndexSeekProbe + 1 * CostParam::kScanAllByLabelProperties);
   }
 }
 
@@ -221,7 +223,7 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesConstExpr) {
         std::vector{ms::PropertyPath{prop_a}},
         std::vector{ExpressionRange::Equal(storage_.Create<UnaryPlusOperator>(const_val))});
     // once we make expression const-folding this test case will fail
-    EXPECT_COST(20 * CardParam::kFilter * CostParam::kScanAllByLabelProperties);
+    EXPECT_COST(CostParam::kIndexSeekProbe + 20 * CardParam::kFilter * CostParam::kScanAllByLabelProperties);
   }
 }
 
@@ -234,7 +236,7 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesUpperConstant) {
                                      std::vector{ms::PropertyPath{prop_a}},
                                      std::vector{ExpressionRange::Range(std::nullopt, InclusiveBound(const_val))});
     // cardinality estimation is exact for very small indexes
-    EXPECT_COST(13 * CostParam::kScanAllByLabelProperties);
+    EXPECT_COST(CostParam::kIndexSeekProbe + 13 * CostParam::kScanAllByLabelProperties);
   }
 }
 
@@ -247,7 +249,7 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesLowerConstant) {
                                      std::vector{ms::PropertyPath{prop_a}},
                                      std::vector{ExpressionRange::Range(InclusiveBound(const_val), std::nullopt)});
     // cardinality estimation is exact for very small indexes
-    EXPECT_COST(3 * CostParam::kScanAllByLabelProperties);
+    EXPECT_COST(CostParam::kIndexSeekProbe + 3 * CostParam::kScanAllByLabelProperties);
   }
 }
 
@@ -263,7 +265,7 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertieRangeConstExpr) {
                                      std::vector{ms::PropertyPath{prop_a}},
                                      std::vector{ExpressionRange::Range(bound, std::nullopt)});
 
-    EXPECT_COST(20 * CardParam::kFilter * CostParam::kScanAllByLabelProperties);
+    EXPECT_COST(CostParam::kIndexSeekProbe + 20 * CardParam::kFilter * CostParam::kScanAllByLabelProperties);
   }
 }
 
@@ -281,7 +283,7 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesComposite) {
                     ExpressionRange::Range(bound, bound),
                     ExpressionRange::Range(bound, bound)});
 
-    EXPECT_COST(ScanCost(1, 3));
+    EXPECT_COST(CostParam::kIndexSeekProbe + ScanCost(1, 3));
   }
 }
 
@@ -298,7 +300,7 @@ TEST_F(QueryCostEstimator, AnEmptyRangeCostsARowAndAnImpossibleOneCostsNothing) 
 
   // No vertex holds 1000, but one could before the scan runs.
   auto const absent = InclusiveBound(Literal(1000));
-  EXPECT_FLOAT_EQ(cost_of(ExpressionRange::Range(absent, absent)), ScanCost(1, 1));
+  EXPECT_FLOAT_EQ(cost_of(ExpressionRange::Range(absent, absent)), CostParam::kIndexSeekProbe + ScanCost(1, 1));
 
   // No value is at once at least an integer and at most a string, whatever the index comes to hold.
   EXPECT_FLOAT_EQ(cost_of(ExpressionRange::Range(InclusiveBound(Literal(1)), InclusiveBound(Literal("a")))),
@@ -322,7 +324,7 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesComposite_CostsARowWhenNoEntr
                     ExpressionRange::Range(b_bound, b_bound),
                     ExpressionRange::Range(bound, bound)});
 
-    EXPECT_COST(ScanCost(1, 3));
+    EXPECT_COST(CostParam::kIndexSeekProbe + ScanCost(1, 3));
   }
 }
 
@@ -347,7 +349,7 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesComposite_EstimateCostWhenOpC
     // incorrect, as we only have 20, but each time we set a property `a`, `b`,
     // or `c`, an new index entry is created. We over-estimate the cost by
     // a factor or 3. We could account for this in the costing?
-    EXPECT_COST(ScanCost(15, 3));
+    EXPECT_COST(CostParam::kIndexSeekProbe + ScanCost(15, 3));
   }
 }
 
@@ -363,7 +365,7 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesCompositeNested) {
         std::vector{ms::PropertyPath{prop_d, prop_a}, ms::PropertyPath{prop_d, prop_b}},
         std::vector{ExpressionRange::Range(bound, bound), ExpressionRange::Range(bound, bound)});
 
-    EXPECT_COST(ScanCost(1, 2));
+    EXPECT_COST(CostParam::kIndexSeekProbe + ScanCost(1, 2));
   }
 }
 
@@ -381,7 +383,7 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesCompositeNested_CostsARowWhen
         std::vector{ms::PropertyPath{prop_d, prop_a}, ms::PropertyPath{prop_d, prop_b}},
         std::vector{ExpressionRange::Range(bound, bound), ExpressionRange::Range(b_bound, b_bound)});
 
-    EXPECT_COST(ScanCost(1, 2));
+    EXPECT_COST(CostParam::kIndexSeekProbe + ScanCost(1, 2));
   }
 }
 
@@ -400,7 +402,7 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesCompositeNested_EstimateCostW
         std::vector{ms::PropertyPath{prop_d, prop_a}, ms::PropertyPath{prop_d, prop_b}},
         std::vector{ExpressionRange::Range(bound, bound), ExpressionRange::Range(b_bound, b_bound)});
 
-    EXPECT_COST(ScanCost(5, 2));
+    EXPECT_COST(CostParam::kIndexSeekProbe + ScanCost(5, 2));
   }
 }
 
@@ -875,8 +877,7 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesInList) {
                                    label,
                                    std::vector{ms::PropertyPath{prop_a}},
                                    std::vector{ExpressionRange::In(unwind_sym, list)});
-  // cost = CostParam::kUnwind + (1 * 1) * CostParam::kScanAllByLabelProperties
-  EXPECT_COST(CostParam::kUnwind + 1 * CostParam::kScanAllByLabelProperties);
+  EXPECT_COST(CostParam::kUnwind + 1 * (CostParam::kIndexSeekProbe + CostParam::kScanAllByLabelProperties));
 }
 
 TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesInListMultipleElements) {
@@ -892,7 +893,7 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesInListMultipleElements) {
                                    std::vector{ms::PropertyPath{prop_a}},
                                    std::vector{ExpressionRange::In(unwind_sym, list)});
   // Scan returns per-row factor: S / n = 2 / 2 = 1. Cardinality = 2 * 1 = 2.
-  EXPECT_COST(CostParam::kUnwind + 2 * CostParam::kScanAllByLabelProperties);
+  EXPECT_COST(CostParam::kUnwind + 2 * (CostParam::kIndexSeekProbe + CostParam::kScanAllByLabelProperties));
 }
 
 // An element no one can read until the query runs leaves the scan with no estimate, so it falls back to a
@@ -913,7 +914,8 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesInListNoElementResolvesAtPlan
   // The index holds 20 entries. Per input row that is 20 * kFilter spread over the two elements, and the
   // Unwind multiplies it back up.
   auto const per_input_row = 20 * CardParam::kFilter / 2;
-  EXPECT_COST(CostParam::kUnwind + 2 * per_input_row * CostParam::kScanAllByLabelProperties);
+  EXPECT_COST(CostParam::kUnwind +
+              2 * (CostParam::kIndexSeekProbe + per_input_row * CostParam::kScanAllByLabelProperties));
 }
 
 TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesInListNonexistentValue) {
@@ -928,7 +930,7 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesInListNonexistentValue) {
                                    label,
                                    std::vector{ms::PropertyPath{prop_a}},
                                    std::vector{ExpressionRange::In(unwind_sym, list)});
-  EXPECT_COST(CostParam::kUnwind + ScanCost(1, 1));
+  EXPECT_COST(CostParam::kUnwind + CostParam::kIndexSeekProbe + ScanCost(1, 1));
 }
 
 TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesMultipleInLists) {
@@ -957,7 +959,7 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesMultipleInLists) {
   // Unwind 1: cost += 1 * kUnwind, cardinality = 2
   // Unwind 2: cost += 2 * kUnwind, cardinality = 4
   // Scan: independence result = 1, unwind_factor = 4, per-row = 0.25. cardinality = 4 * 0.25 = 1.
-  EXPECT_COST(3 * CostParam::kUnwind + ScanCost(1, 3));
+  EXPECT_COST(3 * CostParam::kUnwind + 4 * CostParam::kIndexSeekProbe + ScanCost(1, 3));
 }
 
 // The same two lists, over a prefix no entry carries. Counting the lists against a range that holds
@@ -982,7 +984,7 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesMultipleInListsOverAnEmptyPre
       std::vector{ExpressionRange::Equal(Literal(999)),
                   ExpressionRange::In(sym_a, list_a),
                   ExpressionRange::In(sym_b, list_b)});
-  EXPECT_COST(3 * CostParam::kUnwind + ScanCost(1, 3));
+  EXPECT_COST(3 * CostParam::kUnwind + 4 * CostParam::kIndexSeekProbe + ScanCost(1, 3));
 }
 
 // -- Indexes too large for the exact walk: the count is scaled from a sample --
@@ -996,7 +998,7 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesCostTracksLargeIndex) {
                                    label,
                                    std::vector{ms::PropertyPath{prop_a}},
                                    std::vector{ExpressionRange::Equal(Literal(7))});
-  EXPECT_COST(1 * CostParam::kScanAllByLabelProperties);
+  EXPECT_COST(CostParam::kIndexSeekProbe + 1 * CostParam::kScanAllByLabelProperties);
   MakeOp<ScanAllByLabelProperties>(
       nullptr,
       NextSymbol(),
@@ -1027,10 +1029,11 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesInListLargeIndex) {
         std::vector{ExpressionRange::In(storage_.Create<Identifier>("anon"), storage_.Create<ListLiteral>(elements))});
     return Cost();
   };
-  EXPECT_FLOAT_EQ(cost_of({Literal(5), Literal(6)}), CostParam::kUnwind + 4 * CostParam::kScanAllByLabelProperties);
+  EXPECT_FLOAT_EQ(cost_of({Literal(5), Literal(6)}),
+                  CostParam::kUnwind + 2 * CostParam::kIndexSeekProbe + 4 * CostParam::kScanAllByLabelProperties);
   // A Null element matches nothing; the parameter is resolved at plan time.
   EXPECT_FLOAT_EQ(cost_of({Parameter(5), Literal(ms::ExternalPropertyValue())}),
-                  CostParam::kUnwind + 2 * CostParam::kScanAllByLabelProperties);
+                  CostParam::kUnwind + 2 * CostParam::kIndexSeekProbe + 2 * CostParam::kScanAllByLabelProperties);
 }
 
 // Two IN slots of a composite index: c = 0 AND a IN [1, 2] AND b IN [3, 4] holds 4 rows of 2000 (a = i % 40,
@@ -1060,7 +1063,8 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesTwoInSlotsLargeIndex) {
                               storage_.Create<ListLiteral>(std::vector<Expression *>{Literal(1), Literal(2)})),
           ExpressionRange::In(storage_.Create<Identifier>("anon_b"),
                               storage_.Create<ListLiteral>(std::vector<Expression *>{Literal(3), Literal(4)}))});
-  auto const scan_rows = (Cost() - 3 * CostParam::kUnwind) / CostParam::kScanAllByLabelProperties;
+  auto const scan_rows =
+      (Cost() - 3 * CostParam::kUnwind - 4 * CostParam::kIndexSeekProbe) / CostParam::kScanAllByLabelProperties;
   EXPECT_GE(scan_rows, 2);
   EXPECT_LE(scan_rows, 8);
 }
@@ -1089,12 +1093,153 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesCostsWhatTheScanWalks) {
                   ExpressionRange::Equal(Literal(3))});
   EXPECT_FLOAT_EQ(
       Cost(),
-      391 * CostParam::kScanAllByLabelPropertiesEntry +
+      CostParam::kIndexSeekProbe + 391 * CostParam::kScanAllByLabelPropertiesEntry +
           40 * (CostParam::kScanAllByLabelPropertiesRow + 3 * CostParam::kScanAllByLabelPropertiesRowPerSlot));
   EXPECT_FLOAT_EQ(Cardinality(), 40);
 }
 
 #undef TEST_OP
+
+// -- Per-probe cost: a property seek positions its index once per input row, whatever it then yields --
+
+class QueryCostEstimatorSeekProbe : public QueryCostEstimator {
+ protected:
+  static constexpr double kInputRows = 4;
+  ms::PropertyId prop_v = db->NameToProperty("v");
+  ms::PropertyId prop_e = db->NameToProperty("e");
+  ms::EdgeTypeId edge_type = db->NameToEdgeType("E");
+
+  void SetUp() override {
+    auto const commit_index = [&](auto create) {
+      auto unique_acc = db->UniqueAccess();
+      ASSERT_TRUE(create(*unique_acc).has_value());
+      ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+    };
+    commit_index([&](auto &acc) { return acc.CreateGlobalVertexIndex(prop_v); });
+    commit_index([&](auto &acc) { return acc.CreateIndex(edge_type, prop_e); });
+    commit_index([&](auto &acc) { return acc.CreateGlobalEdgeIndex(prop_e); });
+    QueryCostEstimator::SetUp();
+
+    // Each index holds the value 1 once, so every seek below yields one row per input row.
+    AddVertices(100, 30, 20);
+    auto from = dba->InsertVertex();
+    ASSERT_TRUE(from.SetProperty(prop_v, ms::PropertyValue(1)).has_value());
+    auto to = dba->InsertVertex();
+    auto edge = dba->InsertEdge(&from, &to, edge_type);
+    ASSERT_TRUE(edge.has_value());
+    ASSERT_TRUE(edge->SetProperty(prop_e, ms::PropertyValue(1)).has_value());
+    dba->AdvanceCommand();
+  }
+
+  std::shared_ptr<LogicalOperator> UnwindOfFourRows() {
+    auto *list =
+        storage_.Create<ListLiteral>(std::vector<Expression *>{Literal(1), Literal(2), Literal(3), Literal(4)});
+    return std::make_shared<memgraph::query::plan::Unwind>(std::make_shared<Once>(), list, NextSymbol());
+  }
+
+  std::shared_ptr<LogicalOperator> SeekOnA(std::shared_ptr<LogicalOperator> input) {
+    return std::make_shared<ScanAllByLabelProperties>(input,
+                                                      NextSymbol(),
+                                                      label,
+                                                      std::vector{ms::PropertyPath{prop_a}},
+                                                      std::vector{ExpressionRange::Equal(Literal(12))});
+  }
+
+  /// What `SeekOnA` costs on one input row: its probe, then the one entry it reads and yields.
+  static double SeekOnACost() { return CostParam::kIndexSeekProbe + ScanCost(1, 1); }
+
+  double AllVertices() { return static_cast<double>(dba->VerticesCount()); }
+};
+
+TEST_F(QueryCostEstimatorSeekProbe, LabelPropertiesSeekPaysAProbePerInputRow) {
+  auto const expected = CostParam::kUnwind + kInputRows * SeekOnACost();
+  last_op_ = SeekOnA(UnwindOfFourRows());
+  EXPECT_COST(expected);
+  MakeOp<ScanParallelByLabelProperties>(UnwindOfFourRows(),
+                                        ms::View::OLD,
+                                        2,
+                                        NextSymbol(),
+                                        label,
+                                        std::vector{ms::PropertyPath{prop_a}},
+                                        std::vector{ExpressionRange::Equal(Literal(12))});
+  EXPECT_COST(expected);
+}
+
+TEST_F(QueryCostEstimatorSeekProbe, VertexPropertySeekPaysAProbePerInputRow) {
+  auto const expected =
+      CostParam::kUnwind + kInputRows * (CostParam::kIndexSeekProbe + 1 * CostParam::kScanAllByVertexProperty);
+  MakeOp<ScanAllByVertexProperty>(UnwindOfFourRows(), NextSymbol(), prop_v, ExpressionRange::Equal(Literal(1)));
+  EXPECT_COST(expected);
+  MakeOp<ScanParallelByVertexProperty>(
+      UnwindOfFourRows(), ms::View::OLD, 2, NextSymbol(), prop_v, ExpressionRange::Equal(Literal(1)));
+  EXPECT_COST(expected);
+}
+
+TEST_F(QueryCostEstimatorSeekProbe, EdgeTypePropertySeekPaysAProbePerInputRow) {
+  auto const expected =
+      CostParam::kUnwind + kInputRows * (CostParam::kIndexSeekProbe + 1 * CostParam::kScanAllByEdgeTypeProperty);
+  MakeOp<ScanAllByEdgeTypeProperty>(UnwindOfFourRows(),
+                                    NextSymbol(),
+                                    NextSymbol(),
+                                    NextSymbol(),
+                                    EdgeAtom::Direction::OUT,
+                                    edge_type,
+                                    prop_e,
+                                    ExpressionRange::Equal(Literal(1)));
+  EXPECT_COST(expected);
+  MakeOp<ScanParallelByEdgeTypeProperty>(
+      UnwindOfFourRows(), ms::View::OLD, 2, NextSymbol(), edge_type, prop_e, ExpressionRange::Equal(Literal(1)));
+  EXPECT_COST(expected);
+}
+
+TEST_F(QueryCostEstimatorSeekProbe, EdgePropertySeekPaysAProbePerInputRow) {
+  auto const expected =
+      CostParam::kUnwind + kInputRows * (CostParam::kIndexSeekProbe + 1 * CostParam::kScanAllByEdgeProperty);
+  MakeOp<ScanAllByEdgeProperty>(UnwindOfFourRows(),
+                                NextSymbol(),
+                                NextSymbol(),
+                                NextSymbol(),
+                                EdgeAtom::Direction::OUT,
+                                prop_e,
+                                ExpressionRange::Equal(Literal(1)));
+  EXPECT_COST(expected);
+  MakeOp<ScanParallelByEdgeProperty>(
+      UnwindOfFourRows(), ms::View::OLD, 2, NextSymbol(), prop_e, ExpressionRange::Equal(Literal(1)));
+  EXPECT_COST(expected);
+}
+
+TEST_F(QueryCostEstimatorSeekProbe, IndexedJoinPaysAProbePerOuterRow) {
+  auto outer = std::make_shared<ScanAll>(std::make_shared<Once>(), NextSymbol());
+  MakeOp<IndexedJoin>(outer, SeekOnA(std::make_shared<Once>()));
+  EXPECT_COST(AllVertices() * CostParam::kScanAll + AllVertices() * SeekOnACost());
+}
+
+TEST_F(QueryCostEstimatorSeekProbe, ApplyBodySeekPaysAProbe) {
+  auto outer = std::make_shared<ScanAll>(std::make_shared<Once>(), NextSymbol());
+  MakeOp<memgraph::query::plan::Apply>(
+      outer, SeekOnA(std::make_shared<Once>()), memgraph::query::plan::OnEmptyBranch::kDropRow);
+  EXPECT_COST(AllVertices() * CostParam::kScanAll + AllVertices() * SeekOnACost());
+}
+
+TEST_F(QueryCostEstimatorSeekProbe, PatternFilterBranchSeekPaysAProbe) {
+  auto outer = std::make_shared<ScanAll>(std::make_shared<Once>(), NextSymbol());
+  MakeOp<Filter>(
+      outer, std::vector<std::shared_ptr<LogicalOperator>>{SeekOnA(std::make_shared<Once>())}, Literal(true));
+  // A pattern filter costs at least a plain filter per row.
+  EXPECT_COST(AllVertices() * CostParam::kScanAll + AllVertices() * std::max(SeekOnACost(), CostParam::kFilter));
+}
+
+TEST_F(QueryCostEstimatorSeekProbe, ConditionalBranchSeekPaysAProbe) {
+  auto outer = std::make_shared<ScanAll>(std::make_shared<Once>(), NextSymbol());
+  MakeOp<Conditional>(
+      outer,
+      std::vector<Conditional::Branch>{{.predicate = Literal(true), .plan = SeekOnA(std::make_shared<Once>())}},
+      std::vector<Symbol>{NextSymbol()});
+  auto const branch_cost = CostParam::kFilter + SeekOnACost();
+  EXPECT_COST(AllVertices() * CostParam::kScanAll +
+              AllVertices() * (branch_cost + CostParam::kConditionalTieBreak * branch_cost));
+}
+
 #undef EXPECT_COST
 
 TEST_F(QueryCostEstimator, OrderByHasNonZeroCost) {
@@ -1260,19 +1405,21 @@ TEST_F(QueryCostEstimatorStringPredicates, InListElementHoldingNullCountsForNoth
   // covers the estimator rather than the answer: the scan is over a global property index, which
   // is the only shape that reads an IN list's elements one by one.
   auto *sought = Literal(std::string(1, 'a') + "0");
+  // Each list pays the one probe; only the rows read after it are averaged over the elements.
+  auto const reads = [&](ExpressionRange range) { return CostOf(std::move(range)) - CostParam::kIndexSeekProbe; };
   auto const one_element =
-      CostOf(ExpressionRange::In(sought, storage_.Create<ListLiteral>(std::vector<Expression *>{sought})));
+      reads(ExpressionRange::In(sought, storage_.Create<ListLiteral>(std::vector<Expression *>{sought})));
 
   // The Null element still costs an Unwind row, so it lowers the per-row average rather than
   // vanishing from it. Halving it is what a second element matching nothing has to mean.
   auto *held_null =
       storage_.Create<ListLiteral>(std::vector<Expression *>{sought, Literal(ms::ExternalPropertyValue())});
-  EXPECT_FLOAT_EQ(CostOf(ExpressionRange::In(sought, held_null)), one_element / 2);
+  EXPECT_FLOAT_EQ(reads(ExpressionRange::In(sought, held_null)), one_element / 2);
 
   // A Null nested inside an element is undecidable for the same reason, so it counts the same.
   auto *held_nested_null = storage_.Create<ListLiteral>(
       std::vector<Expression *>{sought, Literal(std::vector<ms::ExternalPropertyValue>{ms::ExternalPropertyValue()})});
-  EXPECT_FLOAT_EQ(CostOf(ExpressionRange::In(sought, held_nested_null)), one_element / 2);
+  EXPECT_FLOAT_EQ(reads(ExpressionRange::In(sought, held_nested_null)), one_element / 2);
 }
 
 TEST_F(QueryCostEstimatorStringPredicates, StartsWithStillNarrowsToItsPrefix) {
