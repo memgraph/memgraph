@@ -12,12 +12,10 @@
 #pragma once
 
 #include <algorithm>
-#include <concepts>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
-#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -26,12 +24,6 @@
 #include "utils/variant_helpers.hpp"
 
 namespace memgraph::query {
-
-namespace detail {
-/// `T` is `U`, const or not.
-template <typename T, typename U>
-concept SameIgnoringConst = std::same_as<std::remove_const_t<T>, U>;
-}  // namespace detail
 
 class Expression;
 
@@ -121,14 +113,20 @@ struct LabelTerm {
   /// A `$any` leaf is no leaf of a conjunction: it names one label of several.
   std::optional<std::vector<QueryLabelType>> Conjunction() const;
 
-  /// Calls `fn` on every `Dynamic` leaf, in written order; a mutable term passes mutable leaves.
-  template <typename Self, typename Fn>
-  void ForEachDynamic(this Self &self, const Fn &fn);
+  /// Calls `fn` on every `Dynamic` leaf, in written order.
+  template <typename Fn>
+  void ForEachDynamic(const Fn &fn) const;
+
+  /// The same walk, handing out leaves to change rather than to read. Named apart from `ForEachDynamic`
+  /// so that reaching a leaf a caller can write to says so where the call is, rather than following from
+  /// what the receiver happened to be.
+  template <typename Fn>
+  void ForEachDynamicToRewrite(const Fn &fn);
 
   /// Whether `pred` holds for some `Dynamic` leaf; stops at the first one. The only walk over dynamic
   /// leaves, so a new alternative of `node` is handled here and nowhere else.
-  template <typename Self, typename Pred>
-  bool AnyDynamic(this Self &self, const Pred &pred);
+  template <typename Pred>
+  bool AnyDynamic(const Pred &pred) const;
 
   /// Whether some label is named by an expression, so the term is evaluated per row.
   bool HasDynamic() const {
@@ -158,33 +156,36 @@ struct LabelCnf {
   bool operator==(LabelCnf const &) const = default;
 };
 
-template <typename Self, typename Pred>
-bool LabelTerm::AnyDynamic(this Self &self, const Pred &pred) {
-  auto any_operand = [&](auto &operands) {
-    return std::ranges::any_of(operands, [&](auto &operand) { return operand.AnyDynamic(pred); });
+template <typename Pred>
+bool LabelTerm::AnyDynamic(const Pred &pred) const {
+  auto any_operand = [&](const std::vector<LabelTerm> &operands) {
+    return std::ranges::any_of(operands, [&](const LabelTerm &operand) { return operand.AnyDynamic(pred); });
   };
-  return std::visit(
-      utils::Overloaded{
-          [&](detail::SameIgnoringConst<Dynamic> auto &leaf) -> bool { return pred(leaf); },
-          [&](detail::SameIgnoringConst<And> auto &conjunction) { return any_operand(conjunction.operands); },
-          [&](detail::SameIgnoringConst<Or> auto &disjunction) { return any_operand(disjunction.operands); },
-          [&](detail::SameIgnoringConst<Not> auto &negation) {
-            // The pointer drops constness, so the operand takes the term's.
-            return std::forward_like<Self &>(*negation.operand).AnyDynamic(pred);
-          },
-          [](detail::SameIgnoringConst<Label> auto &) { return false; },
-          [](detail::SameIgnoringConst<Wildcard> auto &) { return false; },
-      },
-      self.node);
+  return std::visit(utils::Overloaded{
+                        [&](const Dynamic &leaf) -> bool { return pred(leaf); },
+                        [&](const And &conjunction) { return any_operand(conjunction.operands); },
+                        [&](const Or &disjunction) { return any_operand(disjunction.operands); },
+                        [&](const Not &negation) { return negation.operand->AnyDynamic(pred); },
+                        [](const Label &) { return false; },
+                        [](const Wildcard &) { return false; },
+                    },
+                    node);
 }
 
-template <typename Self, typename Fn>
-void LabelTerm::ForEachDynamic(this Self &self, const Fn &fn) {
+template <typename Fn>
+void LabelTerm::ForEachDynamic(const Fn &fn) const {
   // A predicate that never holds reaches every leaf in the same order, so the walk is written once.
-  self.AnyDynamic([&](auto &leaf) {
+  AnyDynamic([&](const Dynamic &leaf) {
     fn(leaf);
     return false;
   });
+}
+
+template <typename Fn>
+void LabelTerm::ForEachDynamicToRewrite(const Fn &fn) {
+  // One walk serves both, and this is the only place that undoes its constness. `this` is not const, so
+  // every leaf it reaches belongs to a term the caller may already write to.
+  ForEachDynamic([&](const Dynamic &leaf) { fn(const_cast<Dynamic &>(leaf)); });
 }
 
 }  // namespace memgraph::query

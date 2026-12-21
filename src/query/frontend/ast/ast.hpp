@@ -1174,11 +1174,19 @@ class LabelsTest : public Expression {
   DEFVISITABLE(ExpressionVisitor<TypedValue const *>);
   DEFVISITABLE(ExpressionVisitor<void>);
 
-  /// Calls `fn` with the subject's slot, then with each dynamic label's expression slot, in written order.
+  /// Calls `fn` with the subject, then with each dynamic label's expression, in written order.
   template <typename Fn>
-  void ForEachOperand(const Fn &fn) {
+  void ForEachOperand(const Fn &fn) const {
     fn(expression_);
-    if (auto *term = Term()) term->ForEachDynamic([&](LabelTerm::Dynamic &leaf) { fn(leaf.expression); });
+    if (const auto *term = Term()) term->ForEachDynamic([&](const LabelTerm::Dynamic &leaf) { fn(leaf.expression); });
+  }
+
+  /// The same operands, as the slots that hold them, for a caller that puts a different expression in one.
+  /// A walk that only reads wants `ForEachOperand`, and asking for this says at the call which one it is.
+  template <typename Fn>
+  void ForEachOperandToRewrite(const Fn &fn) {
+    fn(expression_);
+    if (auto *term = Term()) term->ForEachDynamicToRewrite([&](LabelTerm::Dynamic &leaf) { fn(leaf.expression); });
   }
 
   bool Accept(HierarchicalTreeVisitor &visitor) override {

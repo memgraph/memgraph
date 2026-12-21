@@ -132,7 +132,7 @@ std::vector<Expression **> OneChild(Expression &expr) {
 
 std::vector<Expression **> LabelsTestChildren(Expression &expr) {
   std::vector<Expression **> children;
-  static_cast<LabelsTest &>(expr).ForEachOperand([&](Expression *&operand) { children.push_back(&operand); });
+  static_cast<LabelsTest &>(expr).ForEachOperandToRewrite([&](Expression *&operand) { children.push_back(&operand); });
   return children;
 }
 
