@@ -76,9 +76,9 @@ queries do.
 | `SHOW BRANCH [<b>]` | One row: the session's current branch, or `<b>`. Same columns. | `BRANCH_USE` | `Branch '<b>' does not exist.`; session on a dropped branch: dead-branch error (§5.3) |
 | Bolt `db="<database>@<b>"` | Runs the transaction on `<b>` of `<database>` (§4.3). `db="<database>"` means `main`. | `BRANCH_USE` when `<b>` is not `main` | `Branch '<b>' does not exist.` on BEGIN/RUN |
 
-**`SHOW BRANCHES` / `SHOW BRANCH` columns** (11): `name` (string; `main` first), `created_at`
+**`SHOW BRANCHES` / `SHOW BRANCH` columns** (10): `name` (string; `main` first), `created_at`
 (creation time as in `SHOW SNAPSHOTS`: ISO 8601 with microseconds and UTC offset; null for
-`main`), `sessions` (number of sessions currently on the branch), `current` (true for the
+`main`), `current` (true for the
 calling session's branch), `fork_timestamp` (null for `main`), `age_seconds` (null for `main`;
 counts from `CREATE BRANCH` and keeps counting across restarts), `holds_back_main_gc` (null for
 `main`; true on the branch, or branches, with the oldest fork pin among this database's
@@ -433,8 +433,8 @@ leave the gauge until it is resumed.
 
 **Logs.** Every branch set aside as unavailable at startup, every branch directory without a ledger
 entry or moved aside to `.old/`, and every branch directory that cannot be removed is logged as a
-warning naming `Graph Versioning`. Per-session branch use is in `SHOW BRANCHES` (`sessions`), not in
-a metric.
+warning naming `Graph Versioning`. Which branches sessions use is not tracked (as `SHOW DATABASES`): no
+column, no metric.
 
 Not exposed in v1: per-branch memory and disk (branch memory shares the database's allocator), and
 how much of main's retained history each fork pin holds. `SHOW BRANCHES` shows which branch holds
@@ -489,8 +489,8 @@ USING BRANCH main MATCH (p:Plant {at_risk: true}) RETURN count(p);       // main
 
 USE BRANCH main;
 SHOW BRANCHES;
-//   name: "main",          created_at: null,                               sessions: 1, current: true,  …
-//   name: "supplier_fail", created_at: "2026-10-29T09:15:02.418305+0000", sessions: 0, current: false, …
+//   name: "main",          created_at: null,                               current: true,   …
+//   name: "supplier_fail", created_at: "2026-10-29T09:15:02.418305+0000", current: false, …
 // (… = fork_timestamp, age_seconds, holds_back_main_gc, main_unreleased_deltas, unreleased_deltas, status, status_reason; §4.1)
 
 DROP BRANCH supplier_fail;
