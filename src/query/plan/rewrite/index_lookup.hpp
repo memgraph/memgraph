@@ -54,7 +54,7 @@ namespace memgraph::query::plan {
 
 /// The range a property filter stands for. An `IN` carries its list separately, since the scan reads one element
 /// per input row rather than the list.
-inline auto FilterToExpressionRange(FilterInfo const &filter, ListLiteral *membership_list = nullptr)
+inline auto FilterToExpressionRange(FilterInfo const &filter, Expression *membership_list = nullptr)
     -> ExpressionRange {
   DMG_ASSERT(filter.property_filter);
   switch (filter.property_filter->type_) {
@@ -1571,7 +1571,7 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
         }
         return static_cast<double>(db_->VerticesCount(scan_op->property_, pvr->lower_, pvr->upper_));
       }
-      if (auto *list = scan_op->expression_range_.membership_list_) {
+      if (auto *list = MembershipLiteral(scan_op->expression_range_)) {
         double sum = 0.0;
         for (auto *elem : list->elements_) {
           auto resolved = ExpressionRange::Equal(elem).ResolveAtPlantime(parameters_, mapper);
@@ -1688,7 +1688,7 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
           estimated_count};
     }
     if (prop_filter.type_ == PropertyFilter::Type::IN) {
-      auto *membership_list = utils::Downcast<ListLiteral>(prop_filter.value_);
+      auto *membership_list = prop_filter.value_;
       auto unwound = UnwindMembershipList(*symbol_table_, ast_storage_, input, prop_filter.value_);
       return ScanByIndexResult{
           std::make_shared<ScanAllByVertexProperty>(std::move(unwound.op),
@@ -1739,7 +1739,7 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
       return true;
     };
 
-    auto const to_expression_range = [](auto &&filter, ListLiteral *membership_list = nullptr) -> ExpressionRange {
+    auto const to_expression_range = [](auto &&filter, Expression *membership_list = nullptr) -> ExpressionRange {
       return FilterToExpressionRange(filter, membership_list);
     };
 
@@ -1765,9 +1765,9 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
       return filter_info;
     };
 
-    auto const capture_membership_list = [](FilterInfo const &fi) -> ListLiteral * {
+    auto const capture_membership_list = [](FilterInfo const &fi) -> Expression * {
       if (fi.property_filter && fi.property_filter->type_ == PropertyFilter::Type::IN)
-        return utils::Downcast<ListLiteral>(fi.property_filter->value_);
+        return fi.property_filter->value_;
       return nullptr;
     };
 

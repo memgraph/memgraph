@@ -39,6 +39,11 @@ inline auto ExtractListFromInUnwind(Expression *expr) -> ListLiteral * {
   return utils::Downcast<ListLiteral>(coalesce->expressions_[0]);
 }
 
+/// The IN list of `range` when it is written as a literal, whose elements can be read one by one.
+inline auto MembershipLiteral(ExpressionRange const &range) -> ListLiteral * {
+  return utils::Downcast<ListLiteral>(range.membership_list_);
+}
+
 // Sum the estimated vertex count for each element in an IN-list on a single
 // index slot. Resolves each element at plan time and calls VerticesCount with
 // pvrs[slot] set to that element's value. All other entries in pvrs must
@@ -65,7 +70,7 @@ inline auto TakeUnresolvedInSlots(std::vector<ExpressionRange> const &expression
     -> std::vector<size_t> {
   std::vector<size_t> in_slots;
   for (size_t slot = 0; slot != expression_ranges.size(); ++slot) {
-    if (maybe_ranges[slot] || !expression_ranges[slot].membership_list_) continue;
+    if (maybe_ranges[slot] || !MembershipLiteral(expression_ranges[slot])) continue;
     in_slots.push_back(slot);
     maybe_ranges[slot] = storage::PropertyValueRange::IsNotNull();
   }
@@ -93,7 +98,7 @@ auto EstimateInListRows(TDbAccessor *db, storage::LabelId label, std::vector<sto
     return EstimateInListSum(db,
                              label,
                              properties,
-                             *expression_ranges[in_slots.front()].membership_list_,
+                             *MembershipLiteral(expression_ranges[in_slots.front()]),
                              in_slots.front(),
                              pvrs,
                              parameters);
@@ -104,7 +109,7 @@ auto EstimateInListRows(TDbAccessor *db, storage::LabelId label, std::vector<sto
   double result = 1.0;
   for (auto slot : in_slots) {
     auto const marginal =
-        EstimateInListSum(db, label, properties, *expression_ranges[slot].membership_list_, slot, pvrs, parameters);
+        EstimateInListSum(db, label, properties, *MembershipLiteral(expression_ranges[slot]), slot, pvrs, parameters);
     if (!marginal) return std::nullopt;
     result *= *marginal;
     // The next list is counted with this one open again, as the others already are.
