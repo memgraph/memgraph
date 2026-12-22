@@ -11,9 +11,12 @@
 
 import memgraph.planner.core.union_find;
 
+#include <memory>
 #include <vector>
 
 #include <benchmark/benchmark.h>
+
+#include "bench_batched.hpp"
 
 constexpr auto kRangeLow = 64;
 constexpr auto kRangeHigh = 1024 * 4;
@@ -81,51 +84,43 @@ void BM_UnionFind_Find_OnAChain(benchmark::State &state) {
   state.SetComplexityN(state.range(0));
 }
 
-void BM_UnionFind_Union(benchmark::State &state) {
+/// `n` singleton sets and their ids.
+struct Singletons {
   UnionFind uf;
   std::vector<uint32_t> ids;
-  for (auto _ : state) {  // NOLINT(clang-analyzer-deadcode.DeadStores)
-    state.PauseTiming();
-    uf.Clear();
-    ids.clear();
 
-    ids.reserve(state.range(0));
-    for (int i = 0; i < state.range(0); ++i) {
-      ids.push_back(uf.MakeSet());
-    }
-    state.ResumeTiming();
-
-    for (size_t i = 0; i < (state.range(0) - 1); ++i) {
-      benchmark::DoNotOptimize(uf.UnionSets(ids[i], ids[i + 1]));
-    }
+  explicit Singletons(int64_t n) {
+    ids.reserve(n);
+    for (int64_t i = 0; i < n; ++i) ids.push_back(uf.MakeSet());
   }
-  state.SetItemsProcessed(static_cast<int64_t>(state.iterations() * ids.size()));
-  state.SetComplexityN(state.range(0));
+};
+
+void BM_UnionFind_Union(benchmark::State &state) {
+  auto const n = state.range(0);
+  memgraph::planner::bench::TimeBatched(
+      state,
+      memgraph::planner::bench::BatchFor(n),
+      [&] { return std::make_unique<Singletons>(n); },
+      [](auto &input) {
+        for (size_t i = 0; i + 1 < input->ids.size(); ++i) {
+          benchmark::DoNotOptimize(input->uf.UnionSets(input->ids[i], input->ids[i + 1]));
+        }
+      });
+  state.SetItemsProcessed(static_cast<int64_t>(state.iterations()) * n);
+  state.SetComplexityN(n);
 }
 
 void BM_UnionFind_BulkUnion(benchmark::State &state) {
-  UnionFind uf;
-  std::vector<uint32_t> ids;
   UnionFindContext ctx;
-
-  auto size = state.range(0);
-  for (auto _ : state) {  // NOLINT(clang-analyzer-deadcode.DeadStores)
-    state.PauseTiming();
-    uf.Clear();
-    ids.clear();
-
-    ids.reserve(size);
-    for (int64_t i = 0; i < size; ++i) {
-      ids.push_back(uf.MakeSet());
-    }
-
-    state.ResumeTiming();
-
-    uf.UnionSets(ids, ctx);
-
-    benchmark::DoNotOptimize(uf);
-  }
-
+  auto const size = state.range(0);
+  memgraph::planner::bench::TimeBatched(
+      state,
+      memgraph::planner::bench::BatchFor(size),
+      [&] { return std::make_unique<Singletons>(size); },
+      [&](auto &input) {
+        input->uf.UnionSets(input->ids, ctx);
+        benchmark::DoNotOptimize(input->uf);
+      });
   state.SetComplexityN(size);
   state.SetItemsProcessed(static_cast<int64_t>(state.iterations()) * size);
 }
@@ -139,9 +134,17 @@ BENCHMARK(BM_UnionFind_Find_OnAChain)
     ->Range(kRangeLow, kRangeHigh)
     ->ArgName("n")
     ->Complexity();
-BENCHMARK(BM_UnionFind_Union)->Name("UnionFind/Union")->Range(kRangeLow, kRangeHigh)->ArgName("n")->Complexity();
+BENCHMARK(BM_UnionFind_Union)
+    ->Name("UnionFind/Union")
+    ->Range(kRangeLow, kRangeHigh)
+    ->ArgName("n")
+    ->Iterations(30)
+    ->UseManualTime()
+    ->Complexity();
 BENCHMARK(BM_UnionFind_BulkUnion)
     ->Name("UnionFind/BulkUnion")
     ->Range(kRangeLow, kRangeHigh)
     ->ArgName("n")
+    ->Iterations(30)
+    ->UseManualTime()
     ->Complexity();

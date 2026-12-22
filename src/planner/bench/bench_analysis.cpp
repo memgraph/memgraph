@@ -15,6 +15,7 @@
 // has the shape a real one does: a fact that only grows from the children.
 
 #include <cstdint>
+#include <memory>
 
 #include <benchmark/benchmark.h>
 
@@ -129,60 +130,39 @@ struct Fixture {
   }
 };
 
-/// What the harness itself costs. Pausing and resuming the timer around the
-/// fixture is not free, so a reading near this floor says the measured work is
-/// below what this method can resolve, not that it took a microsecond. Two
-/// pause/resume pairs per iteration, matching the benchmarks below, which also
-/// pause to discard their fixture.
-void BM_TimerFloor(benchmark::State &state) {
-  for (auto _ : state) {
-    state.PauseTiming();
-    benchmark::DoNotOptimize(state.iterations());
-    state.ResumeTiming();
-    state.PauseTiming();
-    benchmark::DoNotOptimize(state.iterations());
-    state.ResumeTiming();
-  }
-}
-
-BENCHMARK(BM_TimerFloor)->Iterations(30);
-
 /// A single change against a graph of growing size. One fact moves at every
 /// width, which the label reports, so the comparison to make is between the
 /// time and the size beside it: a time that grows with the graph says the walk
 /// visits what exists, and a time that grows far slower than the graph says the
 /// walk is bounded by the change and the remainder is the cost of reaching
 /// scattered memory in a bigger graph.
-///
-/// The fixture lives in a scope the timer is paused across, both to build it and
-/// to discard it. Letting it fall out of scope with the timer running would
-/// charge freeing the whole graph to the refresh, and the reading would grow
-/// with `width` whatever the refresh did.
+struct OneChange {
+  Fixture f;
+  BaseProcessingContext ctx;
+
+  explicit OneChange(std::int64_t width) : f{width} {
+    f.eg.refresh_analysis(ctx);  // settle what construction dirtied
+    // Building the graph announced every class it created. A pass drains that
+    // set before running, so leaving it full here would charge the refresh for
+    // growing a set the size of the graph on its first announcement.
+    f.eg.core().clear_touched();
+    auto const widen = f.eg.Make<Op::Const>(static_cast<std::uint64_t>(8)).eclass_id;
+    f.eg.core().merge(f.opaque, widen);
+  }
+};
+
 void BM_RefreshAfterOneChange(benchmark::State &state) {
   auto const width = state.range(0);
   std::size_t classes = 0;
   std::size_t moved = 0;
-  for (auto _ : state) {
-    state.PauseTiming();
-    {
-      Fixture f{width};
-      auto ctx = BaseProcessingContext{};
-      f.eg.refresh_analysis(ctx);  // settle what construction dirtied
-      // Building the graph announced every class it created. A pass drains that
-      // set before running, so leaving it full here would charge the refresh for
-      // growing a set the size of the graph on its first announcement.
-      f.eg.core().clear_touched();
-      auto const widen = f.eg.Make<Op::Const>(static_cast<std::uint64_t>(8)).eclass_id;
-      f.eg.core().merge(f.opaque, widen);
-      classes = f.eg.core().num_classes();
-      state.ResumeTiming();
-
-      moved = f.eg.refresh_analysis(ctx);
-      benchmark::DoNotOptimize(moved);
-      state.PauseTiming();
-    }
-    state.ResumeTiming();
-  }
+  TimeBatched(
+      state,
+      BatchFor(3 * width),
+      [&] { return std::make_unique<OneChange>(width); },
+      [&](auto &input) {
+        moved = input->f.eg.refresh_analysis(input->ctx);
+        classes = input->f.eg.core().num_classes();
+      });
   // The size reported is the one the fixture reached, not the one asked for, so
   // a flat reading cannot be read as the refresh scaling well when it is really
   // the graph that failed to grow. The facts that moved are reported for the
@@ -191,41 +171,40 @@ void BM_RefreshAfterOneChange(benchmark::State &state) {
                  std::to_string(moved) + " facts moved");
 }
 
-// Iterations fixed: the timed region is a few microseconds while the fixture
-// it needs is not, so a time budget would buy thousands of graph rebuilds.
-BENCHMARK(BM_RefreshAfterOneChange)->Arg(0)->Arg(256)->Arg(4096)->Arg(16384)->Iterations(30);
+BENCHMARK(BM_RefreshAfterOneChange)->Arg(0)->Arg(256)->Arg(4096)->Arg(16384)->Iterations(30)->UseManualTime();
 
 /// A change under one leaf that `fanout` Add nodes all read. Here the cost
 /// should grow, because that many facts genuinely moved.
+struct FanOut {
+  MaskEGraph eg;
+  BaseProcessingContext ctx;
+
+  explicit FanOut(std::int64_t fanout) {
+    auto const shared = eg.Make<Op::Var>(static_cast<std::uint64_t>(0)).eclass_id;
+    for (std::int64_t i = 0; i < fanout; ++i) {
+      // One distinct second operand per reader. Forcing the low bit would pair
+      // each even `i` with its successor, hash-cons the two Adds together, and
+      // leave half the readers the label claims.
+      auto const other = eg.Make<Op::Const>(static_cast<std::uint64_t>(i)).eclass_id;
+      eg.Make<Op::Add>(shared, other);
+    }
+    eg.refresh_analysis(ctx);
+    auto const widen = eg.Make<Op::Const>(static_cast<std::uint64_t>(1) << 20U).eclass_id;
+    eg.core().merge(shared, widen);
+  }
+};
+
 void BM_RefreshFanOut(benchmark::State &state) {
   auto const fanout = state.range(0);
-  for (auto _ : state) {
-    state.PauseTiming();
-    {
-      MaskEGraph eg;
-      auto ctx = BaseProcessingContext{};
-      auto const shared = eg.Make<Op::Var>(static_cast<std::uint64_t>(0)).eclass_id;
-      for (std::int64_t i = 0; i < fanout; ++i) {
-        // One distinct second operand per reader. Forcing the low bit would pair
-        // each even `i` with its successor, hash-cons the two Adds together, and
-        // leave half the readers the label claims.
-        auto const other = eg.Make<Op::Const>(static_cast<std::uint64_t>(i)).eclass_id;
-        eg.Make<Op::Add>(shared, other);
-      }
-      eg.refresh_analysis(ctx);
-      auto const widen = eg.Make<Op::Const>(static_cast<std::uint64_t>(1) << 20U).eclass_id;
-      eg.core().merge(shared, widen);
-      state.ResumeTiming();
-
-      benchmark::DoNotOptimize(eg.refresh_analysis(ctx));
-      state.PauseTiming();
-    }
-    state.ResumeTiming();
-  }
+  TimeBatched(
+      state,
+      BatchFor(2 * fanout),
+      [&] { return std::make_unique<FanOut>(fanout); },
+      [](auto &input) { benchmark::DoNotOptimize(input->eg.refresh_analysis(input->ctx)); });
   state.SetLabel(std::to_string(fanout) + " readers of the changed leaf");
 }
 
-BENCHMARK(BM_RefreshFanOut)->Arg(1)->Arg(64)->Arg(1024)->Arg(8192)->Iterations(30);
+BENCHMARK(BM_RefreshFanOut)->Arg(1)->Arg(64)->Arg(1024)->Arg(8192)->Iterations(30)->UseManualTime();
 
 /// Five towers of `depth` Add nodes over a shared leaf, their bases merged
 /// pairwise. One rebuild collapses every level of every tower, so by the time
@@ -248,28 +227,30 @@ struct CascadeFixture {
   }
 };
 
+/// The towers merged and rebuilt, ready for the refresh.
+struct Cascade {
+  CascadeFixture f;
+  core::ProcessingContext<Op> ctx;
+
+  explicit Cascade(std::int64_t depth) : f{5, depth} {
+    for (std::size_t i = 1; i < f.bases.size(); ++i) {
+      f.eg.core().merge(f.bases[i], f.bases[i - 1]);
+    }
+    f.eg.core().rebuild(ctx);
+  }
+};
+
 void BM_RefreshAfterCascade(benchmark::State &state) {
   auto const depth = state.range(0);
-  for (auto _ : state) {
-    state.PauseTiming();
-    {
-      CascadeFixture f{5, depth};
-      auto ctx = core::ProcessingContext<Op>{};
-      for (std::size_t i = 1; i < f.bases.size(); ++i) {
-        f.eg.core().merge(f.bases[i], f.bases[i - 1]);
-      }
-      f.eg.core().rebuild(ctx);
-      state.ResumeTiming();
-
-      benchmark::DoNotOptimize(f.eg.refresh_analysis(ctx));
-      state.PauseTiming();
-    }
-    state.ResumeTiming();
-  }
+  TimeBatched(
+      state,
+      BatchFor(5 * depth),
+      [&] { return std::make_unique<Cascade>(depth); },
+      [](auto &input) { benchmark::DoNotOptimize(input->f.eg.refresh_analysis(input->ctx)); });
   state.SetLabel("5 towers of depth " + std::to_string(depth) + ", collapsed by one rebuild");
 }
 
-BENCHMARK(BM_RefreshAfterCascade)->Arg(16)->Arg(256)->Arg(2048)->Iterations(30);
+BENCHMARK(BM_RefreshAfterCascade)->Arg(16)->Arg(256)->Arg(2048)->Iterations(30)->UseManualTime();
 
 /// Building a graph with the phase on, against the same build with it off.
 /// The gap is what a consumer pays for declaring an update at all, separate
