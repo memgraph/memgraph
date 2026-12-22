@@ -16,7 +16,6 @@ module;
 #include <compare>
 #include <cstddef>
 #include <cstdint>
-#include <deque>
 #include <limits>
 #include <optional>
 #include <span>
@@ -61,7 +60,7 @@ struct UnionFindContext {
  * - **Union by rank**: Keeps trees balanced for optimal performance
  * - **Bulk operations**: Zero-allocation UnionSets()
  * - **8-bit rank storage**: Memory-optimized rank storage (1 byte vs 8 bytes)
- * - **Chunked deque storage**: Eliminates vector reallocation overhead
+ * - **Contiguous storage**: Find walks parent links through one array
  *
  * @par Thread Safety:
  * Not thread-safe. External synchronization required for concurrent access.
@@ -150,7 +149,7 @@ struct UnionFind {
    *
    * @complexity O(1)
    */
-  [[nodiscard]] auto Size() const -> std::size_t { return parent_.size(); }
+  [[nodiscard]] inline auto Size() const -> std::size_t { return parent_.size(); }
 
   /**
    * @brief Get number of distinct set
@@ -172,37 +171,21 @@ struct UnionFind {
   void Clear();
 
  private:
-  /**
-   * Uses std::deque to eliminate expensive vector reallocations and copying.
-   * Deque stores elements in contiguous chunks (typically 512 bytes) and never
-   * moves existing elements when growing, providing optimal performance for
-   * UnionFind's never-shrinking requirement.
-   **/
-  std::deque<id_t> parent_;
+  /// Parent link of each element. Nothing outside holds a reference into it,
+  /// so growth may move it, and Find's walk stays in one contiguous array.
+  std::vector<id_t> parent_;
 
-  /**
-   * Uses std::deque with 8-bit rank storage instead of the typical
-   * size_t or int. This provides significant memory savings (8 bytes → 1 byte
-   * per element) while supporting trees up to depth 255, which is more than
-   * sufficient for practical use cases.
-   */
-  std::deque<rank_t> rank_;
+  /// Rank of each element, in one byte: a root of rank r has at least 2^r
+  /// members and ids are 32-bit, so a rank never exceeds 31.
+  std::vector<rank_t> rank_;
 
   size_t num_of_sets_ = 0;
 };
 }  // namespace memgraph::planner::core
 
-module :private;
-
 namespace memgraph::planner::core {
 
-// Static assertion to ensure UnionFind::rank_t rank storage is sufficient
-// Maximum rank in a union-find is O(log n)
-static_assert(std::bit_width(std::numeric_limits<UnionFind::id_t>::max()) <
-                  std::numeric_limits<UnionFind::rank_t>::max(),
-              "8-bit rank storage insufficient for expected maximum tree depth");
-
-auto UnionFind::MakeSet() -> id_t {
+inline auto UnionFind::MakeSet() -> id_t {
   auto id = static_cast<id_t>(parent_.size());
   parent_.push_back(id);
   rank_.push_back(0);
@@ -210,7 +193,7 @@ auto UnionFind::MakeSet() -> id_t {
   return id;
 }
 
-auto UnionFind::Find(id_t id) -> id_t {
+inline auto UnionFind::Find(id_t id) -> id_t {
   // TODO: C++26 contract
   assert(id < parent_.size());
 
@@ -226,7 +209,7 @@ auto UnionFind::Find(id_t id) -> id_t {
   return current;
 }
 
-auto UnionFind::Find(id_t id) const -> id_t {
+inline auto UnionFind::Find(id_t id) const -> id_t {
   // TODO: C++26 contract
   assert(id < parent_.size());
 
@@ -240,7 +223,7 @@ auto UnionFind::Find(id_t id) const -> id_t {
   return current;
 }
 
-auto UnionFind::UnionSets(id_t a, id_t b) -> id_t {
+inline auto UnionFind::UnionSets(id_t a, id_t b) -> id_t {
   auto root_a = Find(a);
   auto root_b = Find(b);
 
@@ -262,6 +245,18 @@ auto UnionFind::UnionSets(id_t a, id_t b) -> id_t {
   }
   return parent_root;
 }
+
+}  // namespace memgraph::planner::core
+
+module :private;
+
+namespace memgraph::planner::core {
+
+// Static assertion to ensure UnionFind::rank_t rank storage is sufficient
+// Maximum rank in a union-find is O(log n)
+static_assert(std::bit_width(std::numeric_limits<UnionFind::id_t>::max()) <
+                  std::numeric_limits<UnionFind::rank_t>::max(),
+              "8-bit rank storage insufficient for expected maximum tree depth");
 
 auto UnionFind::UnionSets(std::span<id_t const> ids, UnionFindContext &ctx) -> id_t {
   // TODO: C++26 contract

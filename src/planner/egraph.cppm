@@ -39,6 +39,7 @@ module;
 #include <vector>
 
 #include <boost/container/flat_set.hpp>
+#include <boost/container/small_vector.hpp>
 #include <boost/unordered/unordered_flat_map.hpp>
 #include <boost/unordered/unordered_flat_set.hpp>
 #include <strong_type/strong_type.hpp>
@@ -100,11 +101,11 @@ class EClassSet {
     return idx < id_to_index_.size() && id_to_index_[idx] != kNotPresent;
   }
 
-  [[nodiscard]] auto data() const -> std::span<EClassId const> { return buffer_; }
+  [[nodiscard]] inline auto data() const -> std::span<EClassId const> { return buffer_; }
 
-  [[nodiscard]] auto size() const -> std::size_t { return buffer_.size(); }
+  [[nodiscard]] inline auto size() const -> std::size_t { return buffer_.size(); }
 
-  [[nodiscard]] auto empty() const -> bool { return buffer_.empty(); }
+  [[nodiscard]] inline auto empty() const -> bool { return buffer_.empty(); }
 
  private:
   std::vector<EClassId> buffer_;
@@ -116,34 +117,34 @@ struct EGraphBase {
   /**
    * @brief Find canonical representative of an e-class
    */
-  auto find(EClassId id) const -> EClassId { return canonical_eclass(union_find_, id); }
+  inline auto find(EClassId id) const -> EClassId { return canonical_eclass(union_find_, id); }
 
-  auto find(ENodeId id) const -> EClassId { return canonical_eclass(union_find_, id); }
+  inline auto find(ENodeId id) const -> EClassId { return canonical_eclass(union_find_, id); }
 
   /**
    * @brief Get the total number of e-nodes ever created
    */
-  auto num_nodes() const -> size_t { return union_find_.Size(); }
+  inline auto num_nodes() const -> size_t { return union_find_.Size(); }
 
   /**
    * @brief Get the number of dead (duplicate) e-nodes removed during rebuild
    */
-  auto num_dead_nodes() const -> size_t { return num_dead_nodes_; }
+  inline auto num_dead_nodes() const -> size_t { return num_dead_nodes_; }
 
   /**
    * @brief Get the number of live e-nodes (total - dead)
    */
-  auto num_live_nodes() const -> size_t { return num_nodes() - num_dead_nodes_; }
+  inline auto num_live_nodes() const -> size_t { return num_nodes() - num_dead_nodes_; }
 
   /**
    * @brief Check if rebuilding is needed
    */
-  [[nodiscard]] auto needs_rebuild() const -> bool { return !rebuild_worklist_.empty(); }
+  [[nodiscard]] inline auto needs_rebuild() const -> bool { return !rebuild_worklist_.empty(); }
 
   /**
    * @brief Get the number of e-classes awaiting rebuilding
    */
-  [[nodiscard]] auto worklist_size() const -> size_t { return rebuild_worklist_.size(); }
+  [[nodiscard]] inline auto worklist_size() const -> size_t { return rebuild_worklist_.size(); }
 
   /**
    * @brief Canonical e-classes changed since the last clear_touched().
@@ -161,7 +162,7 @@ struct EGraphBase {
   }
 
   /// Forget the touched-set; the next pass starts from empty.
-  void clear_touched() { touched_.clear(); }
+  inline void clear_touched() { touched_.clear(); }
 
  protected:
   /// Record that `id` is new or newly merged. Both arming and the analysis
@@ -182,7 +183,7 @@ struct EGraphBase {
   /// safe without saying anything: recording when nothing derives facts wastes
   /// a visit the refresh discards, while failing to record strands a fact a
   /// rewrite may already have been allowed to read.
-  void set_tracks_analysis(bool tracks) { tracks_analysis_ = tracks; }
+  inline void set_tracks_analysis(bool tracks) { tracks_analysis_ = tracks; }
 
  protected:
   mutable UnionFind union_find_;
@@ -196,6 +197,12 @@ struct EGraphBase {
   boost::unordered_flat_set<EClassId> analysis_dirty_;
   bool tracks_analysis_ = true;
   size_t num_dead_nodes_ = 0;
+  // Indexed by e-node id: ParentList::kDead once rebuild finds the e-node
+  // duplicates another. Parent lists drop such e-nodes lazily, when rebuild
+  // compacts them. ParentList::compact also uses the byte as scratch.
+  std::vector<std::uint8_t> dead_enodes_;
+  // Children of e-nodes that died since the last compaction.
+  std::vector<EClassId> parents_to_compact_;
 };
 }  // namespace detail
 
@@ -258,13 +265,75 @@ struct ProcessingContext : BaseProcessingContext {
     return canonicalized_chunk;
   }
 
-  auto rebuild_enode_to_parents_container() -> std::unordered_map<ENode<Symbol>, std::vector<ENodeId>> & {
+  /// Parents grouped by canonical form. Open addressing with the id lists held
+  /// inline: almost every group has one or two e-nodes, and a node-based map
+  /// with a vector per entry allocates twice for each.
+  using ParentGroups =
+      boost::unordered_flat_map<ENode<Symbol>, boost::container::small_vector<ENodeId, 2>, std::hash<ENode<Symbol>>>;
+
+  auto rebuild_enode_to_parents_container() -> ParentGroups & {
     enode_to_parents.clear();
     return enode_to_parents;
   }
 
  private:
-  std::unordered_map<ENode<Symbol>, std::vector<ENodeId>> enode_to_parents;
+  ParentGroups enode_to_parents;
+};
+
+/**
+ * E-classes by id. Ids are dense, handed out one per e-node by the union-find,
+ * so a vector indexed by id finds a class without hashing. A slot is empty
+ * once its class has been merged into another. Classes are held by pointer so
+ * a reference to one stays valid while others are added.
+ */
+template <typename Analysis>
+class ClassTable {
+ public:
+  auto find(EClassId id) const -> EClass<Analysis> * {
+    auto const index = static_cast<std::size_t>(id.value_of());
+    return index < slots_.size() ? slots_[index].get() : nullptr;
+  }
+
+  [[nodiscard]] inline auto contains(EClassId id) const -> bool { return find(id) != nullptr; }
+
+  void emplace(EClassId id, std::unique_ptr<EClass<Analysis>> eclass) {
+    auto const index = static_cast<std::size_t>(id.value_of());
+    if (index >= slots_.size()) slots_.resize(index + 1);
+    assert(!slots_[index] && "e-class id already in use");
+    slots_[index] = std::move(eclass);
+    ++size_;
+  }
+
+  void erase(EClassId id) {
+    auto &slot = slots_[static_cast<std::size_t>(id.value_of())];
+    assert(slot && "erasing an absent e-class");
+    slot.reset();
+    --size_;
+  }
+
+  [[nodiscard]] inline auto size() const -> std::size_t { return size_; }
+
+  [[nodiscard]] inline auto empty() const -> bool { return size_ == 0; }
+
+  inline void reserve(std::size_t capacity) { slots_.reserve(capacity); }
+
+  void clear() {
+    slots_.clear();
+    size_ = 0;
+  }
+
+  /// The live classes in id order, as (id, class) pairs.
+  auto entries() const {
+    return std::views::iota(std::size_t{0}, slots_.size()) |
+           std::views::filter([this](std::size_t index) { return slots_[index] != nullptr; }) |
+           std::views::transform([this](std::size_t index) {
+             return std::make_pair(EClassId{static_cast<uint32_t>(index)}, std::cref(*slots_[index]));
+           });
+  }
+
+ private:
+  std::vector<std::unique_ptr<EClass<Analysis>>> slots_;
+  std::size_t size_ = 0;
 };
 
 /**
@@ -343,7 +412,7 @@ struct EGraph : private detail::EGraphBase {
    */
   auto eclass(EClassId id) -> EClass<Analysis> & {
     assert(classes_.contains(id) && "id needs to be canonical");
-    return *classes_.find(id)->second;
+    return *classes_.find(id);
   }
 
   /**
@@ -351,7 +420,7 @@ struct EGraph : private detail::EGraphBase {
    */
   auto eclass(EClassId id) const -> EClass<Analysis> const & {
     assert(classes_.contains(id) && "id needs to be canonical");
-    return *classes_.find(id)->second;
+    return *classes_.find(id);
   }
 
   /**
@@ -360,7 +429,7 @@ struct EGraph : private detail::EGraphBase {
    * The one place "canonicalise then fetch analysis" lives; a fact-gated read
    * takes the arm it needs off the returned Analysis.
    */
-  auto analysis_of(EClassId id) const -> Analysis const & { return eclass(find(id)).analysis(); }
+  inline auto analysis_of(EClassId id) const -> Analysis const & { return eclass(find(id)).analysis(); }
 
   /// Which e-classes an analysis refresh starts from. `Everything` reaches the
   /// same fixpoint by definition, so it is the reference a harness holds the
@@ -412,9 +481,9 @@ struct EGraph : private detail::EGraphBase {
       canonical_ids.erase(duplicates_first, duplicates_last);
 
       for (auto const raw_id : canonical_ids) {
-        auto const it = classes_.find(EClassId{raw_id});
-        if (it == classes_.end()) continue;
-        auto const &eclass = *it->second;
+        auto const *found = classes_.find(EClassId{raw_id});
+        if (found == nullptr) continue;
+        auto const &eclass = *found;
         worklist.insert(worklist.end(), eclass.nodes().begin(), eclass.nodes().end());
         worklist.insert(worklist.end(), eclass.parents().begin(), eclass.parents().end());
       }
@@ -438,9 +507,9 @@ struct EGraph : private detail::EGraphBase {
       worklist.pop_back();
 
       auto const canonical = find(enode_id);
-      auto const it = classes_.find(canonical);
-      if (it == classes_.end()) continue;  // merged away since it was queued
-      auto &eclass = *it->second;
+      auto *found = classes_.find(canonical);
+      if (found == nullptr) continue;  // merged away since it was queued
+      auto &eclass = *found;
 
       if (!update_node(get_enode(enode_id), eclass.analysis_for_refresh())) continue;
 
@@ -469,12 +538,12 @@ struct EGraph : private detail::EGraphBase {
   /**
    * @brief Get the number of distinct e-classes
    */
-  auto num_classes() const -> size_t { return classes_.size(); }
+  inline auto num_classes() const -> size_t { return classes_.size(); }
 
   /**
    * @brief Check if the e-graph contains no e-classes
    */
-  auto empty() const -> bool { return classes_.empty(); }
+  inline auto empty() const -> bool { return classes_.empty(); }
 
   /**
    * @brief Remove all e-classes and reset to empty state
@@ -487,17 +556,14 @@ struct EGraph : private detail::EGraphBase {
    * Returns a contiguous span suitable for efficient iteration.
    * Maintained incrementally during emplace() and merge operations.
    */
-  auto canonical_eclass_ids() const -> std::span<EClassId const> { return canonical_eclasses_.data(); }
+  inline auto canonical_eclass_ids() const -> std::span<EClassId const> { return canonical_eclasses_.data(); }
 
   /**
    * @brief Get range of all canonical e-classes
    *
    * Uses std::views instead of range-v3 so ADL works with C++20 modules.
    */
-  auto canonical_classes() const {
-    return std::views::transform(classes_,
-                                 [](auto const &pair) { return std::make_pair(pair.first, std::cref(*pair.second)); });
-  }
+  inline auto canonical_classes() const { return classes_.entries(); }
 
   /**
    * @brief Reserve capacity for expected number of e-classes
@@ -548,7 +614,7 @@ struct EGraph : private detail::EGraphBase {
   /**
    * @brief checks if a rebuild is required
    */
-  auto needs_rebuild() const -> bool { return !rebuild_worklist_.empty(); }
+  inline auto needs_rebuild() const -> bool { return !rebuild_worklist_.empty(); }
 
   /**
    * @brief Checks that congruence has been maintained post rebuild. Only used in test code.
@@ -577,7 +643,7 @@ struct EGraph : private detail::EGraphBase {
    */
   auto repair_hashcons_enode(ENodeId enode_id, EClassId eclass_id) -> RepairResult;
 
-  void process_parents(EClass<Analysis> const &eclass, ProcessingContext<Symbol> &ctx);
+  void process_parents(EClass<Analysis> &eclass, ProcessingContext<Symbol> &ctx);
 
   /// Bulk merge multiple e-classes. Takes sorted, deduplicated canonical IDs.
   /// Returns the merged canonical e-class ID.
@@ -587,9 +653,15 @@ struct EGraph : private detail::EGraphBase {
 
   void remove_duplicate_enode(ENode<Symbol> const &enode, ENodeId enode_id, EClassId eclass_id);
 
+  /// Drops repeated and dead e-nodes from `parents`.
+  void compact_parents(detail::ParentList &parents) { parents.compact(dead_enodes_); }
+
+  /// Compacts the parent lists of every class that lost a parent this rebuild.
+  void compact_disturbed_parents();
+
   auto intern_enode(ENode<Symbol> enode) -> ENodeRef<Symbol>;
 
-  boost::unordered_flat_map<EClassId, std::unique_ptr<EClass<Analysis>>> classes_;
+  ClassTable<Analysis> classes_;
   boost::unordered_flat_map<ENodeRef<Symbol>, ENodeInfo> hashcons_;
   std::deque<ENode<Symbol>> enode_storage_;
   EClassSet canonical_eclasses_;
@@ -655,9 +727,9 @@ auto EGraph<Symbol, Analysis>::emplace(Symbol symbol, utils::small_vector<EClass
   // Update parent lists for children - ESSENTIAL for congruence closure
   for (EClassId child_id : enode_ref.value().children()) {
     assert(canonical_eclass(union_find_, child_id) == child_id);
-    auto child_it = classes_.find(child_id);
-    assert(child_it != classes_.end());
-    child_it->second->add_parent(new_enode_id);
+    auto *child = classes_.find(child_id);
+    assert(child != nullptr);
+    child->add_parent(new_enode_id);
   }
 
   canonical_eclasses_.add(new_eclass_id);
@@ -668,6 +740,7 @@ auto EGraph<Symbol, Analysis>::emplace(Symbol symbol, utils::small_vector<EClass
 
 template <typename Symbol, typename Analysis>
 auto EGraph<Symbol, Analysis>::intern_enode(ENode<Symbol> enode) -> ENodeRef<Symbol> {
+  dead_enodes_.push_back(0);
   return ENodeRef{enode_storage_.emplace_back(std::move(enode))};
 }
 
@@ -690,7 +763,7 @@ auto EGraph<Symbol, Analysis>::merge(EClassId a, EClassId b) -> MergeResult {
   // rebuild re-enter here, so this captures the full cascade.
   mark_changed(merged_id);
 
-  merge_eclasses(*classes_[merged_id], other_id);
+  merge_eclasses(*classes_.find(merged_id), other_id);
 
   return {.eclass_id = merged_id, .did_merge = true};
 }
@@ -718,6 +791,8 @@ void EGraph<Symbol, Analysis>::clear() {
   enode_storage_.clear();
   canonical_eclasses_.clear();
   num_dead_nodes_ = 0;
+  dead_enodes_.clear();
+  parents_to_compact_.clear();
 }
 
 // ========================================================================
@@ -733,22 +808,22 @@ void EGraph<Symbol, Analysis>::rebuild(ProcessingContext<Symbol> &ctx) {
 
   auto const chunk_processor = [&] {
     for (EClassId eclass_id : canonicalized_chunk) {
-      auto it = classes_.find(eclass_id);
-      if (it == classes_.end()) [[unlikely]] {
+      auto *found = classes_.find(eclass_id);
+      if (found == nullptr) [[unlikely]] {
         // This is possible if during process_parents we have merged
         // eclass_id with another eclass. In that case the merged eclass will exist
         // in the rebuild_worklist_ for the next iteration of todos
         continue;
       }
-      auto const &eclass = *it->second;
+      auto const &eclass = *found;
       auto canonical_after_repair = repair_hashcons_eclass(eclass, eclass_id, ctx);
 
       // Re-lookup the class since it might have been merged during repair
       if (canonical_after_repair != eclass_id) {
-        it = classes_.find(canonical_after_repair);
-        assert(it != classes_.end());
+        found = classes_.find(canonical_after_repair);
+        assert(found != nullptr);
       }
-      process_parents(*it->second, ctx);
+      process_parents(*found, ctx);
     }
   };
 
@@ -767,6 +842,19 @@ void EGraph<Symbol, Analysis>::rebuild(ProcessingContext<Symbol> &ctx) {
     // ensure we process remaining incomplete chunk
     chunk_processor();
   }
+  compact_disturbed_parents();
+}
+
+template <typename Symbol, typename Analysis>
+void EGraph<Symbol, Analysis>::compact_disturbed_parents() {
+  for (auto &id : parents_to_compact_) id = canonical_eclass(union_find_, id);
+  std::ranges::sort(parents_to_compact_);
+  auto const [first, last] = std::ranges::unique(parents_to_compact_);
+  parents_to_compact_.erase(first, last);
+  for (auto const id : parents_to_compact_) {
+    if (auto *eclass = classes_.find(id); eclass != nullptr) compact_parents(eclass->parents_for_rebuild());
+  }
+  parents_to_compact_.clear();
 }
 
 template <typename Symbol, typename Analysis>
@@ -839,7 +927,26 @@ auto EGraph<Symbol, Analysis>::repair_hashcons_enode(ENodeId enode_id, EClassId 
 }
 
 template <typename Symbol, typename Analysis>
-void EGraph<Symbol, Analysis>::process_parents(EClass<Analysis> const &eclass, ProcessingContext<Symbol> &ctx) {
+void EGraph<Symbol, Analysis>::process_parents(EClass<Analysis> &eclass, ProcessingContext<Symbol> &ctx) {
+  // Repairing a dead e-node would re-point its hashcons entry, which belongs
+  // to the e-node it duplicates.
+  compact_parents(eclass.parents_for_rebuild());
+
+  // A single parent forms a group of one, which the loop below resolves
+  // through the hashcons alone; take that path without building the groups.
+  if (eclass.parents().size() == 1) {
+    auto const parent_enode_id = *eclass.parents().begin();
+    auto const current_eclass = canonical_eclass(union_find_, parent_enode_id);
+    auto result = repair_hashcons_enode(parent_enode_id, current_eclass);
+    if (result.duplicate_enode) {
+      remove_duplicate_enode(get_enode(*result.duplicate_enode), *result.duplicate_enode, current_eclass);
+    }
+    if (result.merge_target) {
+      merge(current_eclass, *result.merge_target);
+    }
+    return;
+  }
+
   auto &canonical_to_parents = ctx.rebuild_enode_to_parents_container();
 
   // Step 1: Group by canonical
@@ -887,10 +994,10 @@ template <typename Symbol, typename Analysis>
 void EGraph<Symbol, Analysis>::merge_eclasses(EClass<Analysis> &destination, EClassId other_id) {
   assert(canonical_eclass(union_find_, other_id) != other_id &&
          "other_id must be non-canonical (already unioned away)");
-  auto it = classes_.find(other_id);
-  assert(it != classes_.end());
-  destination.merge_with(std::move(*it->second));
-  classes_.erase(it);
+  auto *other = classes_.find(other_id);
+  assert(other != nullptr);
+  destination.merge_with(std::move(*other));
+  classes_.erase(other_id);
   canonical_eclasses_.remove(other_id);
 }
 
@@ -907,9 +1014,9 @@ auto EGraph<Symbol, Analysis>::merge_all(std::span<const uint32_t> canonical_ids
   rebuild_worklist_.insert(merged_root);
   mark_changed(merged_root);
 
-  auto merged_it = classes_.find(merged_root);
-  assert(merged_it != classes_.end());
-  auto &merged_eclass = *merged_it->second;
+  auto *merged = classes_.find(merged_root);
+  assert(merged != nullptr);
+  auto &merged_eclass = *merged;
   for (auto id : canonical_ids) {
     if (EClassId{id} != merged_root) {
       merge_eclasses(merged_eclass, EClassId{id});
@@ -926,19 +1033,17 @@ void EGraph<Symbol, Analysis>::remove_duplicate_enode(ENode<Symbol> const &enode
   // Remove it from the e-class and from children's parent sets.
   // Note: enode has already been canonicalized via canonicalize_in_place(), so children are canonical.
 
-  // Remove from each child's parent set
+  // Children drop it from their parent lists when rebuild compacts them.
+  dead_enodes_[enode_id.value_of()] |= detail::ParentList::kDead;
   for (auto child_id : enode.children()) {
     assert(child_id == canonical_eclass(union_find_, child_id) && "enode children must be canonical");
-    auto child_it = classes_.find(child_id);
-    if (child_it != classes_.end()) {
-      child_it->second->remove_parent(enode_id);
-    }
+    parents_to_compact_.push_back(child_id);
   }
 
   // Remove from the e-class's nodes list
-  auto eclass_it = classes_.find(eclass_id);
-  assert(eclass_it != classes_.end());
-  eclass_it->second->remove_node(enode_id);
+  auto *eclass = classes_.find(eclass_id);
+  assert(eclass != nullptr);
+  eclass->remove_node(enode_id);
 
   ++num_dead_nodes_;
 }

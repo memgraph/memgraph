@@ -9,6 +9,9 @@
 // by the Apache License, Version 2.0, included in the file
 // licenses/APL.txt.
 
+#include <algorithm>
+#include <vector>
+
 #include <gtest/gtest.h>
 #include <boost/container/flat_set.hpp>
 #include <boost/container/small_vector.hpp>
@@ -344,6 +347,49 @@ TEST(EGraph_DuplicateRemoval, CascadingCongruenceRemovesDuplicates) {
   EXPECT_EQ(sum, egraph.num_live_nodes());
 
   EXPECT_TRUE(egraph.ValidateCongruenceClosure());
+}
+
+TEST(EGraph_DuplicateRemoval, ParentsListEachLiveReaderOnceAfterHubsMerge) {
+  // After rebuild, a class's parents are exactly the live e-nodes having it as
+  // a child, each listed once. Merging two widely read classes is the case
+  // that strains this: their lists join, the e-nodes reading both appear in
+  // each, and congruence kills one of every pair F(h1, x_i), F(h2, y_i).
+  TestEGraph egraph;
+  TestProcessingContext ctx;
+
+  constexpr int kReaders = 64;
+  auto h1 = egraph.emplace(Op::A, 0).eclass_id;
+  auto h2 = egraph.emplace(Op::A, 1).eclass_id;
+  egraph.emplace(Op::F, {h1, h1});  // reads h1 twice
+  egraph.emplace(Op::F, {h1, h2});  // reads both hubs
+  for (int i = 0; i < kReaders; ++i) {
+    auto x = egraph.emplace(Op::B, 2 * i).eclass_id;
+    auto y = egraph.emplace(Op::B, 2 * i + 1).eclass_id;
+    egraph.emplace(Op::F, {h1, x});
+    egraph.emplace(Op::F, {h2, y});
+    egraph.merge(x, y);
+  }
+  egraph.merge(h1, h2);
+  egraph.rebuild(ctx);
+
+  ASSERT_EQ(egraph.num_dead_nodes(), kReaders + 1);  // one of each F pair, and F(h1,h2) ≡ F(h1,h1)
+  for (auto const &[id, eclass] : egraph.canonical_classes()) {
+    std::vector<ENodeId> expected;
+    for (auto const &[reader_class, reader] : egraph.canonical_classes()) {
+      for (auto const enode_id : reader.nodes()) {
+        for (auto const child : egraph.get_enode(enode_id).children()) {
+          if (egraph.find(child) == id) {
+            expected.push_back(enode_id);
+            break;
+          }
+        }
+      }
+    }
+    std::vector<ENodeId> actual(eclass.parents().begin(), eclass.parents().end());
+    std::ranges::sort(expected);
+    std::ranges::sort(actual);
+    EXPECT_EQ(actual, expected) << "parents of class " << id.value_of();
+  }
 }
 
 TEST(EGraph_DuplicateRemoval, ClearResetsDuplicateCount) {
