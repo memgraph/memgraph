@@ -379,6 +379,10 @@ TEST_F(VersioningGatedTest, PinnedBranchChecksBranchUseOnEveryQuery) {
   EXPECT_THAT(
       *user->asked_,
       ::testing::Contains(::testing::Pair("memgraph", std::vector{memgraph::query::AuthQuery::Privilege::BRANCH_USE})));
+
+  user->denied_ = {memgraph::query::AuthQuery::Privilege::BRANCH_USE};
+  EXPECT_THAT(ThrownMessage([&] { faker.Interpret("RETURN 1"); }),
+              ::testing::HasSubstr("Missing privilege: BRANCH_USE. Ask your database administrator to grant it."));
 }
 
 TEST_F(VersioningGatedTest, PinnedSessionAllowsUsingBranch) {

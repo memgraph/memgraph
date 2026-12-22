@@ -86,6 +86,14 @@ def test_branch_part_needs_branch_use(driver):
             with pytest.raises(ClientError, match="not authorized to use branches"):
                 run("memgraph@pinned", "RETURN 1")
             assert run("memgraph@main", "RETURN 1") == 1
+            for query, privilege in (
+                ("USE BRANCH pinned", "BRANCH_USE"),
+                ("USING BRANCH pinned RETURN 1", "BRANCH_USE"),
+                ("CREATE BRANCH other", "BRANCH_EDIT"),
+            ):
+                match = rf"Missing privilege: {privilege}\. Ask your database administrator"
+                with pytest.raises(ClientError, match=match):
+                    run("memgraph", query)
             a.run("GRANT BRANCH_USE TO pin_user").consume()
             assert run("memgraph@pinned", "SHOW BRANCH") == "pinned"
         finally:

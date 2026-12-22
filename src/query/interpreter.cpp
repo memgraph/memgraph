@@ -11346,7 +11346,7 @@ Interpreter::PrepareResult Interpreter::Prepare(ParseRes parse_res, UserParamete
       const auto branch_policy = traits.branch;
       // A db-pinned session cannot USE BRANCH, so its attach is checked again here; USE BRANCH is checked once.
       if (current_db_.in_explicit_db_ && current_db_.db_acc_) {
-        CheckAuthorized({AuthQuery::Privilege::BRANCH_USE}, std::string{(*current_db_.db_acc_)->name()});
+        CheckBranchAuthorized({AuthQuery::Privilege::BRANCH_USE}, std::string{(*current_db_.db_acc_)->name()});
       }
       // Under USING BRANCH the query's target decides (below).
       if (branch_target == nullptr) ThrowIfRefusedOnBranch(branch_policy, parsed_query.using_schema_assert);
