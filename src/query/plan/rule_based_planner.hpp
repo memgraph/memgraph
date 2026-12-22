@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "flags/run_time_configurable.hpp"
+#include "query/exceptions.hpp"
 #include "query/plan/operator.hpp"
 #include "query/plan/preprocess.hpp"
 #include "query/plan/rewrite/general.hpp"
@@ -33,6 +34,7 @@
 #include "utils/exceptions.hpp"
 #include "utils/logging.hpp"
 #include "utils/on_scope_exit.hpp"
+#include "utils/stack_headroom.hpp"
 #include "utils/typeinfo.hpp"
 
 namespace memgraph::query::plan {
@@ -339,6 +341,12 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
 
   /// @brief Generates the operator tree based on explicitly set rules.
   PlanResult Plan(const QueryParts &query_parts) {
+    // A subquery's body is planned by re-entering here, so nesting in the query becomes nesting on
+    // this stack. The frontend's stops are spent by the time planning starts, and a query they let
+    // through can still be deeper than planning it has room for.
+    if (utils::StackHeadroomBelow(utils::kRecursionStackReserve)) {
+      throw NestingTooDeepException("Query is nested too deeply to plan.");
+    }
     auto &context = *context_;
     std::unique_ptr<LogicalOperator> final_plan;
     // procedures need to start from 1

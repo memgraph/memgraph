@@ -13,6 +13,8 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <exception>
+#include <thread>
 
 #include <nlohmann/json.hpp>
 
@@ -488,10 +490,32 @@ void TriggerStore::RestoreTriggers(AstCache *query_cache, DbAccessor *db_accesso
             "Cannot restore trigger when some triggers already exist!");
   spdlog::info("Loading triggers...");
 
-  for (const auto &[trigger_name, trigger_data] : storage_) {
-    RestoreTrigger(
-        query_cache, db_accessor, query_config, auth_checker, trigger_name, trigger_data, db_name, server_parameters);
-  }
+  // Each statement was parsed once already, when its trigger was created, on a thread that had its
+  // whole stack to itself. Parsing it again on whatever thread restore happens to run on refuses a
+  // statement creation accepted once that thread has less left, and the trigger then stops firing
+  // at the first restart while staying on disk, absent from SHOW TRIGGERS.
+  //
+  // Restoring on a thread of its own gives the parse a whole stack again, so what restores does not
+  // depend on what the caller spent getting here. The caller waits, so the order is as it was.
+  auto thrown = std::exception_ptr{};
+  auto worker = std::thread{[&] {
+    try {
+      for (const auto &[trigger_name, trigger_data] : storage_) {
+        RestoreTrigger(query_cache,
+                       db_accessor,
+                       query_config,
+                       auth_checker,
+                       trigger_name,
+                       trigger_data,
+                       db_name,
+                       server_parameters);
+      }
+    } catch (...) {
+      thrown = std::current_exception();
+    }
+  }};
+  worker.join();
+  if (thrown) std::rethrow_exception(thrown);
 }
 
 void TriggerStore::AddTrigger(std::string name, const std::string &query, const UserParameters &user_parameters,

@@ -17,11 +17,14 @@
 #include "query/frontend/opencypher/generated/MemgraphCypherBaseVisitor.h"
 #pragma pop_macro("EOF")  // bring EOF back
 
+#include "query/exceptions.hpp"
 #include "query/frontend/ast/ast.hpp"
 #include "query/frontend/ast/query/subquery_expression.hpp"  // BuildSubqueryFold names SubqueryExpression::Fold
 #include "query/parameters.hpp"
 #include "utils/exceptions.hpp"
 #include "utils/logging.hpp"
+#include "utils/on_scope_exit.hpp"
+#include "utils/stack_headroom.hpp"
 
 #include <cstdint>
 #include <string>
@@ -76,6 +79,21 @@ class CypherMainVisitor : public antlropencypher::MemgraphCypherBaseVisitor {
                                                 std::vector<antlr4::tree::ParseTree *> all_children,
                                                 const std::vector<size_t> &allowed_operators) {
     DMG_ASSERT(_expressions.size(), "can't happen");
+    // The loop below turns N operands into a tree N deep without recursing once, so every stop that
+    // reads the stack sees a chain of any length as costing nothing. Each walk that comes later pays
+    // a frame per level, and the one that evaluates it pays that per row.
+    //
+    // What has to be bounded is how deep the tree ends up, which is not this chain's length. A chain
+    // written inside an operand of another chain adds its depth to that one, and a reader counting
+    // each chain alone sees four chains of sixteen thousand as four separate small numbers. So the
+    // count carried here is the depth down the path currently being built: the operands are visited
+    // while it is raised, which is what makes a chain inside one of them add rather than replace.
+    auto const levels_added = _expressions.size() - 1;
+    expression_depth_ += levels_added;
+    auto const leaving = utils::OnScopeExit{[this, levels_added] { expression_depth_ -= levels_added; }};
+    if (expression_depth_ > utils::MaxExpressionDepth()) {
+      throw NestingTooDeepException("Query's expression is too deep to evaluate.");
+    }
     std::vector<Expression *> expressions;
     auto operators = ExtractOperators(all_children, allowed_operators);
 
@@ -95,6 +113,14 @@ class CypherMainVisitor : public antlropencypher::MemgraphCypherBaseVisitor {
                                   const std::vector<size_t> &allowed_operators) {
     DMG_ASSERT(_expression, "can't happen");
     auto operators = ExtractOperators(all_children, allowed_operators);
+
+    // A run of prefix operators stacks the same way a chain of binary ones does, and is built by the
+    // same kind of loop, so it adds to the same count.
+    expression_depth_ += operators.size();
+    auto const leaving = utils::OnScopeExit{[this, added = operators.size()] { expression_depth_ -= added; }};
+    if (expression_depth_ > utils::MaxExpressionDepth()) {
+      throw NestingTooDeepException("Query's expression is too deep to evaluate.");
+    }
 
     Expression *expression = std::any_cast<Expression *>(_expression->accept(this));
     for (int i = (int)operators.size() - 1; i >= 0; --i) {
@@ -1569,6 +1595,10 @@ class CypherMainVisitor : public antlropencypher::MemgraphCypherBaseVisitor {
   // Identifiers that user didn't name.
   std::vector<Identifier **> anonymous_identifiers;
   Query *query_ = nullptr;
+  // How deep the expression tree is down the path being built right now, counting the levels that
+  // the chain loops add without recursing. Raised before an operand is visited and lowered after, so
+  // a chain written inside another adds to it.
+  std::size_t expression_depth_ = 0;
   // All return items which are not variables must be aliased in with.
   // We use this variable in visitReturnItem to check if we are in with or
   // return.

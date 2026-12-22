@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "query/common.hpp"
+#include "query/exceptions.hpp"
 #include "query/frontend/semantic/symbol.hpp"
 #include "query/parameters.hpp"
 #include "query/plan/point_distance_condition.hpp"
@@ -34,7 +35,9 @@
 #include "utils/bound.hpp"
 #include "utils/logging.hpp"
 #include "utils/memory.hpp"
+#include "utils/on_scope_exit.hpp"
 #include "utils/shared_quota.hpp"
+#include "utils/stack_headroom.hpp"
 #include "utils/synchronized.hpp"
 #include "utils/visitor.hpp"
 
@@ -143,6 +146,20 @@ using UniqueCursorPtr = std::unique_ptr<Cursor, std::move_only_function<void(Cur
 
 template <class TCursor, class... TArgs>
 UniqueCursorPtr MakeUniqueCursorPtr(utils::Allocator<TCursor> allocator, TArgs &&...args) {
+  // A cursor builds the cursor below it while it is being built, so this descends once per operator
+  // in the plan. Pulling through that chain descends it again, per row, and a plan long enough to
+  // exhaust the stack comes from a query with very many operators rather than a deeply nested one.
+  //
+  // The depth is counted rather than read off the stack. What is left here says how much room the
+  // building has, and the building is the cheap half: a cursor that writes builds an evaluator in
+  // its own frame, so its pull frame is several times the one that built it. Counting the chain
+  // bounds the pull, which is the descent that has to fit.
+  static thread_local std::size_t depth = 0;
+  ++depth;
+  auto const leaving = utils::OnScopeExit{[] { --depth; }};
+  if (depth > utils::MaxCursorChainDepth()) {
+    throw NestingTooDeepException("Query's plan is too long to execute.");
+  }
   auto *cursor = allocator.template new_object<TCursor>(std::forward<TArgs>(args)...);
   auto dtr = [allocator](Cursor *base_ptr) mutable {
     auto *p = static_cast<TCursor *>(base_ptr);

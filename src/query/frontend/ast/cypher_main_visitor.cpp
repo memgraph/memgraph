@@ -53,6 +53,7 @@
 #include "query/user_profile.hpp"
 #include "utils/exceptions.hpp"
 #include "utils/logging.hpp"
+#include "utils/stack_headroom.hpp"
 #include "utils/string.hpp"
 #include "utils/typeinfo.hpp"
 
@@ -66,6 +67,44 @@ namespace srv = std::ranges::views;
 const std::string CypherMainVisitor::kAnonPrefix = "anon";
 
 namespace {
+/// The text a parse tree was built from, as `RuleContext::getText` gives it: the text of every
+/// terminal below it, in order, with nothing between.
+///
+/// `getText` recurses once per level of the tree, which a client controls, so asking a deeply
+/// nested tree for its text exhausts the stack inside the ANTLR runtime where no check can reach.
+/// This keeps its own stack of what is left to visit, so the depth costs heap rather than frames.
+/// Whether this operator is `=~`.
+///
+/// The token has no name in the grammar, so ANTLR generates no accessor for it and it has to be
+/// recognised by its text. Only the operator's own text is read: asking the operator for its text
+/// renders the operand beside it as well, one frame per level of it, which a client chooses the
+/// depth of.
+bool IsRegexOperator(antlr4::ParserRuleContext *op) {
+  if (op->children.empty()) return false;
+  auto *first = dynamic_cast<antlr4::tree::TerminalNode *>(op->children.front());
+  return first != nullptr && first->getText() == "=~";
+}
+
+std::string TreeText(antlr4::tree::ParseTree *tree) {
+  auto text = std::string{};
+  auto pending = std::vector<antlr4::tree::ParseTree *>{tree};
+  while (!pending.empty()) {
+    auto *node = pending.back();
+    pending.pop_back();
+    if (node == nullptr) continue;
+    if (auto *terminal = dynamic_cast<antlr4::tree::TerminalNode *>(node)) {
+      text += terminal->getText();
+      continue;
+    }
+    // Reversed, because the stack hands back what went on last and the children are wanted in the
+    // order they were written.
+    for (auto child = node->children.rbegin(); child != node->children.rend(); ++child) {
+      pending.push_back(*child);
+    }
+  }
+  return text;
+}
+
 template <typename TVisitor>
 std::optional<std::pair<memgraph::query::Expression *, size_t>> VisitMemoryLimit(
     MemgraphCypher::MemoryLimitContext *memory_limit_ctx, TVisitor *visitor) {
@@ -229,7 +268,7 @@ antlrcpp::Any CypherMainVisitor::visitDatabaseInfoQuery(MemgraphCypher::Database
     return info_query;
   }
   // Should never get here
-  throw utils::NotYetImplemented("Database info query: '{}'", ctx->getText());
+  throw utils::NotYetImplemented("Database info query: '{}'", TreeText(ctx));
 }
 
 antlrcpp::Any CypherMainVisitor::visitSystemInfoQuery(MemgraphCypher::SystemInfoQueryContext *ctx) {
@@ -263,7 +302,7 @@ antlrcpp::Any CypherMainVisitor::visitSystemInfoQuery(MemgraphCypher::SystemInfo
     return info_query;
   }
   // Should never get here
-  throw utils::NotYetImplemented("System info query: '{}'", ctx->getText());
+  throw utils::NotYetImplemented("System info query: '{}'", TreeText(ctx));
 }
 
 antlrcpp::Any CypherMainVisitor::visitTenantProfileQuery(MemgraphCypher::TenantProfileQueryContext *ctx) {
@@ -2038,6 +2077,12 @@ antlrcpp::Any CypherMainVisitor::visitCypherUnion(MemgraphCypher::CypherUnionCon
 }
 
 antlrcpp::Any CypherMainVisitor::visitSingleQuery(MemgraphCypher::SingleQueryContext *ctx) {
+  // A query nested in a clause, such as a subquery, recurses through here rather than through the
+  // expression chain, so clause nesting needs its own stop. The parser takes this nesting further
+  // than this walk can, which leaves nothing before it to refuse the query.
+  if (utils::StackHeadroomBelow(utils::kRecursionStackReserve)) {
+    throw NestingTooDeepException("Query is nested too deeply to build.");
+  }
   auto *single_query = storage_->Create<SingleQuery>();
   // Parsed as `WITH *`; kept so that refusals name the clause.
   std::vector<Clause const *> order_skip_limit_clauses;
@@ -2240,7 +2285,7 @@ antlrcpp::Any CypherMainVisitor::visitClause(MemgraphCypher::ClauseContext *ctx)
     return static_cast<Clause *>(with);
   }
   // TODO: implement other clauses.
-  throw utils::NotYetImplemented("clause '{}'", ctx->getText());
+  throw utils::NotYetImplemented("clause '{}'", TreeText(ctx));
   return 0;
 }
 
@@ -3171,7 +3216,7 @@ antlrcpp::Any CypherMainVisitor::visitReturnItem(MemgraphCypher::ReturnItemConte
     if (in_with_ && !utils::IsSubtype(*named_expr->expression_, Identifier::kType)) {
       throw SemanticException("Only variables can be non-aliased in WITH.");
     }
-    named_expr->name_ = std::string(ctx->getText());
+    named_expr->name_ = TreeText(ctx);
     named_expr->token_position_ = ctx->expression()->getStart()->getTokenIndex();
   }
   return named_expr;
@@ -3427,6 +3472,11 @@ LabelTerm CypherMainVisitor::LabelTermFrom(MemgraphCypher::LabelTermAndContext *
 }
 
 LabelTerm CypherMainVisitor::LabelTermFrom(MemgraphCypher::LabelTermNotContext *ctx) {
+  // A label expression descends here once per negation, and reaches this walk through a node
+  // pattern rather than through an expression or a clause, so neither of the other stops covers it.
+  if (utils::StackHeadroomBelow(utils::kRecursionStackReserve)) {
+    throw NestingTooDeepException("Query is nested too deeply to build.");
+  }
   if (ctx->labelTermNot() == nullptr) return LabelTermFrom(ctx->labelTermAtom());
   return LabelTerm{LabelTerm::Not{LabelTermFrom(ctx->labelTermNot())}};
 }
@@ -3953,6 +4003,13 @@ antlrcpp::Any CypherMainVisitor::visitVariableExpansion(MemgraphCypher::Variable
 }
 
 antlrcpp::Any CypherMainVisitor::visitExpression(MemgraphCypher::ExpressionContext *ctx) {
+  // Every level of nested expression passes through here on its way down the precedence chain, so
+  // this stops that family of nesting; a query nested in a clause is stopped in visitSingleQuery
+  // instead. What a level costs is a property of the construct rather than a constant, so the stack
+  // left is the only measure of how much further the walk can go.
+  if (utils::StackHeadroomBelow(utils::kRecursionStackReserve)) {
+    throw NestingTooDeepException("Query is nested too deeply to build.");
+  }
   return std::any_cast<Expression *>(ctx->expression12()->accept(this));
 }
 
@@ -4049,7 +4106,7 @@ antlrcpp::Any CypherMainVisitor::visitExpression7(MemgraphCypher::Expression7Con
     } else if (op->IN()) {
       expression = static_cast<Expression *>(
           storage_->Create<InListOperator>(expression, std::any_cast<Expression *>(op->expression6()->accept(this))));
-    } else if (utils::StartsWith(op->getText(), "=~")) {
+    } else if (IsRegexOperator(op)) {
       auto *regex_match = storage_->Create<RegexMatch>();
       regex_match->string_expr_ = expression;
       regex_match->regex_ = std::any_cast<Expression *>(op->expression6()->accept(this));
@@ -4063,7 +4120,7 @@ antlrcpp::Any CypherMainVisitor::visitExpression7(MemgraphCypher::Expression7Con
       } else if (op->CONTAINS()) {
         function_name = kContains;
       } else {
-        throw utils::NotYetImplemented("function '{}'", op->getText());
+        throw utils::NotYetImplemented("function '{}'", TreeText(op));
       }
       auto *expression2 = std::any_cast<Expression *>(op->expression6()->accept(this));
       std::vector<Expression *> args = {expression, expression2};
