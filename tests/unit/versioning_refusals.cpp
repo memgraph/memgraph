@@ -260,10 +260,12 @@ TEST_F(VersioningRefusalsTest, ParallelExecutionOnABranchIsRefused) {
   UseMain();
   EXPECT_NO_THROW(faker.Interpret("USING PARALLEL EXECUTION " + scan));
   EXPECT_NO_THROW(faker.Interpret("USING PARALLEL EXECUTION RETURN 1"));
+  EXPECT_NO_THROW(faker.Interpret("EXPLAIN USING PARALLEL EXECUTION " + scan));
   Attach(faker.interpreter.current_db_, "b");
   for (auto const &query : {"USING PARALLEL EXECUTION " + scan,
                             std::string{"USING PARALLEL EXECUTION RETURN 1"},
-                            "PROFILE USING PARALLEL EXECUTION " + scan}) {
+                            "PROFILE USING PARALLEL EXECUTION " + scan,
+                            "EXPLAIN USING PARALLEL EXECUTION " + scan}) {
     SCOPED_TRACE(query);
     EXPECT_EQ(ThrownMessage([&] { faker.Interpret(query); }), memgraph::versioning::kParallelExecutionOnBranch);
   }
