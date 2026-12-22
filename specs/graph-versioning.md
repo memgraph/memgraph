@@ -128,7 +128,9 @@ keyword list (`symbolicName`) and stay usable as labels, properties and variable
 **Procedures and triggers.** Branch management queries fail inside a procedure's nested query with
 `Branch statements cannot run inside a procedure.`, and `USING BRANCH` with
 `USING BRANCH cannot run inside a procedure.`; in a trigger statement `USING BRANCH` fails with
-`USING BRANCH is not allowed in a trigger statement.`
+`USING BRANCH is not allowed in a trigger statement.` A refused nested query has no side effect. The procedure
+API carries only an error code, not a message, so the procedure (and its caller) sees the generic nested-query
+error, as for any other failed nested query; the exact text above is in the server log.
 
 ### 4.2 Privileges
 
@@ -244,7 +246,7 @@ yet (§12 says what each needs). Only triggers, TTL and streams are main-only by
 | Parallel execution | Not in v1. `USING PARALLEL EXECUTION` on a branch (session or `USING BRANCH <b>`) is refused at prepare, whatever the plan, with `USING PARALLEL EXECUTION is not supported on a branch in v1. Remove the directive, or run it on main.`; otherwise the query falls back to single-threaded with the usual notification |
 | Constraints (existence, unique, type) | Not in v1; required long-term. A branch has no constraints: its writes are not checked against main's, `SHOW CONSTRAINT INFO` on a branch is empty, and constraint DDL on a branch is refused (schema DDL row below) |
 | Enums | Main's enums can be used in values |
-| Query modules / procedures | Yes; nested queries (`mgp_execute_query`) run on the branch of the caller's transaction, a `USING BRANCH` target included (`main` under `USING BRANCH main`); if that branch was dropped, the nested query fails with `Branch '<b>' no longer exists.`; if the caller's database was dropped and re-created under the same name meanwhile, it fails with `Database '<db>' changed while the procedure ran.`. Approximate counts reflect the branch: main at the fork plus the branch's changes. |
+| Query modules / procedures | Yes; nested queries (`mgp_execute_query`) run on the branch of the caller's transaction, a `USING BRANCH` target included (`main` under `USING BRANCH main`); if that branch was dropped, the nested query fails with `Branch '<b>' no longer exists.`; if the caller's database was dropped and re-created under the same name meanwhile, it fails with `Database '<db>' changed while the procedure ran.`. These texts, and the refusals in this section, reach the procedure as the generic nested-query error and are written to the server log (§4.1). Approximate counts reflect the branch: main at the fork plus the branch's changes. |
 | Periodic commit | Yes |
 | Edge properties | Follow main's `--storage-properties-on-edges` |
 | Triggers, TTL, streams | Not planned for branches: they act on `main` only; branch writes fire no triggers |
@@ -350,7 +352,7 @@ kept; it holds no fork pin), cannot be selected (the error names the reason), `S
 | A branch's directory or its `wal/` directory is missing (`CREATE BRANCH` makes both) | Unavailable: `The branch directory '<dir>' is missing, so the branch's committed writes are lost` (or `The WAL directory …`) |
 | A branch's WAL is damaged | Main's WAL rules apply to the file still being written (unreadable or empty: skipped; otherwise used up to its last complete transaction). If no file is readable the branch starts as forked, with a warning. A finalized file that cannot be read makes the branch unavailable, because it held committed transactions. Where main would refuse to start (e.g. a gap in the sequence), only that branch is unavailable; a branch's WAL files with repeated or out-of-order sequence numbers also make it unavailable. The reason names the file: `The finalized branch WAL file '<path>' is damaged: <error>` when its header cannot be read, `The branch WAL file '<path>' is damaged: <error>` when replaying it fails. |
 | A gid the branch created is used by a main object (main reused it while the branch was not recovered, e.g. with the flag off) | Unavailable: `gid conflict with main: <vertex\|edge> <gid> exists in main, which reused it while this branch was not recovered; only DROP BRANCH resolves it` |
-| A `branches/<n>` directory with no ledger entry (a create that crashed before its ledger write, or a drop's leftovers) | Warning naming the directory; it is ignored and left as is. A later `CREATE BRANCH` that gets number `<n>` moves it aside to `branches/.old/` first, with a warning; nothing under `.old/` is deleted in v1 |
+| An entry under `branches/` with no ledger entry (a create that crashed before its ledger write; a drop whose directory was not yet removed when the server stopped, since a drop removes it when the last session or transaction using the branch lets go; or anything placed there by hand) | At startup, one warning per entry naming it; it is ignored and left as is. A later `CREATE BRANCH` that gets number `<n>` moves it aside to `branches/.old/` first, with a warning; nothing under `.old/` is deleted in v1 |
 | Main itself cannot be recovered | Standard Memgraph behaviour |
 
 **Database not started in `IN_MEMORY_TRANSACTIONAL`.** It has no branch registry (v1 limitation):
