@@ -138,6 +138,10 @@ TEST_F(VersioningGatedTest, UseBranchNeedsBranchUseExceptForMain) {
         << query;
   }
 
+  user->denied_ = {Privilege::BRANCH_USE};
+  EXPECT_THAT(RefusalOf(faker, "USE BRANCH b"), ::testing::HasSubstr("Missing privilege: BRANCH_USE. Ask your"));
+  EXPECT_EQ(RefusalOf(faker, "USE BRANCH main"), "");
+
   faker.interpreter.SetUser(std::make_shared<ScopedDatabaseUser>(std::set<std::string, std::less<>>{}));
   for (const auto *query : {"USE BRANCH b", "USE BRANCH main"}) {
     EXPECT_THAT(RefusalOf(faker, query),

@@ -334,13 +334,13 @@ TEST_F(VersioningGatedTest, BranchQueriesAreRefusedInExplicitTransactions) {
 // refusal comes before any effect.
 TEST_F(VersioningGatedTest, BranchStatementsAreRefusedInAProcedure) {
   faker.Interpret("CREATE BRANCH b");
-  Attach(faker.interpreter.current_db_, "b");
+  faker.Interpret("USE BRANCH b");
   InterpreterFaker nested{&interpreter_context, db};
   // The nested faker installed its own checker, which dies with it.
   interpreter_context.auth_checker = &faker.auth_checker;
   nested.interpreter.MarkNested();
 
-  for (const auto *query : {"CREATE BRANCH z", "DROP BRANCH b", "SHOW BRANCHES", "SHOW BRANCH"}) {
+  for (const auto *query : {"CREATE BRANCH z", "DROP BRANCH b", "USE BRANCH main", "SHOW BRANCHES", "SHOW BRANCH"}) {
     EXPECT_EQ(ThrownMessage([&] { nested.Interpret(query); }), "Branch statements cannot run inside a procedure.")
         << query;
   }
@@ -405,7 +405,7 @@ TEST_F(VersioningGatedTest, ShowAndUseBranchNameAMissingBranchUse) {
   auto user = std::make_shared<ScopedDatabaseUser>(std::set<std::string, std::less<>>{"memgraph"});
   user->denied_ = {memgraph::query::AuthQuery::Privilege::BRANCH_USE};
   faker.interpreter.SetUser(user);
-  for (const auto *query : {"SHOW BRANCH", "SHOW BRANCHES", "SHOW BRANCHES FOR DATABASE memgraph"}) {
+  for (const auto *query : {"SHOW BRANCH", "SHOW BRANCHES", "SHOW BRANCHES FOR DATABASE memgraph", "USE BRANCH b"}) {
     EXPECT_EQ(ThrownMessage([&] { faker.Interpret(query); }),
               "You are not authorized to execute this query on database \"memgraph\"! Missing privilege: BRANCH_USE. "
               "Ask your database administrator to grant it.")
