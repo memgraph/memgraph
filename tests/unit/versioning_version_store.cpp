@@ -456,7 +456,9 @@ TEST_F(VersionStoreTest, StartupWarnsAboutEachDirectoryWithNoBranchAndLeavesIt) 
   const std::vector<VersionStore::RestoredBranch> restored{
       {.branch = {.name = "a", .info = {.id = 2, .fork = {.durable_fork_ts = 100}}}, .runtime_pin = Acquire()},
       {.branch = {.name = "b", .info = {.id = 4, .fork = {.durable_fork_ts = 101}}}, .runtime_pin = Acquire()},
-      {.branch = {.name = "u", .info = {.id = 30, .fork = {.durable_fork_ts = 102}}}, .runtime_pin = Acquire()}};
+      {.branch = {.name = "u", .info = {.id = 30, .fork = {.durable_fork_ts = 102}}},
+       .runtime_pin = std::nullopt,
+       .unavailable = "its files are gone"}};
   MakeDir(2);
   MakeDir(4);
   MakeDir(30);
