@@ -361,6 +361,25 @@ TEST_F(VersioningGatedTest, BranchQueriesAreRefusedInExplicitTransactions) {
   EXPECT_TRUE(db->version_store()->Empty());
 }
 
+// A procedure's caller holds an accessor of its own, so no branch statement can run in its nested query; the
+// refusal comes before any effect.
+TEST_F(VersioningGatedTest, BranchStatementsAreRefusedInAProcedure) {
+  faker.Interpret("CREATE BRANCH b");
+  Attach(faker.interpreter.current_db_, "b");
+  InterpreterFaker nested{&interpreter_context, db};
+  // The nested faker installed its own checker, which dies with it.
+  interpreter_context.auth_checker = &faker.auth_checker;
+  nested.interpreter.MarkNested();
+
+  for (const auto *query : {"CREATE BRANCH z", "DROP BRANCH b", "SHOW BRANCHES", "SHOW BRANCH"}) {
+    EXPECT_EQ(ThrownMessage([&] { nested.Interpret(query); }), "Branch statements cannot run inside a procedure.")
+        << query;
+  }
+  EXPECT_EQ(faker.interpreter.current_db_.CurrentVersion(), "b");
+  EXPECT_FALSE(nested.interpreter.current_db_.CurrentVersion().has_value());
+  EXPECT_EQ(faker.Interpret("SHOW BRANCHES").GetResults().size(), 2U) << "main and b only: nothing created or dropped";
+}
+
 // A name that is not a plain identifier fails as a grammar error; for branch statements the message says to quote it.
 TEST_F(VersioningGatedTest, BranchNameThatIsNotAnIdentifierGetsAQuotingHint) {
   for (const auto *query : {"SHOW BRANCH a-b", "show branch a.b", "SHOW BRANCH 007"}) {
