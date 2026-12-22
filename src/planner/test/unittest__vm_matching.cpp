@@ -102,11 +102,8 @@ TEST_P(PatternVM_MatchingParam, Case) {
   }
 }
 
-// Which pattern anchors a multi-pattern rule is a cost decision: compute_join_plan
-// ranks by variable count and breaks ties on declaration order, so reversing the
-// declaration order can pick a different anchor and a different traversal. The
-// match set it yields must be identical, duplicates included, since the rewrite
-// engine's behaviour must not depend on how a rule happened to list its patterns.
+// Reversing a rule's patterns can change which one anchors, and so the
+// traversal: the match set it yields, duplicates included, must not change.
 TEST_P(PatternVM_MatchingParam, PatternOrderDoesNotChangeMatches) {
   auto const &test_case = GetParam();
   if (!(test_case.tags & Multi)) {

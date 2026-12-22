@@ -379,6 +379,9 @@ class Rewriter {
       graph_->core().rebuild(proc_ctx_);
     }
 
+    matcher_.retire(graph_->core().retired_eclasses());
+    graph_->core().clear_retired();
+
     // Recompute facts the merges above enabled, inside the pass rather than
     // after the last one: a fact learned here still has a pass left in which to
     // arm the rules gated on it, which the loop's fixpoint test preserves.
@@ -398,6 +401,9 @@ class Rewriter {
    * @brief Get the number of rules in this rewriter
    */
   [[nodiscard]] auto num_rules() const -> std::size_t { return rules_.size(); }
+
+  /// Every entry names a live e-class: the pass drops what its merges absorbed.
+  [[nodiscard]] auto matcher_index() const -> MatcherIndex<Symbol, Analysis> const & { return matcher_; }
 
   /**
    * @brief Rebuild the matcher index

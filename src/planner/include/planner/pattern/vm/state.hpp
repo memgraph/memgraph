@@ -54,35 +54,11 @@ using ENodesIter = SpanIter<ENodeId>;
 /// Iterating all canonical e-classes
 using AllEClassesIter = SpanIter<EClassId>;
 
-/// Set-based iterator (for boost::unordered_flat_set iteration)
-/// Default-constructed (it == end) = inactive/exhausted
-template <typename Set>
-struct SetIter {
-  using iterator = typename Set::const_iterator;
-  using value_type = typename Set::value_type;
-
-  SetIter() = default;
-
-  explicit SetIter(Set const &set) : it(set.begin()), end(set.end()) {}
-
-  [[nodiscard]] auto exhausted() const -> bool { return it == end; }
-
-  [[nodiscard]] auto remaining() const -> std::size_t { return static_cast<std::size_t>(std::distance(it, end)); }
-
-  [[nodiscard]] auto current() const -> value_type { return *it; }
-
-  void advance() { ++it; }
-
- private:
-  iterator it{};
-  iterator end{};
-};
-
 /// Iterating parent e-nodes
 using ParentsIter = SpanIter<ENodeId>;
 
-/// Iterating e-classes by symbol
-using SymbolEClassesIter = SetIter<boost::unordered_flat_set<EClassId>>;
+/// Iterating e-classes by symbol, ascending by id
+using SymbolEClassesIter = SpanIter<EClassId>;
 
 /// Open-addressing hash set for deduplication (much better cache locality than std::unordered_set)
 using FastEClassSet = boost::unordered_flat_set<EClassId>;
@@ -170,9 +146,9 @@ struct VMState {
 
   /// Start a symbol-filtered e-classes iteration on a register
   /// @pre set is non-empty (caller must check before calling)
-  void start_symbol_eclasses_iter(uint8_t reg, boost::unordered_flat_set<EClassId> const &set) {
-    assert(!set.empty());
-    symbol_eclasses_iters[reg] = SymbolEClassesIter{set};
+  void start_symbol_eclasses_iter(uint8_t reg, std::span<EClassId const> eclasses) {
+    assert(!eclasses.empty());
+    symbol_eclasses_iters[reg] = SymbolEClassesIter{eclasses};
   }
 
   /// Get symbol-filtered e-classes iterator for a register
