@@ -112,7 +112,7 @@ class BranchWalReplayer {
 
   BranchContext &Acc(TxnState &txn, uint64_t timestamp) {
     if (txn.acc == nullptr) {
-      txn.acc = core_.Access(branch_, storage::WRITE);
+      txn.acc = branch_->Access(storage::WRITE);
       txn.timestamp = timestamp;
     } else if (txn.timestamp != timestamp) {
       throw utils::BasicException("A WAL transaction mixes timestamps {} and {}.", txn.timestamp, timestamp);

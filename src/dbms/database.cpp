@@ -249,7 +249,8 @@ Database::Database(storage::Config config, [[maybe_unused]] kvstore::KVStore *du
       auto opened = versioning::OpenMainWithBranches(config,
                                                      versioning::BranchLedger{*durability, rel_dir_},
                                                      license::global_license_checker.IsEnterpriseValidFast(),
-                                                     create_main);
+                                                     create_main,
+                                                     static_cast<size_t>(FLAGS_query_plan_cache_max_size));
       storage_ = std::move(opened.storage);
       version_store_ = std::move(opened.version_store);
     }

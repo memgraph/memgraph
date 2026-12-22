@@ -22,6 +22,7 @@
 #include <fmt/format.h>
 #include <spdlog/spdlog.h>
 
+#include "memory/db_arena.hpp"
 #include "metrics/prometheus_metrics.hpp"
 #include "storage/v2/durability/paths.hpp"
 #include "storage/v2/durability/retention_floor.hpp"
@@ -101,12 +102,13 @@ void WarnAboutUnownedDirectories(const std::filesystem::path &root,
 }  // namespace
 
 Branch::Branch(std::string name, BranchInfo info, std::optional<uint64_t> fork_pin,
-               std::function<void(uint64_t)> release_pin, std::filesystem::path directory)
+               std::function<void(uint64_t)> release_pin, std::filesystem::path directory, size_t plan_cache_capacity)
     : name_{std::move(name)},
       info_{info},
       directory_{std::move(directory)},
       release_pin_{std::move(release_pin)},
-      fork_pin_{fork_pin} {}
+      fork_pin_{fork_pin},
+      plan_cache_{std::make_unique<query::PlanCacheLRU>(plan_cache_capacity)} {}
 
 uint64_t Branch::fork_ts() const {
   DMG_ASSERT(fork_pin_, "an unavailable branch holds no fork pin");
@@ -135,8 +137,25 @@ std::unique_ptr<BranchCore> Branch::AttachCore(std::unique_ptr<BranchCore> core)
   return core;
 }
 
+std::unique_ptr<BranchContext> Branch::Access(storage::StorageAccessType type,
+                                              std::optional<storage::IsolationLevel> isolation,
+                                              std::optional<std::chrono::milliseconds> timeout) {
+  DMG_ASSERT(core_, "Branch::Access: the branch has no core.");
+  return core_->Access(shared_from_this(), type, isolation, timeout);
+}
+
 Branch::~Branch() {
-  // Separate blocks: a throwing core teardown must not skip the pin release.
+  // Separate blocks: a throwing teardown must not skip the next one, nor the pin release.
+  try {
+    // The plans were allocated from main's arenas, whichever thread drops the last reference.
+    std::optional<memory::DbArenaScope> db_arena_scope;
+    if (core_) db_arena_scope.emplace(core_->main().DbArenaPool());
+    plan_cache_.reset();
+  } catch (const std::exception &e) {
+    spdlog::error("Graph Versioning: tearing down the plan cache of branch '{}' failed: {}", name_, e.what());
+  } catch (...) {
+    spdlog::error("Graph Versioning: tearing down the plan cache of branch '{}' failed", name_);
+  }
   try {
     core_.reset();
   } catch (const std::exception &e) {
@@ -145,7 +164,7 @@ Branch::~Branch() {
     spdlog::error("Graph Versioning: tearing down the core of branch '{}' failed", name_);
   }
   ReleasePin_();
-  if (dropped_ && !directory_.empty()) {
+  if (dropped() && !directory_.empty()) {
     try {
       std::error_code ec;
       std::filesystem::remove_all(directory_, ec);
@@ -161,20 +180,21 @@ Branch::~Branch() {
 VersionStore::VersionStore(std::function<ForkPoint()> acquire_pin, std::function<void(uint64_t)> release_pin,
                            std::function<void(uint64_t)> set_retention_floor, BranchLedger ledger,
                            std::filesystem::path branches_root, uint64_t next_branch_id,
-                           std::span<const RestoredBranch> restored)
+                           std::span<const RestoredBranch> restored, size_t plan_cache_capacity)
     : acquire_pin_{std::move(acquire_pin)},
       release_pin_{std::move(release_pin)},
       set_retention_floor_{std::move(set_retention_floor)},
       ledger_{std::move(ledger)},
       branches_root_{std::move(branches_root)},
-      next_branch_id_{next_branch_id} {
+      next_branch_id_{next_branch_id},
+      plan_cache_capacity_{plan_cache_capacity} {
   DMG_ASSERT(acquire_pin_ && release_pin_ && set_retention_floor_, "VersionStore callbacks are required");
   DMG_ASSERT(!branches_root_.empty(), "VersionStore needs a branches directory");
   DMG_ASSERT(next_branch_id_ >= 2, "branch id 1 is main; the first branch is 2");
   for (const auto &[ledger_branch, runtime_pin, unavailable] : restored) {
     const auto &[name, info] = ledger_branch;
-    auto branch =
-        std::make_shared<Branch>(name, info, runtime_pin, release_pin_, branches_root_ / std::to_string(info.id));
+    auto branch = std::make_shared<Branch>(
+        name, info, runtime_pin, release_pin_, branches_root_ / std::to_string(info.id), plan_cache_capacity_);
     if (unavailable) branch->SetUnavailable(*unavailable);
     branches_.try_emplace(name, std::move(branch));
   }
@@ -264,7 +284,7 @@ std::expected<BranchInfo, std::string> VersionStore::CreateBranch(std::string na
     info.created_at_us = static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch())
             .count());
-    branch = std::make_shared<Branch>(name, info, fork.durable_fork_ts, release_pin_, directory);
+    branch = std::make_shared<Branch>(name, info, fork.durable_fork_ts, release_pin_, directory, plan_cache_capacity_);
     unowned_pin.reset();
     if (build_core) {
       if (auto built = build_core(info.fork, branch->fork_ts())) {
@@ -316,7 +336,7 @@ std::expected<DropResult, std::string> VersionStore::DropBranch(std::string_view
     return std::unexpected(std::move(written.error()));
   }
 
-  doomed->dropped_ = true;
+  doomed->dropped_.store(true, std::memory_order_release);
   auto &global = memgraph::metrics::Metrics().global;
   global.versioning_branches_dropped->Increment();
   global.versioning_active_branches->Decrement();

@@ -11,6 +11,8 @@
 
 #pragma once
 
+#include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -26,12 +28,16 @@
 #include <utility>
 #include <vector>
 
+#include "query/plan_cache.hpp"
+#include "storage/v2/access_type.hpp"
+#include "storage/v2/isolation_level.hpp"
 #include "versioning/branch_info.hpp"
 #include "versioning/branch_ledger.hpp"
 
 namespace memgraph::versioning {
 
 class BranchCore;
+class BranchContext;
 
 // Builds a new branch's core from its fork point and runtime pin; the message of a failure is shown to the user.
 using CoreFactory =
@@ -42,12 +48,12 @@ enum class DropResult : uint8_t { kDropped, kNotFound };
 // A registered branch and the resources it owns: fork pin, directory and core. Shared by the VersionStore and every
 // holder (Checkout); the last owner destroys it, tearing down the core, releasing the pin and, if the branch was
 // dropped, removing its directory.
-class Branch {
+class Branch : public std::enable_shared_from_this<Branch> {
  public:
   // `fork_pin` is the runtime MVCC pin, released through `release_pin` on destruction or once the branch becomes
-  // unavailable; nullopt when none is held.
+  // unavailable; nullopt when none is held. `plan_cache_capacity` bounds the branch's plan cache.
   Branch(std::string name, BranchInfo info, std::optional<uint64_t> fork_pin, std::function<void(uint64_t)> release_pin,
-         std::filesystem::path directory);
+         std::filesystem::path directory, size_t plan_cache_capacity);
 
   Branch(const Branch &) = delete;
   Branch &operator=(const Branch &) = delete;
@@ -67,6 +73,9 @@ class Branch {
   // pin but keeps its retention and ledger entry, and cannot be used; DROP BRANCH removes it.
   const std::optional<std::string> &unavailable_reason() const { return unavailable_reason_; }
 
+  // True once DropBranch removed the branch from the store; holders keep working on it.
+  bool dropped() const { return dropped_.load(std::memory_order_acquire); }
+
   // Null iff the branch has no core: unavailable, or created without a CoreFactory. Immutable once the branch is
   // published (CreateBranch; SetCore at startup, before sessions), so readers need no lock.
   BranchCore *core() const { return core_.get(); }
@@ -76,6 +85,19 @@ class Branch {
 
   // Makes `core` this branch's core and returns the one it replaces. Only before the branch is shared.
   std::unique_ptr<BranchCore> AttachCore(std::unique_ptr<BranchCore> core);
+
+  // The single entry point for a transaction on this branch; the branch is kept alive for the life of the returned
+  // BranchContext. Opens main at fork_ts() first, then the branch storage's accessor of `type` (lock order: main READ
+  // -> branch storage); `isolation` defaults to main's current level. `timeout` is one deadline for both waits.
+  // Requires a core and shared ownership of the branch.
+  // @throw storage::InvalidOperationException if fork_ts is no longer pinned, or the access type's timeout exception.
+  std::unique_ptr<BranchContext> Access(storage::StorageAccessType type,
+                                        std::optional<storage::IsolationLevel> isolation = std::nullopt,
+                                        std::optional<std::chrono::milliseconds> timeout = std::nullopt);
+
+  // Plans of the transactions on this branch, apart from main's: a plan is shaped by the accessor it was built
+  // against. No invalidator: the branch storage's index set is the mirrored fork set, fixed for the branch's life.
+  query::PlanCacheLRU *plan_cache() const { return plan_cache_.get(); }
 
  private:
   friend class VersionStore;
@@ -92,9 +114,12 @@ class Branch {
   std::filesystem::path directory_;
   std::function<void(uint64_t)> release_pin_;
   std::optional<uint64_t> fork_pin_;
-  // Set by DropBranch under the store's exclusive lock; read only by the destructor, after the last owner let go.
-  bool dropped_{false};
+  // Set by DropBranch under the store's exclusive lock; read by the destructor and by holders checking they are on a
+  // dropped branch.
+  std::atomic<bool> dropped_{false};
   std::unique_ptr<BranchCore> core_;
+  // Declared after the core and reset before it (see ~Branch): its plans were allocated from main's arenas.
+  std::unique_ptr<query::PlanCacheLRU> plan_cache_;
 };
 
 // Per-Database registry of branches, persisted to a BranchLedger. Fork pins and the retention floor are injected
@@ -120,10 +145,12 @@ class VersionStore {
   // The callbacks must stay bound to the owning storage for the store's lifetime. `set_retention_floor`
   // (kNoRetentionFloor when no branch exists) runs under the store's mutex, so no callback may call back in.
   // `restored` are installed without a ledger write and the store owns each `runtime_pin`. `next_branch_id` is >= 2.
+  // `plan_cache_capacity` is each branch's plan cache size.
   // Warns about every entry of `branches_root` that is not a restored branch's directory or `.old`; leaves it as is.
   VersionStore(std::function<ForkPoint()> acquire_pin, std::function<void(uint64_t)> release_pin,
                std::function<void(uint64_t)> set_retention_floor, BranchLedger ledger,
-               std::filesystem::path branches_root, uint64_t next_branch_id, std::span<const RestoredBranch> restored);
+               std::filesystem::path branches_root, uint64_t next_branch_id, std::span<const RestoredBranch> restored,
+               size_t plan_cache_capacity);
 
   VersionStore(const VersionStore &) = delete;
   VersionStore &operator=(const VersionStore &) = delete;
@@ -191,6 +218,7 @@ class VersionStore {
   mutable std::shared_mutex mutex_;
   BranchMap branches_;
   uint64_t next_branch_id_{2};
+  size_t plan_cache_capacity_;
 };
 
 }  // namespace memgraph::versioning

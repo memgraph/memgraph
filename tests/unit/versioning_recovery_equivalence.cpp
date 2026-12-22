@@ -525,7 +525,7 @@ TEST_F(VersioningRecoveryEquivalenceTest, ReaderAfterARestartKeepsItsSnapshotWhi
     return captured.Render();
   };
 
-  auto reader_txn = reader->core()->Access(reader, ms::READ);
+  auto reader_txn = reader->Access(ms::READ);
   const auto first = read_open(*reader_txn);
   EXPECT_EQ(first, recovered_state) << "a reader after the restart sees every recovered transaction";
 

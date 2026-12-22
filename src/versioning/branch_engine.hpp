@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <expected>
 #include <functional>
@@ -83,16 +84,6 @@ class BranchCore {
   BranchCore &operator=(BranchCore &&) = delete;
   ~BranchCore();
 
-  // One transaction on this branch. `branch` (which owns this core) is kept alive for the life of the returned
-  // BranchContext. Opens main at branch->fork_ts() first, then the branch storage's accessor of `type` (lock order:
-  // main READ -> branch storage); `isolation` defaults to main's current level, not the one the branch storage was
-  // built with. `timeout` is one deadline for both waits: a transaction opened under an open one must pass it, or it
-  // can wait forever behind a queued UNIQUE.
-  // @throw storage::InvalidOperationException if fork_ts is no longer pinned, or the access type's timeout exception.
-  std::unique_ptr<BranchContext> Access(std::shared_ptr<Branch> branch, storage::StorageAccessType type,
-                                        std::optional<storage::IsolationLevel> isolation = std::nullopt,
-                                        std::optional<std::chrono::milliseconds> timeout = std::nullopt);
-
   storage::InMemoryStorage &branch_storage() { return *branch_storage_; }
 
   storage::InMemoryStorage &main() { return *main_; }
@@ -108,8 +99,18 @@ class BranchCore {
   EdgeOverlayIndex &edge_overlay_index() { return edge_overlay_index_; }
 
  private:
+  friend class Branch;
+
   BranchCore(storage::InMemoryStorage *main, const ForkPoint &fork,
              std::unique_ptr<storage::InMemoryStorage> branch_storage);
+
+  // Branch::Access (the public entry point) documents the contract. `branch` owns this core and is kept alive for the
+  // life of the returned BranchContext; `isolation` defaults to main's current level, not the one the branch storage
+  // was built with; a transaction opened under an open one must pass the same `timeout`, or it can wait forever
+  // behind a queued UNIQUE.
+  std::unique_ptr<BranchContext> Access(std::shared_ptr<Branch> branch, storage::StorageAccessType type,
+                                        std::optional<storage::IsolationLevel> isolation,
+                                        std::optional<std::chrono::milliseconds> timeout);
 
   // Emplaced by ~BranchCore and destroyed last: the overlays go back to main's arenas whichever thread drops the last
   // reference.
@@ -138,7 +139,12 @@ class CoreLifetime {
 // access guard, plus main's historical accessor. Reads are the base state (main at fork_ts, historical(), View::OLD)
 // with the branch's overlays merged over it; none hands out an overlay as the object. A returned edge's endpoints are
 // raw, though: a native edge on a base vertex names its overlay, so callers resolve an endpoint by gid. Holds main's
-// READ storage guard until it is destroyed. Made by BranchCore::Access.
+// READ storage guard until it is destroyed. Made by Branch::Access.
+//
+// Ownership: the VersionStore owns a Branch while it is registered; a session holds it the way it holds its database
+// (CurrentDB::branch_, released at its next query once dropped); this context holds it too (CoreLifetime), so the core
+// outlives the transaction, and owns the branch-storage accessor (it is one) and the historical main accessor.
+// CurrentDB::db_transactional_accessor_ owns the context.
 class BranchContext final : private CoreLifetime, public storage::InMemoryStorage::InMemoryAccessor {
  public:
   using HistoricalAccessor = std::unique_ptr<storage::Storage::Accessor>;
@@ -148,6 +154,8 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   BranchContext(BranchContext &&) = delete;
   BranchContext &operator=(BranchContext &&) = delete;
   ~BranchContext() override = default;
+
+  const std::shared_ptr<Branch> &branch() const { return branch_; }
 
   BranchCore &core() const { return *branch_->core(); }
 
@@ -349,7 +357,9 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
  private:
   friend class BranchCore;
 
-  // `historical` is main's accessor at fork_ts, opened before `guard` was acquired on the branch storage.
+  // `historical` is main's accessor at fork_ts, opened before `guard` was acquired on the branch storage. The
+  // constructor is the only writer of `branch_ctx` on the branch transaction: query accessors find the branch
+  // through it.
   BranchContext(std::shared_ptr<Branch> branch, HistoricalAccessor historical, storage::IsolationLevel isolation,
                 utils::ResourceLockGuard guard);
 
