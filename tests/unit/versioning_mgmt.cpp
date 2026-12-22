@@ -446,6 +446,20 @@ TEST_F(VersioningGatedTest, CreateAndDropBranchNeedBranchEdit) {
                   "memgraph", ::testing::ElementsAre(memgraph::query::AuthQuery::Privilege::BRANCH_EDIT))));
 }
 
+// BRANCH_USE does not stand in for BRANCH_EDIT, and the denial names the one that is missing.
+TEST_F(VersioningGatedTest, CreateAndDropBranchNameAMissingBranchEdit) {
+  ASSERT_TRUE(db->version_store()->CreateBranch("d"));
+  auto user = std::make_shared<ScopedDatabaseUser>(std::set<std::string, std::less<>>{"memgraph"});
+  user->denied_ = {memgraph::query::AuthQuery::Privilege::BRANCH_EDIT};
+  faker.interpreter.SetUser(user);
+  for (const auto *query : {"CREATE BRANCH c", "DROP BRANCH d"}) {
+    EXPECT_EQ(ThrownMessage([&] { faker.Interpret(query); }),
+              "You are not authorized to execute this query on database \"memgraph\"! Missing privilege: BRANCH_EDIT. "
+              "Ask your database administrator to grant it.")
+        << query;
+  }
+}
+
 // A tenant without a license is read-only, which listing its branches respects.
 TEST_F(VersioningNoLicenseTest, ShowBranchesWorksOnAnUnlicensedTenant) {
   auto tenant_config = config;

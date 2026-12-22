@@ -11834,6 +11834,9 @@ void Interpreter::CheckBranchAuthorized(std::vector<AuthQuery::Privilege> const 
       case AuthQuery::Privilege::BRANCH_USE:
         name = "BRANCH_USE";
         break;
+      case AuthQuery::Privilege::BRANCH_EDIT:
+        name = "BRANCH_EDIT";
+        break;
       default:
         break;
     }
