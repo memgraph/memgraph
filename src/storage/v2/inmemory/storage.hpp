@@ -23,6 +23,7 @@
 #ifdef MG_ENTERPRISE
 #include <limits>
 #include <set>
+#include <vector>
 #endif
 #include <string_view>
 #include <utility>
@@ -1269,6 +1270,14 @@ class InMemoryStorage final : public Storage {
   // Guarded by version_fork_pin_lock_, never taken with engine_lock_ held.
   utils::SpinLock version_fork_pin_lock_;
   std::multiset<uint64_t> version_fork_pins_;
+
+  // The distinct fork_ts values of version_fork_pins_, ascending; copied out so the commit log is never called under
+  // version_fork_pin_lock_.
+  std::vector<uint64_t> LiveForkPinsAscending();
+
+  // Lower bound for GC's scan for the first non-pin unfinished commit-log id; only used while pins exist. Read and
+  // written in CollectGarbage under gc_lock_, reset in Clear (the commit log restarts).
+  uint64_t gc_reclaim_scan_hint_{0};
 #endif
 };
 

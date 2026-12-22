@@ -3100,7 +3100,7 @@ uint64_t InMemoryStorage::RegisterForkPin() {
     auto const commit_guard = LockCommitMutexIfNarrowing();
     auto const engine_guard = std::scoped_lock{engine_lock_};
     // A start timestamp like a transaction begin's; it stays unfinished in the commit log until the last
-    // ReleaseForkPin, so OldestActive (GC horizon, fast discard) never passes it.
+    // ReleaseForkPin, so OldestActive (unlink horizon, fast discard) never passes it.
     fork_ts = timestamp_++;
   }
   // No one else knows fork_ts yet, so taking the reference needs only the pin lock.
@@ -3114,6 +3114,16 @@ uint64_t InMemoryStorage::RegisterForkPin() {
     throw;
   }
   return fork_ts;
+}
+
+std::vector<uint64_t> InMemoryStorage::LiveForkPinsAscending() {
+  std::vector<uint64_t> pins;
+  auto const pin_guard = std::scoped_lock{version_fork_pin_lock_};
+  pins.reserve(version_fork_pins_.size());
+  for (auto const pin : version_fork_pins_) {
+    if (pins.empty() || pins.back() != pin) pins.push_back(pin);
+  }
+  return pins;
 }
 
 void InMemoryStorage::ReleaseForkPin(uint64_t fork_ts) {
@@ -3357,6 +3367,9 @@ void InMemoryStorage::CollectGarbage(utils::ResourceLockGuard main_guard, bool p
   // Read before commit_windows_ so a commit that publishes and finalizes in between cannot make us over-reclaim.
   uint64_t oldest_active_start_timestamp = commit_log_->OldestActive();
   uint64_t const raw_oldest_active = oldest_active_start_timestamp;
+#ifdef MG_ENTERPRISE
+  uint64_t schema_queue_bound = std::numeric_limits<uint64_t>::max();
+#endif
 
   // Also consider unprocessed schema updates as a safety horizon.
   // `pending_schema_updates_` contains raw pointers to vertices (in SchemaInfoEdge.from/.to
@@ -3371,6 +3384,9 @@ void InMemoryStorage::CollectGarbage(utils::ResourceLockGuard main_guard, bool p
       for (const auto &[commit_ts, update_data] : pending_schema_updates_) {
         min_queued_bound = std::min(min_queued_bound, update_data.snapshot_bound);
       }
+#ifdef MG_ENTERPRISE
+      schema_queue_bound = min_queued_bound;
+#endif
       oldest_active_start_timestamp = std::min(min_queued_bound, oldest_active_start_timestamp);
     }
   }
@@ -3378,6 +3394,17 @@ void InMemoryStorage::CollectGarbage(utils::ResourceLockGuard main_guard, bool p
   // Horizon for the unlink gate, chain trim and index/constraint sweeps. A txn that began inside the front
   // commit window reads at that commit's ts, so the horizon must not pass it. OFF: identical to master.
   uint64_t visibility_horizon = oldest_active_start_timestamp;
+#ifdef MG_ENTERPRISE
+  // From here `oldest_active_start_timestamp` only gates freeing; unlinking uses `visibility_horizon`. A live fork pin
+  // is an unfinished commit-log id that holds the unlink horizon back, but it is not a reader: an unlinked delta may be
+  // freed past it. Readers at a fork (historical accessors) own an id of their own, which the skip does not pass.
+  // Read here, before commit_windows_, like the horizon above.
+  if (auto const pins = LiveForkPinsAscending(); !pins.empty()) {
+    uint64_t const first_reader = commit_log_->OldestActiveSkipping(pins, gc_reclaim_scan_hint_);
+    gc_reclaim_scan_hint_ = first_reader;
+    oldest_active_start_timestamp = std::min(first_reader, schema_queue_bound);
+  }
+#endif
   if (config_.experimental_commit_lock_narrowing) {
     auto const engine_guard = std::scoped_lock{engine_lock_};
     while (!commit_windows_.empty() && commit_windows_.front().end_ts <= raw_oldest_active) {
@@ -5658,6 +5685,9 @@ void InMemoryStorage::Clear(std::function<void()> const &on_progress) {
   // Reset the commit log
   commit_log_.reset();
   commit_log_.emplace();
+#ifdef MG_ENTERPRISE
+  gc_reclaim_scan_hint_ = 0;  // Ids restart from kTimestampInitialId; gc_lock_ is held.
+#endif
 
   // Drop any pending GC work
   deleted_vertices_->clear();
