@@ -170,12 +170,18 @@ TEST(QueryStorageAccess, ParallelExecutionDirectiveIsRefusedOnABranch) {
   auto *cypher = storage.Create<memgraph::query::CypherQuery>();
   auto *profile = storage.Create<memgraph::query::ProfileQuery>();
   profile->cypher_query_ = storage.Create<memgraph::query::CypherQuery>();
+  auto *explain = storage.Create<memgraph::query::ExplainQuery>();
+  EXPECT_EQ(explain->Traits().branch, BranchPolicy::kAllowed);
+  explain->cypher_query_ = storage.Create<memgraph::query::CypherQuery>();
   EXPECT_EQ(cypher->Traits().branch, BranchPolicy::kAllowed);
   EXPECT_EQ(profile->Traits().branch, BranchPolicy::kAllowed);
+  EXPECT_EQ(explain->Traits().branch, BranchPolicy::kAllowed);
   cypher->pre_query_directives_.parallel_execution_ = true;
   profile->cypher_query_->pre_query_directives_.parallel_execution_ = true;
+  explain->cypher_query_->pre_query_directives_.parallel_execution_ = true;
   EXPECT_EQ(cypher->Traits().branch, BranchPolicy::kParallelRefusedOnBranch);
   EXPECT_EQ(profile->Traits().branch, BranchPolicy::kParallelRefusedOnBranch);
+  EXPECT_EQ(explain->Traits().branch, BranchPolicy::kParallelRefusedOnBranch);
 }
 
 TEST(QueryStorageAccess, SettlingOnNoHoldAsksForNoAccessor) {

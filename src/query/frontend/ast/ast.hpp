@@ -2218,7 +2218,10 @@ class ExplainQuery : public memgraph::query::Query {
 
   DEFVISITABLE(QueryVisitor<void>);
 
-  QueryTraits Traits() const override { return {.access = FixedAccess{.access = HeldAccess::kRead}}; }
+  QueryTraits Traits() const override {
+    return {.access = FixedAccess{.access = HeldAccess::kRead},
+            .branch = cypher_query_ != nullptr ? cypher_query_->Traits().branch : BranchPolicy::kAllowed};
+  }
 
   /// The CypherQuery to explain.
   memgraph::query::CypherQuery *cypher_query_{nullptr};
@@ -2244,9 +2247,8 @@ class ProfileQuery : public memgraph::query::Query {
   DEFVISITABLE(QueryVisitor<void>);
 
   QueryTraits Traits() const override {
-    auto const parallel = cypher_query_ != nullptr && cypher_query_->pre_query_directives_.parallel_execution_;
     return {.access = PlannerShaped{.commits = false},
-            .branch = parallel ? BranchPolicy::kParallelRefusedOnBranch : BranchPolicy::kAllowed};
+            .branch = cypher_query_ != nullptr ? cypher_query_->Traits().branch : BranchPolicy::kAllowed};
   }
 
   /// The CypherQuery to profile.
