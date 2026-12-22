@@ -602,6 +602,16 @@ class Interpreter final {
   void CheckAuthorized(std::vector<AuthQuery::Privilege> const &privileges, std::optional<std::string> db = {});
 
 #ifdef MG_ENTERPRISE
+  /**
+   * CheckAuthorized for the one branch privilege of a branch query: a user with access to the database is told which
+   * privilege is missing.
+   *
+   * @throw query::QueryException
+   */
+  void CheckBranchAuthorized(std::vector<AuthQuery::Privilege> const &privileges, std::string const &db);
+#endif
+
+#ifdef MG_ENTERPRISE
   auto Route(std::optional<std::string> const &db) -> RouteResult;
 #endif
 

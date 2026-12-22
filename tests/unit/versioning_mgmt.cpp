@@ -12,6 +12,7 @@
 // Graph Versioning: the branch management statements, their gate and their privileges. Sessions are attached to
 // branches through the C++ API.
 
+#include <algorithm>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -57,8 +58,8 @@ void ExpectShowRefusedWith(InterpreterFaker &session, std::string_view message) 
   }
 }
 
-// Authorizes every privilege, but only on the databases it was built with, and records what each database was asked
-// for.
+// Authorizes every privilege except `denied_`, but only on the databases it was built with, and records what each
+// database was asked for.
 struct ScopedDatabaseUser final : memgraph::query::QueryUserOrRole {
   using Asked = std::vector<std::pair<std::string, std::vector<memgraph::query::AuthQuery::Privilege>>>;
 
@@ -68,7 +69,8 @@ struct ScopedDatabaseUser final : memgraph::query::QueryUserOrRole {
   bool IsAuthorized(const std::vector<memgraph::query::AuthQuery::Privilege> &privileges,
                     std::optional<std::string_view> db_name, memgraph::query::UserPolicy * /*policy*/) const override {
     if (db_name) asked_->emplace_back(std::string{*db_name}, privileges);
-    return !db_name || dbs_.contains(*db_name);
+    if (db_name && !dbs_.contains(*db_name)) return false;
+    return std::ranges::none_of(privileges, [this](auto privilege) { return denied_.contains(privilege); });
   }
 
   std::shared_ptr<QueryUserOrRole> clone() const override { return std::make_shared<ScopedDatabaseUser>(*this); }
@@ -83,6 +85,7 @@ struct ScopedDatabaseUser final : memgraph::query::QueryUserOrRole {
   std::string GetDefaultDB() const override { return "memgraph"; }
 
   std::set<std::string, std::less<>> dbs_;
+  std::set<memgraph::query::AuthQuery::Privilege> denied_;
   std::shared_ptr<Asked> asked_ = std::make_shared<Asked>();
 };
 
@@ -344,6 +347,28 @@ TEST_F(VersioningInterpreterTest, ShowChecksThePrivilegeBeforeTheGate) {
   faker.interpreter.SetUser(std::make_shared<ScopedDatabaseUser>(std::set<std::string, std::less<>>{}));
   EXPECT_THAT(ThrownMessage([&] { faker.Interpret("SHOW BRANCH"); }),
               ::testing::HasSubstr("not authorized to execute this query"));
+}
+
+// A user with the database but without BRANCH_USE is told which privilege is missing.
+TEST_F(VersioningGatedTest, ShowAndUseBranchNameAMissingBranchUse) {
+  auto user = std::make_shared<ScopedDatabaseUser>(std::set<std::string, std::less<>>{"memgraph"});
+  user->denied_ = {memgraph::query::AuthQuery::Privilege::BRANCH_USE};
+  faker.interpreter.SetUser(user);
+  for (const auto *query : {"SHOW BRANCH", "SHOW BRANCHES", "SHOW BRANCHES FOR DATABASE memgraph"}) {
+    EXPECT_EQ(ThrownMessage([&] { faker.Interpret(query); }),
+              "You are not authorized to execute this query on database \"memgraph\"! Missing privilege: BRANCH_USE. "
+              "Ask your database administrator to grant it.")
+        << query;
+  }
+}
+
+// Without the database there is no branch privilege to name, so the denial stays the generic one.
+TEST_F(VersioningGatedTest, ShowWithoutTheDatabaseDoesNotNameAPrivilege) {
+  faker.interpreter.SetUser(std::make_shared<ScopedDatabaseUser>(std::set<std::string, std::less<>>{}));
+  EXPECT_THAT(ThrownMessage([&] { faker.Interpret("SHOW BRANCH"); }),
+              ::testing::AllOf(::testing::StartsWith("You are not authorized to execute this query on database "
+                                                     "\"memgraph\"! Please contact your database administrator."),
+                               ::testing::Not(::testing::HasSubstr("Missing privilege"))));
 }
 
 // A tenant without a license is read-only, which listing its branches respects.

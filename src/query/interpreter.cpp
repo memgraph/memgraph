@@ -9404,7 +9404,7 @@ PreparedQuery PrepareVersioningQuery(ParsedQuery parsed_query, InterpreterContex
   }
 
   // Before the gate and the database lookup, so a refusal reveals neither the setup nor whether a database exists.
-  interpreter.CheckAuthorized(
+  interpreter.CheckBranchAuthorized(
       {AuthQuery::Privilege::BRANCH_USE},
       query->for_database_ ? *query->for_database_ : std::string{(*current_db.db_acc_)->name()});
 
@@ -11738,6 +11738,34 @@ void Interpreter::CheckAuthorized(std::vector<AuthQuery::Privilege> const &privi
         db.value());
   }
 }
+
+#ifdef MG_ENTERPRISE
+void Interpreter::CheckBranchAuthorized(std::vector<AuthQuery::Privilege> const &privileges, std::string const &db) {
+  auto *const policy = &query::session_long_policy;
+  if (!user_or_role_ || user_or_role_->IsAuthorized(privileges, db, policy)) return;
+  std::string_view name;
+  if (privileges.size() == 1) {
+    switch (privileges.front()) {
+      case AuthQuery::Privilege::BRANCH_USE:
+        name = "BRANCH_USE";
+        break;
+      default:
+        break;
+    }
+  }
+  Abort();
+  // Without access to the database, no privilege is the one missing.
+  if (name.empty() || !user_or_role_->IsAuthorized({}, db, policy)) {
+    CheckAuthorized(privileges, db);
+    throw QueryException("You are not authorized to execute this query on database \"{}\"!", db);
+  }
+  throw QueryException(
+      "You are not authorized to execute this query on database \"{}\"! Missing privilege: {}. Ask your database "
+      "administrator to grant it.",
+      db,
+      name);
+}
+#endif
 
 void Interpreter::SetupDatabaseTransaction(bool couldCommit, storage::StorageAccessType acc_type) {
   current_db_.SetupDatabaseTransaction(GetIsolationLevelOverride(), couldCommit, acc_type);
