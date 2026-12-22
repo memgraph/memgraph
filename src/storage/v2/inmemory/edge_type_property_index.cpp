@@ -625,7 +625,9 @@ void EdgeTypePropertyIndexActiveIndices::AbortEntries(EdgeTypePropertyIndex::Abo
   for (auto const &[key, edges] : info) {
     auto it = index_container_->find(key);
     if (it == index_container_->end()) [[unlikely]] {
-      return;
+      // AbortableInfo is keyed by edge type and property, so one missing index must not skip
+      // cleanup for the remaining indexed keys collected by the same transaction.
+      continue;
     }
 
     auto acc = it->second->skiplist.access();
