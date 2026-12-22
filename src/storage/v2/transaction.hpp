@@ -274,6 +274,8 @@ struct Transaction {
   // another transaction's start tick under narrowing, and is already finished otherwise), so finalization releases
   // the fork pin instead of MarkFinished(start_timestamp). Callers never write through it.
   bool is_historical_{false};
+  // The historical reader's own commit-log id (0 otherwise), finished with the fork pin when the transaction ends.
+  uint64_t historical_reader_id{0};
 #endif
   // The `Transaction` object is stack allocated, but the `commit_info`
   // must be heap allocated because `Delta`s have a pointer to it, and that

@@ -1132,6 +1132,7 @@ std::expected<void, StorageManipulationError> InMemoryStorage::InMemoryAccessor:
   if (transaction_.is_historical_) [[unlikely]] {
     DMG_ASSERT(transaction_.deltas.empty() && transaction_.md_deltas.empty(), "Historical accessor wrote.");
     mem_storage->ReleaseForkPin(transaction_.start_timestamp);
+    mem_storage->FinishHistoricalReaderId(transaction_.historical_reader_id);
     is_transaction_active_ = false;
     return {};
   }
@@ -1976,6 +1977,7 @@ void InMemoryStorage::InMemoryAccessor::Abort(ProgressCallback const &on_progres
 #ifdef MG_ENTERPRISE
   if (transaction_.is_historical_) [[unlikely]] {
     mem_storage->ReleaseForkPin(transaction_.start_timestamp);
+    mem_storage->FinishHistoricalReaderId(transaction_.historical_reader_id);
     is_transaction_active_ = false;
     return;
   }
@@ -3150,6 +3152,17 @@ std::vector<uint64_t> InMemoryStorage::LiveForkPinsAscending() {
   return pins;
 }
 
+uint64_t InMemoryStorage::MintHistoricalReaderId() {
+  auto const engine_guard = std::scoped_lock{engine_lock_};
+  return timestamp_++;
+}
+
+void InMemoryStorage::FinishHistoricalReaderId(uint64_t reader_id) {
+  // Reached from noexcept destructors, like ReleaseForkPin's finish.
+  utils::MemoryTracker::OutOfMemoryExceptionBlocker const oom_blocker;
+  commit_log_->MarkFinished(reader_id);
+}
+
 void InMemoryStorage::ReleaseForkPin(uint64_t fork_ts) {
   auto pin_guard = std::scoped_lock{version_fork_pin_lock_};
   auto it = version_fork_pins_.find(fork_ts);
@@ -3167,7 +3180,7 @@ namespace {
 constexpr uint64_t kHistoricalTransactionId = std::numeric_limits<uint64_t>::max();
 }  // namespace
 
-Transaction InMemoryStorage::CreateHistoricalTransaction(uint64_t fork_ts) {
+Transaction InMemoryStorage::CreateHistoricalTransaction(uint64_t fork_ts, uint64_t reader_id) {
   uint64_t last_durable_ts = 0;
   uint64_t last_durable_num_committed_txns = 0;
   std::optional<PointIndexContext> point_index_context;
@@ -3201,6 +3214,7 @@ Transaction InMemoryStorage::CreateHistoricalTransaction(uint64_t fork_ts) {
   // commit_lock_narrowing stays false: RegisterForkPin minted fork_ts under commit_mutex_, so every commit below it is
   // published and every later one is minted above it; plain `ts < start_timestamp` visibility is exact.
   transaction.is_historical_ = true;
+  transaction.historical_reader_id = reader_id;
   return transaction;
 }
 
@@ -3213,9 +3227,14 @@ InMemoryStorage::HistoricalAccess(uint64_t fork_ts, std::optional<std::chrono::m
     if (!version_fork_pins_.contains(fork_ts)) return std::unexpected{HistoricalAccessError::ForkTimestampNotPinned};
     version_fork_pins_.insert(fork_ts);
   }
-  // Until the accessor exists; from then on its commit or abort releases the reference.
-  utils::OnScopeExit release_on_throw{[this, fork_ts] { ReleaseForkPin(fork_ts); }};
-  auto build_transaction = [this, fork_ts] { return CreateHistoricalTransaction(fork_ts); };
+  // The reader's own commit-log id: GC's free horizon skips pin ids, so this is what holds back freeing under it.
+  auto const reader_id = MintHistoricalReaderId();
+  // Until the accessor exists; from then on its commit or abort releases the reference and the id.
+  utils::OnScopeExit release_on_throw{[this, fork_ts, reader_id] {
+    ReleaseForkPin(fork_ts);
+    FinishHistoricalReaderId(reader_id);
+  }};
+  auto build_transaction = [this, fork_ts, reader_id] { return CreateHistoricalTransaction(fork_ts, reader_id); };
   std::unique_ptr<Storage::Accessor> accessor{
       new InMemoryAccessor{Storage::Accessor::historical_access, this, std::move(build_transaction), timeout}};
   release_on_throw.Disable();

@@ -403,7 +403,7 @@ TEST_F(VersioningHistoricalAccessTest, ConcurrentMainWritersAndHistoricalReaders
 }
 
 // A historical reader open across an unlink defers freeing what it may still reach, even after its own branch pin is
-// released: its reference keeps fork_ts unfinished.
+// released: its own commit-log id keeps the free back.
 TEST_F(VersioningHistoricalAccessTest, OpenReaderDefersFreeOfHistoryUnlinkedUnderIt) {
   const auto prop = storage->NameToProperty("p");
   const auto gid = CommitNewVertex(*storage, prop, 1);
@@ -428,6 +428,84 @@ TEST_F(VersioningHistoricalAccessTest, OpenReaderDefersFreeOfHistoryUnlinkedUnde
   EXPECT_EQ(ReadProp(**reader, gid, prop), Val(2));
 
   reader->reset();
+  Gc(*storage);
+  EXPECT_EQ(0, Unreleased());
+}
+
+// Same, with both pins released while the reader is open: only its own commit-log id holds the free back.
+TEST_F(VersioningHistoricalAccessTest, OpenReaderDefersFreeAfterEveryPinIsReleased) {
+  const auto prop = storage->NameToProperty("p");
+  const auto gid = CommitNewVertex(*storage, prop, 1);
+  const uint64_t pin_a = Mem()->RegisterForkPin();
+  CommitSetProp(*storage, gid, prop, 2);
+  const uint64_t pin_b = Mem()->RegisterForkPin();
+  CommitSetProp(*storage, gid, prop, 3);
+  auto reader = Mem()->HistoricalAccess(pin_b);
+  ASSERT_TRUE(reader.has_value());
+  EXPECT_EQ(ReadProp(**reader, gid, prop), Val(2));
+
+  Mem()->ReleaseForkPin(pin_a);
+  Mem()->ReleaseForkPin(pin_b);
+  Gc(*storage);
+  EXPECT_EQ(2, Unreleased()) << "freed under a historical reader with no pin left";
+  EXPECT_EQ(ReadProp(**reader, gid, prop), Val(2));
+
+  reader->reset();
+  Gc(*storage);
+  EXPECT_EQ(0, Unreleased());
+}
+
+// A reader opened after the unlink cannot have loaded a pointer to what was unlinked, so it does not defer the free.
+TEST_F(VersioningHistoricalAccessTest, ReaderOpenedAfterUnlinkDoesNotDeferFree) {
+  const auto prop = storage->NameToProperty("p");
+  const auto gid = CommitNewVertex(*storage, prop, 1);
+  const uint64_t pin_a = Mem()->RegisterForkPin();
+  CommitSetProp(*storage, gid, prop, 2);
+  const uint64_t pin_b = Mem()->RegisterForkPin();
+  CommitSetProp(*storage, gid, prop, 3);
+  ASSERT_EQ(2, Unreleased());
+
+  // A transaction older than the unlink keeps what GC unlinks waiting for the free.
+  auto older_txn = storage->Access(ms::READ);
+  Mem()->ReleaseForkPin(pin_a);
+  Gc(*storage);
+  ASSERT_EQ(2, Unreleased()) << "freed under an older transaction";
+
+  auto reader = Mem()->HistoricalAccess(pin_b);
+  ASSERT_TRUE(reader.has_value());
+  older_txn.reset();
+  Gc(*storage);
+  EXPECT_EQ(1, Unreleased()) << "a reader opened after the unlink deferred its free";
+  EXPECT_EQ(ReadProp(**reader, gid, prop), Val(2));
+
+  reader->reset();
+  Mem()->ReleaseForkPin(pin_b);
+  Gc(*storage);
+  EXPECT_EQ(0, Unreleased());
+}
+
+// GC keeps a scan hint between runs while pins are live; it must never pass a reader opened after the run that set it.
+TEST_F(VersioningHistoricalAccessTest, ScanHintFromEarlierGcRunsDoesNotSkipALaterReader) {
+  const auto prop = storage->NameToProperty("p");
+  const auto gid = CommitNewVertex(*storage, prop, 1);
+  const uint64_t pin_a = Mem()->RegisterForkPin();
+  CommitSetProp(*storage, gid, prop, 2);
+  const uint64_t pin_b = Mem()->RegisterForkPin();
+  CommitSetProp(*storage, gid, prop, 3);
+  Gc(*storage);  // pins live: the hint advances to the first non-pin unfinished id
+  Gc(*storage);
+  ASSERT_EQ(2, Unreleased());
+
+  auto reader = Mem()->HistoricalAccess(pin_b);
+  ASSERT_TRUE(reader.has_value());
+  Gc(*storage);  // the hint from the runs above is carried over
+  Mem()->ReleaseForkPin(pin_a);
+  Gc(*storage);
+  EXPECT_EQ(2, Unreleased()) << "the carried-over hint skipped a reader opened after it was set";
+  EXPECT_EQ(ReadProp(**reader, gid, prop), Val(2));
+
+  reader->reset();
+  Mem()->ReleaseForkPin(pin_b);
   Gc(*storage);
   EXPECT_EQ(0, Unreleased());
 }
@@ -548,6 +626,9 @@ TEST_F(VersioningHistoricalAccessTest, ConcurrentReadersWhileOlderPinReleasedSee
 
   EXPECT_EQ(mismatches.load(), 0);
   EXPECT_GT(reads.load(), 0);
+  // pin_b still live, no reader open: the first write's history is freed, every later commit's deltas stay linked.
+  Gc(*storage);
+  EXPECT_EQ(kWriters * kWriterIterations * (kVertices / kWriters), Unreleased());
   Mem()->ReleaseForkPin(pin_b);
   Gc(*storage);
   EXPECT_EQ(0, Unreleased());
@@ -811,6 +892,32 @@ TEST_F(VersioningHistoricalAccessTest, EveryEndPathReleasesSelfPinOnce) {
   EXPECT_TRUE(ForkTsPinned(*Mem(), fork_ts));
   Mem()->ReleaseForkPin(fork_ts);
   EXPECT_FALSE(ForkTsPinned(*Mem(), fork_ts));
+}
+
+// Each end path also finishes the reader's own commit-log id: a leaked id would hold the free back for good.
+TEST_F(VersioningHistoricalAccessTest, EveryEndPathFinishesReaderId) {
+  const auto prop = storage->NameToProperty("p");
+  auto const run = [&](auto &&end_reader) {
+    const auto gid = CommitNewVertex(*storage, prop, 1);
+    const uint64_t pin_a = Mem()->RegisterForkPin();
+    CommitSetProp(*storage, gid, prop, 2);
+    const uint64_t pin_b = Mem()->RegisterForkPin();
+    CommitSetProp(*storage, gid, prop, 3);
+    {
+      auto reader = Mem()->HistoricalAccess(pin_b);
+      ASSERT_TRUE(reader.has_value());
+      end_reader(**reader);
+    }
+    Mem()->ReleaseForkPin(pin_a);
+    Gc(*storage);
+    EXPECT_EQ(1, Unreleased()) << "the reader's id still holds the free back";
+    Mem()->ReleaseForkPin(pin_b);
+    Gc(*storage);
+    EXPECT_EQ(0, Unreleased());
+  };
+  run([](ms::Storage::Accessor &reader) { Commit(reader); });
+  run([](ms::Storage::Accessor &reader) { reader.Abort(); });
+  run([](ms::Storage::Accessor &) {});
 }
 
 // A historical open that cannot get the shared lock in time throws and leaves the pins untouched.

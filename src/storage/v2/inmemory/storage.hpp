@@ -888,7 +888,8 @@ class InMemoryStorage final : public Storage {
   };
 
   // Read-only accessor at `fork_ts` (must be a live pin, else ForkTimestampNotPinned). Holds a pin reference until its
-  // transaction ends, keeping fork_ts unfinished in the commit log so GC keeps what the reader may still walk.
+  // transaction ends, keeping GC from unlinking what the reader may still walk, and its own commit-log id, keeping GC
+  // from freeing it.
   // SNAPSHOT_ISOLATION; callers never write through it. Usable indexes are those ListIndices(fork_ts) lists.
   // Waiting for the shared lock throws SharedAccessTimeout on expiry; no timeout blocks indefinitely.
   std::expected<std::unique_ptr<Storage::Accessor>, HistoricalAccessError> HistoricalAccess(
@@ -940,7 +941,7 @@ class InMemoryStorage final : public Storage {
 #ifdef MG_ENTERPRISE
  private:
   // Only called via `build_transaction`, i.e. with the accessor's `guard_` already held.
-  Transaction CreateHistoricalTransaction(uint64_t fork_ts);
+  Transaction CreateHistoricalTransaction(uint64_t fork_ts, uint64_t reader_id);
 
  public:
 #endif
@@ -1293,6 +1294,11 @@ class InMemoryStorage final : public Storage {
   void ProcessPendingSchemaUpdates(uint64_t up_to_commit_ts);
 
 #ifdef MG_ENTERPRISE
+  // A historical reader's own commit-log id, minted at open and finished when its transaction ends. Pin ids are not
+  // readers to GC's free horizon; this id is what holds freeing back for as long as the reader may walk a chain.
+  uint64_t MintHistoricalReaderId();
+  void FinishHistoricalReaderId(uint64_t reader_id);
+
   // Live fork pins (branches, historical readers) as a multiset: they may share a fork_ts. Each fork_ts stays
   // unfinished in the commit log while present. Guarded by version_fork_pin_lock_ (never with engine_lock_).
   utils::SpinLock version_fork_pin_lock_;
