@@ -196,6 +196,11 @@ TEST_F(VersioningGatedTest, UsingBranchChecksBranchUseBeforeAttaching) {
                                  ::testing::Each(::testing::Pair("memgraph", privileges))))
         << target;
   }
+
+  user->denied_ = {Privilege::BRANCH_USE};
+  EXPECT_THAT(RefusalOf(faker, "USING BRANCH b RETURN 1"),
+              ::testing::HasSubstr("Missing privilege: BRANCH_USE. Ask your database administrator to grant it."));
+  EXPECT_EQ(RefusalOf(faker, "USING BRANCH main RETURN 1"), "");
 }
 
 // USE BRANCH to main or to another branch gets a session off a branch dropped under it.

@@ -9548,7 +9548,7 @@ std::shared_ptr<versioning::Branch> ResolveUsingBranch(Expression *branch_target
   // The extractor cannot see the target, so the privilege it added is checked here against it.
   std::vector<AuthQuery::Privilege> privileges{AuthQuery::Privilege::BRANCH_USE};
   ExemptMainFromBranchUse(privileges, *name);
-  interpreter.CheckAuthorized(privileges, std::string{(*current_db.db_acc_)->name()});
+  interpreter.CheckBranchAuthorized(privileges, std::string{(*current_db.db_acc_)->name()});
   ExemptMainFromBranchUse(parsed_query.required_privileges, *name);
 
   if (*name != versioning::kMainBranchName) {
