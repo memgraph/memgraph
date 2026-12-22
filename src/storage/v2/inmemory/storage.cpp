@@ -4693,6 +4693,10 @@ std::expected<std::filesystem::path, InMemoryStorage::CreateSnapshotError> InMem
 
   // Keeps CREATE SNAPSHOT and the replica's durability-file resets mutually exclusive
   auto const snapshot_guard = std::unique_lock(snapshot_lock_);
+  // A replica recovery holds this lock across Clear() and the load; the storage may have broken while we waited.
+  if (IsBroken()) {
+    return std::unexpected{CreateSnapshotError::AbortSnapshot};
+  }
 
   auto const make_accessor = [&]() {
     if (storage_mode_ == StorageMode::IN_MEMORY_ANALYTICAL) {
