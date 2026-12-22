@@ -81,8 +81,8 @@ class RewriteRule {
     explicit Builder(std::string name) : name_(std::move(name)) {}
 
     /// @throws std::invalid_argument if the pattern binds no variable. Such a
-    /// pattern gives the rule nothing to act on, and the matcher ignores it,
-    /// so in a join it would not filter what the rule matches.
+    /// pattern gives the rule nothing to act on, and the pattern compiler
+    /// rejects it; checked here so the error names the rule.
     auto pattern(Pattern<Symbol> p, std::string pattern_name = "") && -> Builder {
       if (p.num_vars() == 0) {
         throw std::invalid_argument("rewrite rule '" + name_ + "': pattern binds no variable");
