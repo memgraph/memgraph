@@ -94,6 +94,17 @@ TEST_F(VersioningGatedTest, UsingBranchCombinesWithParallelExecutionOnlyOnMain) 
   EXPECT_EQ(faker.interpreter.current_db_.CurrentVersion(), "c");
   EXPECT_EQ(IntRows(faker, "USING PARALLEL EXECUTION, BRANCH main MATCH (n:N) RETURN count(n)"), (Rows{{2}}));
   EXPECT_EQ(faker.interpreter.current_db_.CurrentVersion(), "c");
+
+  for (auto const *query : {"EXPLAIN USING PARALLEL EXECUTION, BRANCH b MATCH (n:N) RETURN count(n)",
+                            "EXPLAIN USING PARALLEL EXECUTION MATCH (n:N) RETURN count(n)"}) {
+    SCOPED_TRACE(query);
+    EXPECT_EQ(ThrownMessage([&] { faker.Interpret(query); }),
+              "USING PARALLEL EXECUTION is not supported on a branch in v1. Remove the directive, or run it on "
+              "main.");
+    EXPECT_EQ(faker.interpreter.current_db_.CurrentVersion(), "c");
+  }
+  EXPECT_NO_THROW(faker.Interpret("EXPLAIN USING PARALLEL EXECUTION, BRANCH main MATCH (n:N) RETURN count(n)"));
+  EXPECT_EQ(faker.interpreter.current_db_.CurrentVersion(), "c");
 }
 
 // `RETURN 1` touches no graph yet still validates the target; PROFILE reads the directive of the query it wraps.
