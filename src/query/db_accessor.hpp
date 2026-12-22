@@ -31,6 +31,11 @@
 #include "utils/logging.hpp"
 #include "utils/pmr/unordered_set.hpp"
 #include "utils/variant_helpers.hpp"
+#ifdef MG_ENTERPRISE
+namespace memgraph::versioning {
+class BranchContext;
+}  // namespace memgraph::versioning
+#endif
 
 namespace memgraph::storage {
 enum class PointDistanceCondition : uint8_t;
@@ -54,6 +59,7 @@ enum class text_search_mode;
 #include <optional>
 #include <ranges>
 #include <span>
+#include <utility>
 
 #include <cppitertools/filter.hpp>
 #include <cppitertools/imap.hpp>
@@ -389,9 +395,27 @@ class VerticesChunkCollection final {
 
 class DbAccessor final {
   storage::Storage::Accessor *accessor_;
+#ifdef MG_ENTERPRISE
+  // Non-null iff this belongs to a branch's transaction, where `accessor_` is the branch-storage accessor.
+  versioning::BranchContext *branch_ctx_{nullptr};
+
+  using NameView = decltype(std::declval<const storage::Storage &>().name_view());
+
+  // The owning database's name, which RENAME DATABASE keeps live on main; the branch storage's own name only labels
+  // its logs and never matches the name auth grants are keyed on.
+  std::string BranchDatabaseName() const;
+  NameView BranchDatabaseNameView() const;
+#endif
 
  public:
+#ifdef MG_ENTERPRISE
+  explicit DbAccessor(storage::Storage::Accessor *accessor)
+      : accessor_(accessor), branch_ctx_(accessor->GetTransaction()->branch_ctx) {}
+
+  versioning::BranchContext *branch_context() const { return branch_ctx_; }
+#else
   explicit DbAccessor(storage::Storage::Accessor *accessor) : accessor_(accessor) {}
+#endif
 
   void EnableDeltaChainCache() { accessor_->GetTransaction()->EnableDeltaChainCache(); }
 
@@ -690,9 +714,21 @@ class DbAccessor final {
 
   const std::string &EdgeTypeToName(storage::EdgeTypeId type) const { return accessor_->EdgeTypeToName(type); }
 
-  std::string DatabaseName() const { return accessor_->id(); }
+  std::string DatabaseName() const {
+#ifdef MG_ENTERPRISE
+    if (branch_ctx_ != nullptr) [[unlikely]]
+      return BranchDatabaseName();
+#endif
+    return accessor_->id();
+  }
 
-  auto DatabaseNameView() const { return accessor_->id_view(); }
+  auto DatabaseNameView() const {
+#ifdef MG_ENTERPRISE
+    if (branch_ctx_ != nullptr) [[unlikely]]
+      return BranchDatabaseNameView();
+#endif
+    return accessor_->id_view();
+  }
 
   void AdvanceCommand() { accessor_->AdvanceCommand(); }
 
@@ -889,9 +925,9 @@ class DbAccessor final {
 
   void DropAllConstraints() { accessor_->DropAllConstraints(); }
 
-  std::string id() const { return accessor_->id(); }
+  std::string id() const { return DatabaseName(); }
 
-  auto id_view() const { return accessor_->id_view(); }
+  auto id_view() const { return DatabaseNameView(); }
 
   std::expected<void, storage::StorageIndexDefinitionError> CreateIndex(
       storage::LabelId label, storage::CheckCancelFunction cancel_check = storage::neverCancel) {

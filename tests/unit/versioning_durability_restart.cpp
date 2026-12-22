@@ -441,7 +441,7 @@ TEST_F(VersioningDurabilityRestartTest, DroppingABranchDeletesItsDirectory) {
       auto core = mv::BranchCore::Build(*Mem(db), info.fork, (*branch)->fork_ts(), info.id);
       ASSERT_TRUE(core.has_value());
       (*branch)->AttachCore(std::move(*core));
-      auto ctx = (*branch)->core()->Access(*branch, ms::WRITE);
+      auto ctx = (*branch)->Access(ms::WRITE);
       ctx->CreateVertex();
       ASSERT_TRUE(ctx->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
     }

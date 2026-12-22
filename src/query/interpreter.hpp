@@ -48,6 +48,8 @@
 #include "coordination/utils.hpp"
 #include "metrics/scoped_gauge.hpp"
 #include "utils/resource_monitoring.hpp"
+#include "versioning/branch_engine.hpp"
+#include "versioning/version_store.hpp"
 #endif
 
 namespace memgraph::query {
@@ -281,8 +283,21 @@ struct CurrentDB {
     // Move the outgoing Accessor out of db_acc_ under the lock, then let it destruct AFTER the lock is
     // released (see db_acc_mutex_ for why: its dtor can block on a foreign GKInternals::mutex_).
     std::optional<memgraph::dbms::DatabaseAccess> old_db;
+#ifdef MG_ENTERPRISE
+    std::shared_ptr<versioning::Branch> old_branch;  // After old_db, so it dies first: its pin release needs the db.
+#endif
     {
       std::lock_guard lock{db_acc_mutex_};
+#ifdef MG_ENTERPRISE
+      // Called with the SAME db whenever a RUN "extra" field changes (RuntimeConfig::Configure): that is not a move,
+      // the session keeps its branch state. Only a genuinely different database (compared by identity, not name) resets
+      // it.
+      if (db_acc_ != new_db) {
+        MG_ASSERT(!branch_ || !HasOpenAccessor(), "The session's branch cannot change under an open transaction.");
+        old_branch = std::exchange(branch_, nullptr);
+        dropped_branch_.reset();
+      }
+#endif
       old_db = std::exchange(db_acc_, std::move(new_db));
       in_explicit_db_ = in_explicit_db;
     }
@@ -293,10 +308,17 @@ struct CurrentDB {
     // old_db is destructed below, OUTSIDE the lock, because the storage-accessor dtors take storage locks
     // and must not run under db_acc_mutex_ (its leaf-lock property).
     std::optional<memgraph::dbms::DatabaseAccess> old_db;
+#ifdef MG_ENTERPRISE
+    std::shared_ptr<versioning::Branch> old_branch;  // After old_db, so it dies first: its pin release needs the db.
+#endif
     {
       std::lock_guard lock{db_acc_mutex_};
       old_db.swap(db_acc_);
     }
+#ifdef MG_ENTERPRISE
+    old_branch = std::exchange(branch_, nullptr);
+    dropped_branch_.reset();
+#endif
     // Release the storage-side accessors FIRST, while old_db still pins the Database/Storage alive.
     // ~InMemoryAccessor runs Abort()/FinalizeTransaction() which dereference the Storage, and the gatekeeper
     // never destroys the Storage while an Accessor is live (finish_suspend asserts count_==0). Releasing the
@@ -305,6 +327,9 @@ struct CurrentDB {
     db_transactional_accessor_.reset();
     execution_db_accessor_.reset();
     trigger_context_collector_.reset();
+#ifdef MG_ENTERPRISE
+    old_branch.reset();  // A branch transaction's accessor is the branch storage's, so the branch goes after them.
+#endif
     old_db.reset();  // db access released last; still outside db_acc_mutex_
   }
 
@@ -317,12 +342,21 @@ struct CurrentDB {
   bool ReleaseDbIfMarked() {
     if (db_transactional_accessor_ || execution_db_accessor_ || trigger_context_collector_) return false;
     std::optional<memgraph::dbms::DatabaseAccess> old_db;
+#ifdef MG_ENTERPRISE
+    std::shared_ptr<versioning::Branch> old_branch;  // After old_db, so it dies first: its pin release needs the db.
+#endif
     {
       std::lock_guard lock{db_acc_mutex_};
       if (db_acc_ && db_acc_->is_marked_for_deletion()) {
         old_db.swap(db_acc_);
       }
     }
+#ifdef MG_ENTERPRISE
+    if (old_db) {
+      old_branch = std::exchange(branch_, nullptr);
+      dropped_branch_.reset();
+    }
+#endif
     return old_db.has_value();
   }
 
@@ -354,6 +388,42 @@ struct CurrentDB {
     return {db_acc_->get()->name(), db_acc_->is_marked_for_deletion(), db_acc_->get()->uuid()};
   }
 
+#ifdef MG_ENTERPRISE
+  // The session's branch; std::nullopt means `main`. A dropped branch whose hold ReleaseBranchIfDropped released still
+  // names it, so it never reads as main (see ThrowIfBranchGone).
+  std::optional<std::string_view> CurrentVersion() const {
+    if (branch_) return std::string_view{branch_->name()};
+    if (dropped_branch_) return std::string_view{*dropped_branch_};
+    return std::nullopt;
+  }
+
+  // Moves the session onto `branch` (nullptr: main) within its database; a dropped branch it left is forgotten. Only
+  // without a live storage accessor: a transaction's branch is fixed in its BranchContext. `branch` has a core.
+  void SetBranch(std::shared_ptr<versioning::Branch> branch) {
+    DMG_ASSERT(!branch || branch->core(), "SetBranch: the branch has no core.");
+    MG_ASSERT(!HasOpenAccessor(), "The session's branch cannot change under an open transaction.");
+    dropped_branch_.reset();
+    branch_.swap(branch);  // The previous branch goes when `branch` does, while db_acc_ still pins the database.
+  }
+
+  // Mirror of ReleaseDbIfMarked for the branch: a branch dropped under the session is released (and remembered by
+  // name) once no storage accessor is live. Returns true iff it released one.
+  bool ReleaseBranchIfDropped() {
+    if (!branch_ || !branch_->dropped() || HasOpenAccessor()) return false;
+    dropped_branch_ = branch_->name();
+    branch_.reset();
+    return true;
+  }
+
+  // A branch dropped under the session (DROP BRANCH ... FORCE, replica demotion) never falls back to `main`: every
+  // query throws here until the session switches.
+  // `on_replica` names the demotion as the cause.
+  void ThrowIfBranchGone(bool on_replica = false);
+
+  // nullptr on `main`, and after a dropped branch was released.
+  std::shared_ptr<versioning::Branch> const &branch() const { return branch_; }
+
+#endif
   // TODO: don't provide explicitly via constructor, instead have a lazy way of getting the current/default
   // DatabaseAccess
   //       hence, explict bolt "use DB" in metadata wouldn't necessarily get access unless query required it.
@@ -376,6 +446,21 @@ struct CurrentDB {
   // GKInternals::mutex_ that finish_suspend() holds across a whole ~Database; nesting them would stall the
   // session table behind a tenant suspend.
   mutable std::mutex db_acc_mutex_;
+#ifdef MG_ENTERPRISE
+
+ private:
+  bool HasOpenAccessor() const {
+    return db_transactional_accessor_ || execution_db_accessor_ || trigger_context_collector_;
+  }
+
+  // The session's hold on its branch, like db_acc_ for its database: kept (with its core and fork pin) even if the
+  // branch is dropped, until ReleaseBranchIfDropped or a move. Declared after db_acc_ and the accessors, so the
+  // session's destruction releases it before the database.
+  std::shared_ptr<versioning::Branch> branch_;
+  // Name of a dropped branch ReleaseBranchIfDropped released; the session stays on it until it moves. Unlike a released
+  // database ("no database"), a released branch must not read as main.
+  std::optional<std::string> dropped_branch_;
+#endif
 };
 
 using UserParameters_fn = std::function<UserParameters(storage::Storage const *)>;

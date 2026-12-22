@@ -554,7 +554,7 @@ class VersioningBranchEngineTest : public testing::Test {
   // Opens the fixture's branch transaction, Ctx(), ended by EndTransaction().
   mv::BranchContext &Begin(ms::StorageAccessType type = ms::WRITE,
                            std::optional<ms::IsolationLevel> isolation = std::nullopt) {
-    txn_ = Core().Access(branch_, type, isolation);
+    txn_ = branch_->Access(type, isolation);
     return *txn_;
   }
 
@@ -720,7 +720,7 @@ class VersioningBranchEngineTest : public testing::Test {
     constexpr auto kOld = ms::View::OLD;
 
     // Without an overlay a base vertex expands to main's edges.
-    auto before_owner = Core().Access(branch_, ms::READ, ms::IsolationLevel::SNAPSHOT_ISOLATION);
+    auto before_owner = branch_->Access(ms::READ, ms::IsolationLevel::SNAPSHOT_ISOLATION);
     EXPECT_FALSE(HasOverlay(a));
     EXPECT_FALSE(MainVertex(a)->branched());
     EXPECT_EQ(expand(*before_owner, a, kOut, kNew), gids({e1, e2, e3, loop}));
@@ -754,10 +754,10 @@ class VersioningBranchEngineTest : public testing::Test {
     EndTransaction();
 
     // An uncommitted delete deletes the edge for its own transaction only, and not at OLD before the command advances.
-    auto other_owner = Core().Access(branch_, ms::READ);
+    auto other_owner = branch_->Access(ms::READ);
     auto &other = *other_owner;
     {
-      auto writer = Core().Access(branch_, ms::WRITE);
+      auto writer = branch_->Access(ms::WRITE);
       ASSERT_FALSE(WriteEdgeOverlay(*writer, e1, deleted).has_value());
       EXPECT_EQ(expand(*writer, a, kOut, kNew), gids({e3}));
       EXPECT_EQ(expand(*writer, b, kIn, kNew), gids({}));
@@ -850,7 +850,7 @@ class VersioningBranchEngineTest : public testing::Test {
 
   template <typename Edit>
   void SeedVertex(ms::Gid gid, Edit &&edit) {
-    auto acc = Core().Access(branch_, ms::WRITE);
+    auto acc = branch_->Access(ms::WRITE);
     ASSERT_FALSE(WriteVertexOverlay(*acc, gid, edit).has_value());
     Commit(*acc);
   }
@@ -905,7 +905,7 @@ class VersioningBranchEngineTest : public testing::Test {
 
   template <typename Edit>
   void SeedEdge(const MainEdge &edge, Edit &&edit) {
-    auto acc = Core().Access(branch_, ms::WRITE);
+    auto acc = branch_->Access(ms::WRITE);
     ASSERT_FALSE(WriteEdgeOverlay(*acc, edge, edit).has_value());
     Commit(*acc);
   }
@@ -1014,8 +1014,8 @@ class VersioningBranchEngineTest : public testing::Test {
         };
     std::vector<uint64_t> const once{e.gid.AsUint()};
     {
-      auto other_owner = Core().Access(branch_, ms::READ);
-      auto writer = Core().Access(branch_, ms::WRITE);
+      auto other_owner = branch_->Access(ms::READ);
+      auto writer = branch_->Access(ms::WRITE);
       ASSERT_FALSE(WriteEdgeOverlay(*writer, e, deleted).has_value());
       EXPECT_EQ(ClaimedEntries(a, ms::EdgeDirection::OUT), 0U) << "the delete popped the claimed entry";
       expect_expansions(*writer, once, {});
@@ -1050,11 +1050,11 @@ class VersioningBranchEngineTest : public testing::Test {
       return *ctx.GetProperty(*edge, x, ms::View::NEW);
     };
     auto const check = [&](auto edit, const ms::PropertyValue &snapshot_reads, const ms::PropertyValue &after_reads) {
-      auto snapshot_owner = Core().Access(branch_, ms::READ);
+      auto snapshot_owner = branch_->Access(ms::READ);
       SeedEdge(e, edit);
       EXPECT_EQ(read(*snapshot_owner), snapshot_reads) << "the snapshot predates the write";
       snapshot_owner.reset();
-      auto after_owner = Core().Access(branch_, ms::READ);
+      auto after_owner = branch_->Access(ms::READ);
       EXPECT_EQ(read(*after_owner), after_reads);
     };
     check([&](OverlayEdit &s) { s.RemoveProperty(x); }, Int(1), ms::PropertyValue{});
@@ -1099,7 +1099,7 @@ TEST_F(VersioningBranchEngineTest, BranchVerticesListAnOwnUncommittedBaseDeleteA
   auto const a = CreateMainVertex({}, {});
   auto const b = CreateMainVertex({}, {});
   Fork();
-  auto writer = Core().Access(branch_, ms::WRITE);
+  auto writer = branch_->Access(ms::WRITE);
   ASSERT_FALSE(WriteVertexOverlay(*writer, a, [](OverlayEdit &s) { s.MarkDeleted(); }).has_value());
   EXPECT_EQ(VertexGids(*writer, ms::View::OLD), (std::vector<uint64_t>{a.AsUint(), b.AsUint()}));
   EXPECT_EQ(VertexGids(*writer, ms::View::NEW), (std::vector<uint64_t>{b.AsUint()}));
@@ -1137,7 +1137,7 @@ TEST_F(VersioningBranchEngineTest, AKeySetRemovedAndSetAgainInOneTransactionRead
   auto const x = Prop("x");
   auto const a = CreateMainVertex({}, {{x, Int(1)}});
   Fork();
-  auto writer = Core().Access(branch_, ms::WRITE);
+  auto writer = branch_->Access(ms::WRITE);
   ASSERT_FALSE(WriteVertexOverlay(*writer, a, [&](OverlayEdit &s) {
                  s.SetProperty(x, Int(5));
                  s.RemoveProperty(x);
@@ -1339,7 +1339,7 @@ TEST_F(VersioningBranchEngineTest, AccessSaysWhyMainWouldNotOpenTheForkPoint) {
   Fork();
   auto const failure = [&] {
     try {
-      Core().Access(branch_, ms::READ);
+      branch_->Access(ms::READ);
     } catch (const ms::InvalidOperationException &e) {
       return std::string{e.what()};
     }
@@ -1365,8 +1365,8 @@ TEST_F(VersioningBranchEngineTest, SnapshotAndReadCommittedBranchReadersSeeAnOve
   Fork();
   SeedVertex(b, [](OverlayEdit &) {});  // an overlay that exists but changes nothing yet
 
-  auto snapshot_owner = Core().Access(branch_, ms::READ, ms::IsolationLevel::SNAPSHOT_ISOLATION);
-  auto committed_owner = Core().Access(branch_, ms::READ, ms::IsolationLevel::READ_COMMITTED);
+  auto snapshot_owner = branch_->Access(ms::READ, ms::IsolationLevel::SNAPSHOT_ISOLATION);
+  auto committed_owner = branch_->Access(ms::READ, ms::IsolationLevel::READ_COMMITTED);
   auto &snapshot_ctx = *snapshot_owner;
   auto &committed_ctx = *committed_owner;
 
@@ -1479,10 +1479,8 @@ TEST_F(VersioningBranchEngineTest, ConcurrentBranchReadersAndWritersSeeStableSna
       int64_t last_round = 0;
       int taken = 0;
       do {
-        auto ctx_owner =
-            Core().Access(branch_,
-                          ms::READ,
-                          reader == 2 ? ms::IsolationLevel::READ_COMMITTED : ms::IsolationLevel::SNAPSHOT_ISOLATION);
+        auto ctx_owner = branch_->Access(
+            ms::READ, reader == 2 ? ms::IsolationLevel::READ_COMMITTED : ms::IsolationLevel::SNAPSHOT_ISOLATION);
         auto &ctx = *ctx_owner;
         if (reader == 2) {  // read committed: each value is some commit's
           for (auto const gid : gids) {
@@ -1519,7 +1517,7 @@ struct SnapshotReader {
 };
 
 SnapshotReader OpenSnapshotReader(std::shared_ptr<mv::Branch> branch) {
-  return SnapshotReader{.ctx = branch->core()->Access(branch, ms::READ, ms::IsolationLevel::SNAPSHOT_ISOLATION)};
+  return SnapshotReader{.ctx = branch->Access(ms::READ, ms::IsolationLevel::SNAPSHOT_ISOLATION)};
 }
 
 // A snapshot that began before an overlay write reads the overlay as it was: the base's labels from creation, the
@@ -1931,7 +1929,7 @@ TEST_F(VersioningBranchWriteTest, AWriteOverAConcurrentDeleteConflictsUnderReadC
   auto const b = CreateMainVertex({}, {});
   Fork();
   {
-    auto writer = Core().Access(branch_, ms::WRITE, ms::IsolationLevel::READ_COMMITTED);
+    auto writer = branch_->Access(ms::WRITE, ms::IsolationLevel::READ_COMMITTED);
     auto base_vertex = *writer->FindBaseVertex(a);
     Write([&] { EXPECT_TRUE(*Ctx().DeleteBaseVertex(a, true)); });
     EXPECT_FALSE(writer->ResolveVertex(a, ms::View::NEW).has_value()) << "read committed sees the delete";
@@ -1940,9 +1938,9 @@ TEST_F(VersioningBranchWriteTest, AWriteOverAConcurrentDeleteConflictsUnderReadC
     writer->Abort();
   }
   {
-    auto deleter = Core().Access(branch_, ms::WRITE, kSnapshotIsolation);
+    auto deleter = branch_->Access(ms::WRITE, kSnapshotIsolation);
     EXPECT_TRUE(*deleter->DeleteBaseVertex(b, true));
-    auto writer = Core().Access(branch_, ms::WRITE, ms::IsolationLevel::READ_UNCOMMITTED);
+    auto writer = branch_->Access(ms::WRITE, ms::IsolationLevel::READ_UNCOMMITTED);
     auto base_vertex = *writer->FindBaseVertex(b);
     EXPECT_EQ(writer->SetProperty(base_vertex, x, Int(2)).error(), ms::Error::SERIALIZATION_ERROR);
     EXPECT_EQ(writer->AddLabel(base_vertex, Label("L")).error(), ms::Error::SERIALIZATION_ERROR);
@@ -1960,7 +1958,7 @@ TEST_F(VersioningBranchWriteTest, ADeleteOverAConcurrentDeleteConflictsUnderRead
   auto const e = CreateMainEdge(a, b, "E");
   Fork();
   {
-    auto writer = Core().Access(branch_, ms::WRITE, ms::IsolationLevel::READ_COMMITTED);
+    auto writer = branch_->Access(ms::WRITE, ms::IsolationLevel::READ_COMMITTED);
     Write([&] { EXPECT_TRUE(*Ctx().DeleteBaseVertex(c, true)); });
     EXPECT_EQ(writer->DeleteBaseVertex(c, true).error(), ms::Error::SERIALIZATION_ERROR);
     writer->Abort();
@@ -1969,9 +1967,9 @@ TEST_F(VersioningBranchWriteTest, ADeleteOverAConcurrentDeleteConflictsUnderRead
   // b's delete deletes e, so a's delete meets e's uncommitted delete mark as well as b's.
   for (auto const &[gid, detach] : {std::pair{b, true}, std::pair{a, true}, std::pair{a, false}}) {
     {
-      auto deleter = Core().Access(branch_, ms::WRITE, kSnapshotIsolation);
+      auto deleter = branch_->Access(ms::WRITE, kSnapshotIsolation);
       EXPECT_TRUE(*deleter->DeleteBaseVertex(b, true));
-      auto writer = Core().Access(branch_, ms::WRITE, ms::IsolationLevel::READ_UNCOMMITTED);
+      auto writer = branch_->Access(ms::WRITE, ms::IsolationLevel::READ_UNCOMMITTED);
       EXPECT_EQ(writer->DeleteBaseVertex(gid, detach).error(), ms::Error::SERIALIZATION_ERROR);
       writer->Abort();
       deleter->Abort();
@@ -2030,7 +2028,7 @@ TEST_F(VersioningBranchWriteTest, WritesConflictOnTheOverlayAsOnMain) {
   auto base_first = BaseOf(a);
   ASSERT_TRUE(Ctx().SetProperty(base_first, x, Int(2)).has_value());
 
-  auto other_owner = Core().Access(branch_, ms::WRITE, kSnapshotIsolation);
+  auto other_owner = branch_->Access(ms::WRITE, kSnapshotIsolation);
   auto &other = *other_owner;
   auto base_vertex = *other.FindBaseVertex(a);
   EXPECT_EQ(other.SetProperty(base_vertex, x, Int(3)).error(), ms::Error::SERIALIZATION_ERROR);
@@ -2109,7 +2107,7 @@ TEST_F(VersioningBranchWriteTest, DeletingDifferentBaseEdgesAtOneVertexConcurren
   auto &first = Begin(ms::WRITE, kSnapshotIsolation);
   ASSERT_TRUE(*Ctx().DeleteBaseVertex(b, true));
 
-  auto other_owner = Core().Access(branch_, ms::WRITE, kSnapshotIsolation);
+  auto other_owner = branch_->Access(ms::WRITE, kSnapshotIsolation);
   auto &other = *other_owner;
   EXPECT_EQ(other.DeleteBaseVertex(c, true).error(), ms::Error::SERIALIZATION_ERROR) << "a is held by the first";
   other.Abort();
@@ -2137,7 +2135,7 @@ TEST_F(VersioningBranchWriteTest, DeletingTheSameBaseEdgeConcurrentlyConflictsOn
   auto &first = Begin(ms::WRITE, kSnapshotIsolation);
   ASSERT_TRUE(*Ctx().DeleteBaseVertex(b, true));
 
-  auto other_owner = Core().Access(branch_, ms::WRITE, kSnapshotIsolation);
+  auto other_owner = branch_->Access(ms::WRITE, kSnapshotIsolation);
   auto &other = *other_owner;
   EXPECT_EQ(other.DeleteBaseVertex(a, true).error(), ms::Error::SERIALIZATION_ERROR);
   other.Abort();
@@ -2300,7 +2298,7 @@ TEST_F(VersioningBranchWriteTest, AFailedDetachChangesNothingAndLeavesTheEdgesCl
   auto base_a = BaseOf(a);
   ASSERT_TRUE(Ctx().AddLabel(base_a, l).has_value());
 
-  auto other_owner = Core().Access(branch_, ms::WRITE, kSnapshotIsolation);
+  auto other_owner = branch_->Access(ms::WRITE, kSnapshotIsolation);
   auto &other = *other_owner;
   EXPECT_EQ(other.DeleteBaseVertex(a, true).error(), ms::Error::SERIALIZATION_ERROR);
   EXPECT_EQ(EdgesOf(other, a, ms::EdgeDirection::OUT, ms::View::NEW).size(), 2U) << "A->B and the loop";
@@ -2433,7 +2431,7 @@ class VersioningBranchEdgeWriteTest : public VersioningBranchWriteTest {
   // A second session on the same branch, its write transaction aborted at the end of the scope.
   struct Session {
     explicit Session(VersioningBranchEdgeWriteTest &test)
-        : owner(test.Core().Access(test.branch_, ms::WRITE, kSnapshotIsolation)) {}
+        : owner(test.branch_->Access(ms::WRITE, kSnapshotIsolation)) {}
 
     ~Session() { owner->Abort(); }
 
@@ -2827,8 +2825,8 @@ TEST_F(VersioningBranchEdgeWriteTest,
   Fork();
   constexpr auto kConflict = ms::Error::SERIALIZATION_ERROR;
   {
-    auto write_writer = Core().Access(branch_, ms::WRITE, ms::IsolationLevel::READ_COMMITTED);
-    auto delete_writer = Core().Access(branch_, ms::WRITE, ms::IsolationLevel::READ_COMMITTED);
+    auto write_writer = branch_->Access(ms::WRITE, ms::IsolationLevel::READ_COMMITTED);
+    auto delete_writer = branch_->Access(ms::WRITE, ms::IsolationLevel::READ_COMMITTED);
     auto e1 = BaseEdge(g.e1, write_writer.get());
     auto e1_again = BaseEdge(g.e1, delete_writer.get());
     Write([&] { EXPECT_TRUE(*Ctx().DeleteBaseEdge(BaseEdge(g.e1))); });
@@ -2839,7 +2837,7 @@ TEST_F(VersioningBranchEdgeWriteTest,
     delete_writer->Abort();
   }
   {
-    auto writer = Core().Access(branch_, ms::WRITE, kSnapshotIsolation);
+    auto writer = branch_->Access(ms::WRITE, kSnapshotIsolation);
     EXPECT_FALSE(*writer->DeleteBaseEdge(BaseEdge(g.e1, writer.get()))) << "deleted before this transaction began";
     EXPECT_TRUE(*writer->DeleteBaseEdge(BaseEdge(g.e2, writer.get())));
     EXPECT_FALSE(*writer->DeleteBaseEdge(BaseEdge(g.e2, writer.get()))) << "deleted by this transaction";
@@ -2852,7 +2850,7 @@ TEST_F(VersioningBranchEdgeWriteTest,
       {
         Session deleter{*this};
         EXPECT_TRUE(*deleter.ctx.DeleteBaseEdge(BaseEdge(g.e2, &deleter.ctx)));
-        auto writer = Core().Access(branch_, ms::WRITE, level);
+        auto writer = branch_->Access(ms::WRITE, level);
         EXPECT_EQ(op(*writer), kConflict);
         writer->Abort();
       }
@@ -3042,7 +3040,7 @@ TEST_F(VersioningBranchEdgeWriteTest, ADeleteBaseEdgeSerializationErrorPoisonsTh
 TEST_F(VersioningBranchEdgeWriteTest, AnUncommittedDeleteIsInvisibleToOtherTransactionsAtBothViews) {
   auto const g = MakeGraph();
   Fork();
-  auto reader_owner = Core().Access(branch_, ms::READ, kSnapshotIsolation);
+  auto reader_owner = branch_->Access(ms::READ, kSnapshotIsolation);
   auto &reader = *reader_owner;
   auto const gids = [&](mv::BranchContext &ctx, ms::View view) {
     std::set<uint64_t> out;
