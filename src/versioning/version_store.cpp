@@ -288,7 +288,7 @@ std::expected<std::shared_ptr<Branch>, std::string> VersionStore::Checkout(std::
   const std::shared_lock guard{mutex_};
   const auto it = branches_.find(name);
   if (it == branches_.end()) return std::unexpected(fmt::format("Branch '{}' does not exist.", name));
-  Branch &branch = *it->second;
+  const Branch &branch = *it->second;
   if (const auto &reason = branch.unavailable_reason()) {
     return std::unexpected(DescribeUnavailableBranch(name, *reason, branch.directory_));
   }
