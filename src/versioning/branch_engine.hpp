@@ -350,15 +350,16 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
 
   // Unkeyed: the branch's whole count (BranchCore::ApproximateCounts). Keyed: main at the fork plus the branch
   // storage's own, so base objects the branch deleted or re-keyed still count; the whole count if either lacks the
-  // index. Index stats are main's.
+  // index. A bounded scan's estimate adds the two the same way. Index stats are main's.
   uint64_t ApproximateVertexCount() const override;
   uint64_t ApproximateVertexCount(storage::LabelId label) const override;
   uint64_t ApproximateVertexCount(storage::LabelId label,
                                   std::span<storage::PropertyPath const> properties) const override;
   uint64_t ApproximateVertexCount(storage::LabelId label, std::span<storage::PropertyPath const> properties,
                                   std::span<storage::PropertyValue const> values) const override;
-  uint64_t ApproximateVertexCount(storage::LabelId label, std::span<storage::PropertyPath const> properties,
-                                  std::span<storage::PropertyValueRange const> bounds) const override;
+  storage::IndexScanEstimate EstimateIndexScan(storage::LabelId label,
+                                               std::span<storage::PropertyPath const> properties,
+                                               std::span<storage::PropertyValueRange const> bounds) const override;
   uint64_t ApproximateVertexCount(storage::PropertyId property) const override;
   uint64_t ApproximateVertexCount(storage::PropertyId property, storage::PropertyValue const &value) const override;
   uint64_t ApproximateVertexCount(storage::PropertyId property,
@@ -571,6 +572,12 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
     template <typename... Args>
     uint64_t ApproximateVertexCount(Args &&...args) const {
       return self.InMemoryAccessor::ApproximateVertexCount(std::forward<Args>(args)...);
+    }
+
+    storage::IndexScanEstimate EstimateIndexScan(storage::LabelId label,
+                                                 std::span<storage::PropertyPath const> properties,
+                                                 std::span<storage::PropertyValueRange const> bounds) const {
+      return self.InMemoryAccessor::EstimateIndexScan(label, properties, bounds);
     }
 
     template <typename... Args>

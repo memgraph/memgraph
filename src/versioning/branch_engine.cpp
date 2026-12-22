@@ -432,13 +432,19 @@ uint64_t BranchContext::ApproximateVertexCount(storage::LabelId label,
       [&](auto const &acc) { return acc.ApproximateVertexCount(label, properties, values); });
 }
 
-uint64_t BranchContext::ApproximateVertexCount(storage::LabelId label,
-                                               std::span<storage::PropertyPath const> properties,
-                                               std::span<storage::PropertyValueRange const> bounds) const {
-  return KeyedCount(
-      false,
-      [&](auto const &acc) { return acc.LabelPropertyIndexReady(label, properties); },
-      [&](auto const &acc) { return acc.ApproximateVertexCount(label, properties, bounds); });
+storage::IndexScanEstimate BranchContext::EstimateIndexScan(storage::LabelId label,
+                                                            std::span<storage::PropertyPath const> properties,
+                                                            std::span<storage::PropertyValueRange const> bounds) const {
+  const InMemoryAccessor &own = *this;
+  if (!(historical_->LabelPropertyIndexReady(label, properties) && own.LabelPropertyIndexReady(label, properties))) {
+    const auto vertices = core().ApproximateCounts().vertices;
+    return {.rows = vertices, .entries = vertices};
+  }
+  const auto base = historical_->EstimateIndexScan(label, properties, bounds);
+  const auto branch = OwnCounts{own}.EstimateIndexScan(label, properties, bounds);
+  return {.rows = base.rows + branch.rows,
+          .entries = base.entries + branch.entries,
+          .satisfiable = base.satisfiable && branch.satisfiable};
 }
 
 uint64_t BranchContext::ApproximateVertexCount(storage::PropertyId property) const {

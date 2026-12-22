@@ -84,9 +84,22 @@ storage::PropertyValueRange NormalizeRange(storage::PropertyValueRange const &ra
   return result;
 }
 
+// Whether `value` lies within `range`'s bounds. An INVALID range admits nothing, whatever its bounds are: an empty one
+// carries none, and reading those as unbounded would admit every value.
+bool WithinBounds(storage::PropertyValueRange const &range, storage::PropertyValue const &value) {
+  if (range.type_ == storage::PropertyRangeType::INVALID) return false;
+  if (range.lower_) {
+    if (range.lower_->IsInclusive() ? value < range.lower_->value() : value <= range.lower_->value()) return false;
+  }
+  if (range.upper_) {
+    if (range.upper_->IsInclusive() ? range.upper_->value() < value : range.upper_->value() <= value) return false;
+  }
+  return true;
+}
+
 // A single-property range as the storage scan applies it: bounds, IS_NOT_NULL, the planner's value predicate.
 bool BranchValueInRange(storage::PropertyValueRange const &range, storage::PropertyValue const &value) {
-  if (!range.IsValueInRange(value)) return false;
+  if (!WithinBounds(range, value)) return false;
   if (range.type_ == storage::PropertyRangeType::IS_NOT_NULL && value.IsNull()) return false;
   auto const &pred = range.GetValuePredicate();
   return !pred || (*pred)(value);
