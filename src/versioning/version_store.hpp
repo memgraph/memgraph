@@ -96,6 +96,7 @@ class VersionStore {
   // The callbacks must stay bound to the owning storage for the store's lifetime. `set_retention_floor`
   // (kNoRetentionFloor when no branch exists) runs under the store's mutex, so no callback may call back in.
   // `restored` are installed without a ledger write and the store owns each `runtime_pin`. `next_branch_id` is >= 2.
+  // Warns about every entry of `branches_root` that is not a restored branch's directory or `.old`; leaves it as is.
   VersionStore(std::function<ForkPoint()> acquire_pin, std::function<void(uint64_t)> release_pin,
                std::function<void(uint64_t)> set_retention_floor, BranchLedger ledger,
                std::filesystem::path branches_root, uint64_t next_branch_id, std::span<const RestoredBranch> restored);

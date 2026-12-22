@@ -77,6 +77,25 @@ std::expected<void, std::string> PrepareBranchDirectory(const std::filesystem::p
   }
   return {};
 }
+
+// Warns about every entry of `root` that is neither `.old` nor the directory of a restored branch. Never touches any.
+void WarnAboutUnownedDirectories(const std::filesystem::path &root,
+                                 std::span<const VersionStore::RestoredBranch> restored) {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  fs::directory_iterator it{root, ec};
+  if (ec == std::errc::no_such_file_or_directory) return;
+  const fs::directory_iterator end;
+  for (; !ec && it != end; it.increment(ec)) {
+    const auto name = it->path().filename().string();
+    if (name == ".old") continue;
+    if (std::ranges::any_of(restored, [&](const auto &r) { return name == std::to_string(r.branch.info.id); }))
+      continue;
+    spdlog::warn("Graph Versioning: found an entry with no branch at '{}'; it is ignored and left as is",
+                 it->path().string());
+  }
+  if (ec) spdlog::warn("Graph Versioning: cannot list '{}': {}", root.string(), ec.message());
+}
 }  // namespace
 
 Branch::Branch(std::string name, BranchInfo info, uint64_t fork_ts, std::function<void(uint64_t)> release_pin,
@@ -127,6 +146,7 @@ VersionStore::VersionStore(std::function<ForkPoint()> acquire_pin, std::function
         name,
         std::make_shared<Branch>(name, info, runtime_pin, release_pin_, branches_root_ / std::to_string(info.id)));
   }
+  WarnAboutUnownedDirectories(branches_root_, restored);
   memgraph::metrics::Metrics().global.versioning_active_branches->Increment(static_cast<double>(branches_.size()));
   PublishRetentionFloor_();
 }

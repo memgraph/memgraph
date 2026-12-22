@@ -11,6 +11,8 @@
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
+#include <spdlog/sinks/ostream_sink.h>
+#include <spdlog/spdlog.h>
 
 #include <algorithm>
 #include <atomic>
@@ -24,6 +26,7 @@
 #include <memory>
 #include <mutex>
 #include <span>
+#include <sstream>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -31,6 +34,7 @@
 
 #include "kvstore/kvstore.hpp"
 #include "storage/v2/durability/retention_floor.hpp"
+#include "utils/on_scope_exit.hpp"
 #include "utils/uuid.hpp"
 #include "versioning/branch_ledger.hpp"
 #include "versioning/version_store.hpp"
@@ -99,6 +103,23 @@ class VersionStoreTest : public ::testing::Test {
         {.branch = {.name = "a", .info = {.id = 5, .fork = {.durable_fork_ts = 100}}}, .runtime_pin = Acquire()},
         {.branch = {.name = "b", .info = {.id = 6, .fork = {.durable_fork_ts = 101}}}, .runtime_pin = Acquire()}};
     return MakeStore(2, restored);
+  }
+
+  // Builds a store while capturing what it logs at warn and above.
+  std::string MakeStoreCapturingLog(uint64_t next_branch_id, std::span<const VersionStore::RestoredBranch> restored) {
+    std::ostringstream captured;
+    auto sink = std::make_shared<spdlog::sinks::ostream_sink_mt>(captured);
+    sink->set_level(spdlog::level::warn);
+    auto &sinks = spdlog::default_logger()->sinks();
+    sinks.push_back(sink);
+    const auto previous_level = spdlog::default_logger()->level();
+    memgraph::utils::OnScopeExit restore{[&] {
+      spdlog::default_logger()->set_level(previous_level);
+      std::erase(sinks, sink);
+    }};
+    spdlog::default_logger()->set_level(spdlog::level::warn);
+    auto store = MakeStore(next_branch_id, restored);
+    return captured.str();
   }
 
   memgraph::versioning::BranchLedger Ledger() const { return memgraph::versioning::BranchLedger{*kv_, rel_dir_}; }
@@ -355,6 +376,51 @@ TEST_F(VersionStoreTest, RestoreOfNothingPublishesNoFloorAndStaysEmpty) {
   ASSERT_FALSE(floors_.empty());
   EXPECT_EQ(floors_.back(), kNoRetentionFloor);
   EXPECT_EQ(store->CreateBranch("a")->id, 5);
+}
+
+TEST_F(VersionStoreTest, StartupWarnsAboutEachDirectoryWithNoBranchAndLeavesIt) {
+  const std::vector<VersionStore::RestoredBranch> restored{
+      {.branch = {.name = "a", .info = {.id = 2, .fork = {.durable_fork_ts = 100}}}, .runtime_pin = Acquire()},
+      {.branch = {.name = "b", .info = {.id = 4, .fork = {.durable_fork_ts = 101}}}, .runtime_pin = Acquire()},
+      {.branch = {.name = "u", .info = {.id = 30, .fork = {.durable_fork_ts = 102}}}, .runtime_pin = Acquire()}};
+  MakeDir(2);
+  MakeDir(4);
+  MakeDir(30);
+  MakeDir(3);  // a drop's leftover: below next, not in the ledger
+  {
+    std::ofstream{BranchDir(3) / "leftover"} << "x";
+  }
+  MakeDir(31);  // a create's leftover: the next id
+  const auto stray = root_ / "x";
+  std::filesystem::create_directories(stray);
+  std::filesystem::create_directories(root_ / ".old" / "9-1");
+
+  const auto log = MakeStoreCapturingLog(31, restored);
+
+  const auto quoted = [](const std::filesystem::path &p) { return "'" + p.string() + "'"; };
+  const auto count = [&](const std::string &needle) {
+    size_t n = 0;
+    for (auto pos = log.find(needle); pos != std::string::npos; pos = log.find(needle, pos + 1)) ++n;
+    return n;
+  };
+  EXPECT_EQ(count(quoted(BranchDir(3))), 1) << log;
+  EXPECT_EQ(count(quoted(BranchDir(31))), 1) << log;
+  EXPECT_EQ(count(quoted(stray)), 1) << log;
+  EXPECT_EQ(count(quoted(BranchDir(2))), 0) << log;
+  EXPECT_EQ(count(quoted(BranchDir(4))), 0) << log;
+  EXPECT_EQ(count(quoted(BranchDir(30))), 0) << log;
+  EXPECT_EQ(count(".old"), 0) << log;
+
+  for (const auto id : {2, 3, 4, 30, 31}) EXPECT_TRUE(std::filesystem::is_directory(BranchDir(id)));
+  EXPECT_TRUE(std::filesystem::exists(BranchDir(3) / "leftover"));
+  EXPECT_TRUE(std::filesystem::is_directory(stray));
+  EXPECT_TRUE(std::filesystem::is_directory(root_ / ".old" / "9-1"));
+}
+
+TEST_F(VersionStoreTest, StartupWithNoBranchesDirectoryIsSilentAndCreatesNothing) {
+  const auto log = MakeStoreCapturingLog(2, {});
+  EXPECT_TRUE(log.empty()) << log;
+  EXPECT_FALSE(std::filesystem::exists(root_));
 }
 
 TEST_F(VersionStoreTest, RetentionFloorIsRepublishedAfterFailedCreate) {
