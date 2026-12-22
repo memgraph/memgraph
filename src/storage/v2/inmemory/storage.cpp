@@ -3307,8 +3307,12 @@ InMemoryStorage::HistoricalAccess(uint64_t fork_ts, std::optional<std::chrono::m
 std::expected<Storage::Accessor::GuardBorrowedAccessor, InMemoryStorage::HistoricalAccessError>
 InMemoryStorage::HistoricalAccess(uint64_t fork_ts, LentHold hold) {
   if (!TakeForkPinReference(fork_ts)) return std::unexpected{HistoricalAccessError::ForkTimestampNotPinned};
-  utils::OnScopeExit release_on_throw{[this, fork_ts] { ReleaseForkPin(fork_ts); }};
-  auto build_transaction = [this, fork_ts] { return CreateHistoricalTransaction(fork_ts); };
+  auto const reader_id = MintHistoricalReaderId();
+  utils::OnScopeExit release_on_throw{[this, fork_ts, reader_id] {
+    ReleaseForkPin(fork_ts);
+    FinishHistoricalReaderId(reader_id);
+  }};
+  auto build_transaction = [this, fork_ts, reader_id] { return CreateHistoricalTransaction(fork_ts, reader_id); };
   // Wrapped as soon as it exists, so every later exit hands the hold back to the lender.
   Storage::Accessor::GuardBorrowedAccessor accessor{
       new InMemoryAccessor{Storage::Accessor::historical_access, this, std::move(build_transaction), hold},
