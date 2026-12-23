@@ -47,7 +47,7 @@ query skips row 3. Row 7 is checked only at startup.
 | # | Requirement | Error when not met |
 |---|---|---|
 | 1 | Enterprise build (versioning is compiled only under `MG_ENTERPRISE`) | `Query is part of the Enterprise feature. In order to run it, you need an Enterprise license.` |
-| 2 | Started with `--experimental-enabled=versioning` (startup-only) | `Graph versioning is disabled. Start Memgraph with --experimental-enabled=versioning to use branch queries.` for every branch query (§8) |
+| 2 | Started with `--experimental-enabled=versioning` (startup-only) | `Graph versioning is disabled. Start Memgraph with --experimental-enabled=versioning to use branch queries.` for every branch query (§8), checked before any branch privilege, so every user gets this text |
 | 3 | Valid Memgraph Enterprise license | Without it at startup the database's branches are unavailable; lost at runtime, branches are read-only and droppable (§10). `CREATE BRANCH` and branch writes fail with `Graph versioning is an enterprise feature. A valid Memgraph Enterprise License is required.` |
 | 4 | The database runs in `IN_MEMORY_TRANSACTIONAL` | `Graph versioning requires IN_MEMORY_TRANSACTIONAL storage mode. It is not available in IN_MEMORY_ANALYTICAL.` |
 | 5 | The instance is MAIN | `Graph Versioning branches are not supported with replication in v1: branch operations are refused on a REPLICA. Run them on the MAIN instance.` |
