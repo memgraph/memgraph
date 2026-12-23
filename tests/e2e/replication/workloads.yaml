@@ -186,6 +186,10 @@ workloads:
     binary: "tests/e2e/pytest_runner.sh"
     args: [ "replication/replicate_text_index.py" ]
 
+  - name: "Replicate auto index creation"
+    binary: "tests/e2e/pytest_runner.sh"
+    args: [ "replication/replicate_auto_index_creation.py" ]
+
   - name: "Delete edge replication"
     binary: "tests/e2e/pytest_runner.sh"
     args: ["replication/edge_delete.py"]
