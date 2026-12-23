@@ -77,12 +77,14 @@ class RowStream {
  protected:
   using BaseIterator = typename RowTraits<Row>::Iterable::Iterator;
 
-  // Inline path a stream may publish: while `open`, the next row is the base iterator's next unless it is branched or
-  // (`core` set) the branch's index epoch left `epoch`. `yielded` tells the stream to catch up at its next call.
+  // Inline path a stream may publish: while `open`, the next row is the base iterator's next unless it is branched and
+  // this branch may have changed it (`may_have_changed`, unset: any branched row) or (`core` set) the branch's index
+  // epoch left `epoch`. `yielded` tells the stream to catch up at its next call.
   struct BaseLane {
     BaseIterator *it{nullptr};
     BaseIterator *end{nullptr};
     BranchCore const *core{nullptr};
+    std::function<bool(Row const &)> const *may_have_changed{nullptr};
     uint64_t epoch{0};
     bool open{false};
     bool yielded{false};
@@ -142,14 +144,15 @@ class RowScan {
     return more;
   }
 
-  // The stream's base-only rows, without the virtual call: see RowStream::BaseLane. Every branched row leaves the
-  // lane for `Next`, even one the change filter would prove unchanged.
+  // The stream's base-only rows, without the virtual call: see RowStream::BaseLane. The branched bit is shared by all
+  // branches, so a branched row leaves the lane for `Next` only if the change filter does not prove this branch never
+  // wrote it.
   bool StepLane() {
     auto &lane = stream_->lane_;
     if (!lane.open || *lane.it == *lane.end) return false;
     if (lane.core != nullptr && RowTraits<Row>::IndexEpoch(*lane.core) != lane.epoch) return false;
     auto const &raw = **lane.it;
-    if (RowTraits<Row>::MaybeBranched(raw)) return false;
+    if (RowTraits<Row>::MaybeBranched(raw) && (!lane.may_have_changed || (*lane.may_have_changed)(raw))) return false;
     current_ = raw;
     ++*lane.it;
     lane.yielded = true;

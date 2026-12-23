@@ -871,6 +871,59 @@ TEST_F(VersioningIndexTest, ScansYieldARowOnlyAnotherBranchTouchedAndSkipOneDele
   EXPECT_EQ(IntRows(faker, by_label), (Rows{{1}, {2}, {5}, {6}})) << "the other branch still has its own view";
 }
 
+// The branched bit on a base row is shared by every branch, so a branch that wrote nothing still reads main at the fork
+// next to a sibling that changed, relabelled, deleted and connected rows, and the sibling reads its own changes.
+TEST_F(VersioningIndexTest, ScansOfABranchThatWroteNothingIgnoreASiblingsWrites) {
+  faker.Interpret("CREATE INDEX ON :L(p)");
+  faker.Interpret("CREATE INDEX ON :L");
+  faker.Interpret("CREATE EDGE INDEX ON :R");
+  faker.Interpret(
+      "UNWIND range(1, 3) AS i CREATE (:L {id: 2 * i - 1, p: 2 * i - 1})-[:R {id: i}]->(:L {id: 2 * i, p: 2 * i})");
+  Fork("sibling");
+  auto created = db->version_store()->CreateBranch("idle");
+  ASSERT_TRUE(created) << created.error();
+  auto idle_sessions = SessionsOnBranch(1, "idle");
+  auto &idle = *idle_sessions[0];
+
+  faker.Interpret("MATCH (n:L {id: 2}) SET n.p = 20, n.q = 1");
+  faker.Interpret("MATCH (n:L {id: 4}) REMOVE n:L");
+  faker.Interpret("MATCH (n:L {id: 5}) DETACH DELETE n");
+  faker.Interpret("CREATE (:L {id: 7, p: 7})");
+  faker.Interpret("MATCH (a:L {id: 1}), (b:L {id: 3}) CREATE (a)-[:R {id: 9}]->(b)");
+
+  struct Scan {
+    char const *query;
+    char const *plan_operator;
+    Rows idle_rows;
+    Rows sibling_rows;
+  };
+
+  std::vector<Scan> const scans{
+      {"MATCH (n) RETURN n.id ORDER BY n.id",
+       "ScanAll",
+       {{1}, {2}, {3}, {4}, {5}, {6}},
+       {{1}, {2}, {3}, {4}, {6}, {7}}},
+      {"MATCH (n:L) RETURN n.id ORDER BY n.id",
+       "ScanAllByLabel",
+       {{1}, {2}, {3}, {4}, {5}, {6}},
+       {{1}, {2}, {3}, {6}, {7}}},
+      {"MATCH (n:L) WHERE n.p >= 0 RETURN n.id ORDER BY n.p",
+       "ScanAllByLabelProperties",
+       {{1}, {2}, {3}, {4}, {5}, {6}},
+       {{1}, {3}, {6}, {7}, {2}}},
+      {"MATCH ()-[r:R]->() RETURN r.id ORDER BY r.id", "ScanAllByEdgeType", {{1}, {2}, {3}}, {{1}, {2}, {9}}},
+  };
+  for (auto const &scan : scans) {
+    ExpectPlanUses(idle, scan.query, scan.plan_operator);
+    EXPECT_EQ(IntRows(idle, scan.query), scan.idle_rows) << scan.query;
+    EXPECT_EQ(IntRows(faker, scan.query), scan.sibling_rows) << scan.query;
+  }
+
+  UseMain();
+  faker.Interpret("MATCH (n:L {id: 1}) DETACH DELETE n");
+  for (auto const &scan : scans) EXPECT_EQ(IntRows(idle, scan.query), scan.idle_rows) << "after main moved on";
+}
+
 // The first rows of a keyed or global streamed scan come in index order, whichever side of the merge they are on.
 TEST_F(VersioningIndexTest, StreamedScansYieldTheFirstRowsInIndexOrder) {
   faker.Interpret("CREATE INDEX ON :L(p)");

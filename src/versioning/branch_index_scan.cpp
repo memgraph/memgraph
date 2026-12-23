@@ -246,6 +246,7 @@ class IndexStream final : public RowStream<Row> {
     this->lane_ = {.it = &base_it_,
                    .end = &base_end_,
                    .core = spec_.keyed ? spec_.core : nullptr,
+                   .may_have_changed = &spec_.may_have_changed,
                    .epoch = seen_epoch_.value_or(0),
                    .open = !base_head_ && !branch_head_ && BranchSideIdle()};
     return more;
