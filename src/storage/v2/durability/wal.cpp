@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <functional>
 #include <range/v3/all.hpp>
 #include <tuple>
 #include <type_traits>
@@ -1100,6 +1101,22 @@ WalInfo ReadWalInfo(const std::filesystem::path &path) {
   uint64_t version{};
   auto header = DecodeWalHeader(wal, path, version);
   return ScanWalDeltas(wal, version, std::move(header));
+}
+
+uint64_t ForEachWalTransaction(const std::filesystem::path &path, const WalInfo &info,
+                               const std::function<uint64_t(BaseDecoder &, uint64_t version)> &apply_txn) {
+  Decoder decoder;
+  const auto version = InitializeWalDecoder(decoder, path);
+  decoder.SetPosition(info.offset_deltas);
+  uint64_t consumed{0};
+  while (consumed < info.num_deltas) consumed += apply_txn(decoder, version);
+  if (consumed != info.num_deltas) {
+    throw RecoveryFailure("WAL file {} states {} deltas but {} were consumed; it ends mid-transaction",
+                          path.string(),
+                          info.num_deltas,
+                          consumed);
+  }
+  return consumed;
 }
 
 WalInfo ReadWalContents(const std::filesystem::path &path, std::optional<WalHeader> known_header) {

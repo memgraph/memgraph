@@ -45,6 +45,7 @@
 #include "storage/v2/disk_migration/importer.hpp"
 #include "storage/v2/durability/durability.hpp"
 #include "storage/v2/durability/paths.hpp"
+#include "storage/v2/durability/retention_floor.hpp"
 #include "storage/v2/durability/snapshot.hpp"
 #include "storage/v2/edge_direction.hpp"
 #include "storage/v2/id_types.hpp"
@@ -1234,8 +1235,8 @@ std::expected<void, StorageManipulationError> InMemoryStorage::InMemoryAccessor:
     if (narrowing) engine_guard.unlock();
   };
 
-  // Specific case in which durability mode is != PERIODIC_SNAPSHOT_WITH_WAL
-  if (!mem_storage->InitializeWalFile(epoch_id)) {
+  // No WAL append: durability mode without WAL, or the commit replays an existing WAL (without_wal).
+  if (!commit_args.wal_allowed() || !mem_storage->InitializeWalFile(epoch_id)) {
     with_engine_lock([&] { FinalizeCommitPhase(durability_commit_timestamp, engine_guard); });
     // No WAL file, hence no need to finalize it
     return {};
@@ -3145,8 +3146,7 @@ uint64_t InMemoryStorage::RegisterForkPinImpl(bool lower_retention_floor) {
     if (lower_retention_floor) {
       // CAS-min in the mint's engine_lock_ hold: a snapshot whose transaction starts after this fork reads the lowered
       // floor and keeps an older base; one that started before it has durable ts <= fork_ts - 1, a valid base itself.
-      auto const floor = fork_ts == 0 ? 0 : fork_ts - 1;
-      atomic_fetch_min_explicit(&retention_floor_, floor);
+      atomic_fetch_min_explicit(&retention_floor_, durability::RecoverableBelow(fork_ts));
     }
   }
   // No one else knows fork_ts yet, so taking the reference needs only the pin lock.
@@ -5289,6 +5289,21 @@ void InMemoryStorage::FreeMemory(utils::ResourceLockGuard main_guard, bool perio
 }
 
 uint64_t InMemoryStorage::GetCommitTimestamp() { return timestamp_++; }
+
+#ifdef MG_ENTERPRISE
+void InMemoryStorage::BumpClockPastDurable(uint64_t min_next) {
+  auto const commit_guard = LockCommitMutexIfNarrowing();
+  auto guard = std::scoped_lock{engine_lock_};
+  auto const ldt = repl_storage_state_.commit_ts_info_.load(std::memory_order_acquire).ldt_;
+  auto const target = std::max(ldt + 1, min_next);
+  if (timestamp_ >= target) return;
+  // Ids in [timestamp_, target) were never handed out, so no transaction can hold them: mark them finished or the
+  // oldest-active id would stall at the gap and block GC.
+  auto const first_skipped = timestamp_;
+  SetTimestampQuiescent(target);
+  commit_log_->MarkFinishedInRange(first_skipped, target - 1);
+}
+#endif
 
 void InMemoryStorage::PrepareForNewEpoch() {
   // Committer lock order: keeps this WAL reset from racing a committer's WAL append.
