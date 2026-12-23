@@ -36,7 +36,9 @@ enum class RegisterReplicaError : uint8_t {
   NO_ACCESS,
   // Some database is in IN_MEMORY_ANALYTICAL; analytical writes bypass the WAL, so a replica
   // attached now would silently miss them.
-  ANALYTICAL_MODE
+  ANALYTICAL_MODE,
+  // Some database has Graph Versioning branches, which are not supported with replication in v1.
+  BRANCHES_EXIST
 };
 
 enum class UnregisterReplicaResult : uint8_t {

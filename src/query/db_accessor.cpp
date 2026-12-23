@@ -209,6 +209,13 @@ storage::Result<ExpandedEdgesResult> SubgraphVertexAccessor::InEdges(storage::Vi
   return impl_.InEdges(view).transform(KeptIn(graph_));
 }
 
+storage::Storage::Accessor &DbAccessor::SchemaAccessor() const {
+#ifdef MG_ENTERPRISE
+  if (branch_ctx_ != nullptr) return branch_ctx_->historical();
+#endif
+  return *accessor_;
+}
+
 #ifdef MG_ENTERPRISE
 std::optional<VertexAccessor> DbAccessor::BranchFindVertex(storage::Gid gid, storage::View view) {
   auto maybe_vertex = branch_ctx_->ResolveVertex(gid, view);
@@ -290,7 +297,9 @@ EdgesIterable EdgesIterable::OfBranch(versioning::BranchContext &ctx, storage::V
 
 #endif
 
-bool DbAccessor::TextIndexExists(const std::string &index_name) const { return accessor_->TextIndexExists(index_name); }
+bool DbAccessor::TextIndexExists(const std::string &index_name) const {
+  return SchemaAccessor().TextIndexExists(index_name);
+}
 
 std::vector<storage::TextSearchResult> DbAccessor::TextIndexSearch(const std::string &index_name,
                                                                    const std::string &search_query,
@@ -336,11 +345,11 @@ std::vector<std::tuple<storage::EdgeAccessor, double, double>> DbAccessor::Vecto
 }
 
 std::vector<storage::VectorIndexInfo> DbAccessor::ListAllVectorIndices() const {
-  return accessor_->ListAllVectorIndices();
+  return SchemaAccessor().ListAllVectorIndices();
 }
 
 std::vector<storage::VectorEdgeIndexInfo> DbAccessor::ListAllVectorEdgeIndices() const {
-  return accessor_->ListAllVectorEdgeIndices();
+  return SchemaAccessor().ListAllVectorEdgeIndices();
 }
 
 auto DbAccessor::PointVertices(storage::LabelId label, storage::PropertyId property,

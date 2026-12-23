@@ -108,6 +108,7 @@ Branch::Branch(std::string name, BranchInfo info, std::optional<uint64_t> fork_p
       directory_{std::move(directory)},
       release_pin_{std::move(release_pin)},
       fork_pin_{fork_pin},
+      pin_held_{fork_pin.has_value()},
       plan_cache_{std::make_unique<query::PlanCacheLRU>(plan_cache_capacity)} {}
 
 uint64_t Branch::fork_ts() const {
@@ -118,17 +119,17 @@ uint64_t Branch::fork_ts() const {
 void Branch::SetUnavailable(std::string reason) {
   unavailable_reason_ = std::move(reason);
   ReleasePin_();
+  fork_pin_.reset();
 }
 
 void Branch::ReleasePin_() {
-  if (!fork_pin_) return;
-  const auto pin = std::exchange(fork_pin_, std::nullopt);
+  if (!pin_held_.exchange(false, std::memory_order_acq_rel)) return;
   try {
-    release_pin_(*pin);
+    release_pin_(*fork_pin_);
   } catch (const std::exception &e) {
-    spdlog::error("Graph Versioning: releasing fork pin {} failed: {}", *pin, e.what());
+    spdlog::error("Graph Versioning: releasing fork pin {} failed: {}", *fork_pin_, e.what());
   } catch (...) {
-    spdlog::error("Graph Versioning: releasing fork pin {} failed", *pin);
+    spdlog::error("Graph Versioning: releasing fork pin {} failed", *fork_pin_);
   }
 }
 
@@ -176,6 +177,8 @@ Branch::~Branch() {
     }
   }
 }
+
+uint64_t Branch::UnreleasedDeltas() const { return core_ ? core_->UnreleasedDeltas() : 0; }
 
 VersionStore::VersionStore(std::function<ForkPoint()> acquire_pin, std::function<void(uint64_t)> release_pin,
                            std::function<void(uint64_t)> set_retention_floor, BranchLedger ledger,
@@ -287,7 +290,7 @@ std::expected<BranchInfo, std::string> VersionStore::CreateBranch(std::string na
     branch = std::make_shared<Branch>(name, info, fork.durable_fork_ts, release_pin_, directory, plan_cache_capacity_);
     unowned_pin.reset();
     if (build_core) {
-      if (auto built = build_core(info.fork, branch->fork_ts())) {
+      if (auto built = build_core(info, branch->fork_ts())) {
         branch->AttachCore(std::move(*built));
       } else {
         build_error = std::move(built.error());
@@ -321,12 +324,12 @@ std::expected<BranchInfo, std::string> VersionStore::CreateBranch(std::string na
   return info;
 }
 
-std::expected<DropResult, std::string> VersionStore::DropBranch(std::string_view name) {
+std::expected<Dropped, std::string> VersionStore::DropBranch(std::string_view name) {
   // Declared before the lock: if the store held the last reference, the branch is destroyed after unlock.
   std::shared_ptr<Branch> doomed;
   const std::unique_lock guard{mutex_};
   const auto it = branches_.find(name);
-  if (it == branches_.end()) return DropResult::kNotFound;
+  if (it == branches_.end()) return Dropped{.result = DropResult::kNotFound};
 
   // A node, so a failed ledger write can reinsert it without allocating.
   auto node = branches_.extract(it);
@@ -337,18 +340,22 @@ std::expected<DropResult, std::string> VersionStore::DropBranch(std::string_view
   }
 
   doomed->dropped_.store(true, std::memory_order_release);
+  // A session may keep the handle for a long time; its own pin must not hold main's GC horizon meanwhile. Transactions
+  // already open on it hold their own references.
+  doomed->ReleasePin_();
   auto &global = memgraph::metrics::Metrics().global;
   global.versioning_branches_dropped->Increment();
   global.versioning_active_branches->Decrement();
   PublishRetentionFloor_();
-  return DropResult::kDropped;
+  return Dropped{.result = DropResult::kDropped, .id = doomed->info().id};
 }
 
 VersionStore::Listing VersionStore::Describe_(const std::string &name, const Branch &branch) {
   return {.name = name,
           .info = branch.info(),
           .fork_ts = branch.unavailable_reason() ? branch.info().fork.durable_fork_ts : branch.fork_ts(),
-          .unavailable_reason = branch.unavailable_reason()};
+          .unavailable_reason = branch.unavailable_reason(),
+          .unreleased_deltas = branch.UnreleasedDeltas()};
 }
 
 std::optional<VersionStore::Listing> VersionStore::Get(std::string_view name) const {
