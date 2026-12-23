@@ -342,11 +342,29 @@ TEST_F(VersioningGatedTest, ShowBranchesForDatabaseIsAuthorizedAgainstTheListedD
                   "other_tenant", ::testing::ElementsAre(memgraph::query::AuthQuery::Privilege::BRANCH_USE))));
 }
 
-// The privilege is checked before the gate, so a user without it learns nothing about how versioning is set up.
+// The privilege is checked before the gate rows that follow the flag, so a user without it learns nothing about how
+// versioning is set up.
 TEST_F(VersioningInterpreterTest, ShowChecksThePrivilegeBeforeTheGate) {
+  SetVersioningFlag(true);
+  faker.Interpret("STORAGE MODE IN_MEMORY_ANALYTICAL");
   faker.interpreter.SetUser(std::make_shared<ScopedDatabaseUser>(std::set<std::string, std::less<>>{}));
   EXPECT_THAT(ThrownMessage([&] { faker.Interpret("SHOW BRANCH"); }),
               ::testing::HasSubstr("not authorized to execute this query"));
+}
+
+// With the flag off no grant makes a branch query work, so the disabled text comes before any branch privilege, for a
+// user with the database and for one without it.
+TEST_F(VersioningInterpreterTest, FlagOffRefusesBeforeTheBranchPrivilege) {
+  auto denied = std::make_shared<ScopedDatabaseUser>(std::set<std::string, std::less<>>{"memgraph"});
+  denied->denied_ = {memgraph::query::AuthQuery::Privilege::BRANCH_USE,
+                     memgraph::query::AuthQuery::Privilege::BRANCH_EDIT};
+  auto no_database = std::make_shared<ScopedDatabaseUser>(std::set<std::string, std::less<>>{});
+  for (const auto &user : {denied, no_database}) {
+    faker.interpreter.SetUser(user);
+    for (const auto *query : {"SHOW BRANCH", "SHOW BRANCHES", "SHOW BRANCHES FOR DATABASE memgraph"}) {
+      EXPECT_EQ(ThrownMessage([&] { faker.Interpret(query); }), GateMessage(GateError::kDisabled)) << query;
+    }
+  }
 }
 
 // A user with the database but without BRANCH_USE is told which privilege is missing.

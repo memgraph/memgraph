@@ -9315,6 +9315,14 @@ versioning::VersionStore &RequireBranchStore(InterpreterContext *interpreter_con
   return **version_store;
 }
 
+// No grant makes a branch query work without the flag, so it is checked before the branch privilege (spec §3 row 2);
+// the other gate rows stay after it.
+void ThrowIfVersioningDisabled(const storage::Config &config) {
+  if (!versioning::Enabled(config)) {
+    throw QueryRuntimeException("{}", versioning::GateErrorMessage(versioning::GateError::kDisabled));
+  }
+}
+
 // The last five columns tell an operator what a forgotten branch costs: every branch's fork pin holds main's GC horizon
 // at the fork like a long-open transaction, so main's unreleased delta objects grow while the oldest branch lives.
 std::vector<std::string> BranchColumns() {
@@ -9402,8 +9410,11 @@ PreparedQuery PrepareVersioningQuery(ParsedQuery parsed_query, InterpreterContex
   if (!query->for_database_ && !current_db.db_acc_) {
     throw DatabaseContextRequiredException("Database required for query execution.");
   }
+  ThrowIfVersioningDisabled(current_db.db_acc_ ? (*current_db.db_acc_)->config()
+                                               : interpreter_context->dbms_handler->default_config());
 
-  // Before the gate and the database lookup, so a refusal reveals neither the setup nor whether a database exists.
+  // Before the rest of the gate and the database lookup, so a refusal reveals neither the setup nor whether a database
+  // exists.
   interpreter.CheckBranchAuthorized(
       {AuthQuery::Privilege::BRANCH_USE},
       query->for_database_ ? *query->for_database_ : std::string{(*current_db.db_acc_)->name()});
