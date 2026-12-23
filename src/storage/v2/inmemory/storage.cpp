@@ -530,8 +530,9 @@ InMemoryStorage::InMemoryStorage(Config config, std::optional<free_mem_fn> free_
       }
     }
 
-  } else if (config_.durability.snapshot_wal_mode != Config::Durability::SnapshotWalMode::DISABLED ||
-             config_.durability.snapshot_on_exit) {
+  } else if (!config_.durability.keep_existing_files &&
+             (config_.durability.snapshot_wal_mode != Config::Durability::SnapshotWalMode::DISABLED ||
+              config_.durability.snapshot_on_exit)) {
     bool files_moved = false;
     auto backup_root = config_.durability.storage_directory / durability::kBackupDirectory;
     for (const auto &[path, dirname, what] :
@@ -5352,6 +5353,8 @@ void InMemoryStorage::BumpClockPastDurable(uint64_t min_next) {
   SetTimestampQuiescent(target);
   commit_log_->MarkFinishedInRange(first_skipped, target - 1);
 }
+
+void InMemoryStorage::SetNextWalSeqNum(uint64_t seq_num) { wal_seq_num_ = seq_num; }
 #endif
 
 void InMemoryStorage::PrepareForNewEpoch() {
@@ -5623,6 +5626,17 @@ EdgeInfo InMemoryStorage::FindEdge(Gid edge_gid, Gid from_vertex_gid) {
   }
   return ExtractEdgeInfo(&(*vertex_it), edge_ptr);
 }
+
+#ifdef MG_ENTERPRISE
+std::optional<EdgeAccessor> InMemoryStorage::InMemoryAccessor::FindEdgeFrom(Gid edge_gid, const VertexAccessor &from,
+                                                                            View view) {
+  if (!config_.properties_on_edges) return std::nullopt;
+  const auto maybe_edge_info = ScanOutEdgesForGid(from.vertex_, edge_gid);
+  if (!maybe_edge_info) return std::nullopt;
+  const auto &[edge_ref, edge_type, from_vertex, to_vertex] = *maybe_edge_info;
+  return EdgeAccessor::Create(edge_ref, edge_type, from_vertex, to_vertex, storage_, &transaction_, view);
+}
+#endif
 
 Result<size_t> InMemoryStorage::InMemoryAccessor::DeleteEdgesEx(std::span<EdgeDeleteSpec const> edges) {
   if (edges.empty()) return size_t{0};

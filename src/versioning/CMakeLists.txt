@@ -5,22 +5,30 @@ target_sources(mg-versioning
         FILE_SET HEADERS
         BASE_DIRS ..
         FILES
+        base_edge_filter.hpp
         branch_change_filter.hpp
         branch_engine.hpp
         branch_info.hpp
         branch_ledger.hpp
+        branch_recovery.hpp
         edge_overlay_index.hpp
         gate.hpp
         gid_table.hpp
+        history_replay.hpp
         overlay_state.hpp
         overlay_index.hpp
+        overlay_merge.hpp
+        startup.hpp
         version_store.hpp
 
         PRIVATE
         branch_engine.cpp
         branch_info.cpp
         branch_ledger.cpp
+        branch_recovery.cpp
         gate.cpp
+        history_replay.cpp
+        startup.cpp
         version_store.cpp
 )
 
