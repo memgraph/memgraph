@@ -115,8 +115,13 @@ TEST_F(VersioningInterpreterTest, UsingBranchGateOrder) {
   user->denied_ = {memgraph::query::AuthQuery::Privilege::BRANCH_USE};
   faker.interpreter.SetUser(user);
   EXPECT_EQ(refused_with("USING BRANCH b RETURN 1"), GateMessage(GateError::kDisabled));
-  faker.interpreter.SetUser(faker.auth_checker.GenQueryUser(std::nullopt, {}));
   SetVersioningFlag(true);
+  // The privilege is also checked before the storage-mode row.
+  ASSERT_TRUE(db->version_store()->DropBranch("b"));  // a mode switch needs no branches
+  faker.Interpret("STORAGE MODE IN_MEMORY_ANALYTICAL");
+  EXPECT_THAT(refused_with("USING BRANCH b RETURN 1"), ::testing::HasSubstr("Missing privilege: BRANCH_USE."));
+  faker.interpreter.SetUser(faker.auth_checker.GenQueryUser(std::nullopt, {}));
+  faker.Interpret("STORAGE MODE IN_MEMORY_TRANSACTIONAL");
   ASSERT_TRUE(repl_state.Lock()->SetReplicationRoleReplica(
       memgraph::replication::ReplicationServerConfig{.repl_server =
                                                          memgraph::io::network::Endpoint("127.0.0.1", 30246)},
