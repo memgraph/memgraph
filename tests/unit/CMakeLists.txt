@@ -986,6 +986,48 @@ add_unit_test(storage_v2_index_arming
     LINK_TARGETS mg::storage
 )
 
+if (MG_ENTERPRISE)
+add_unit_test(versioning_historical_access
+    SOURCES versioning_historical_access.cpp
+    LINK_TARGETS mg::storage storage_test_utils
+)
+
+add_unit_test(storage_v2_retention_floor
+    SOURCES storage_v2_retention_floor.cpp
+    LINK_TARGETS mg::storage mg-dbms
+)
+
+add_unit_test(versioning_bounded_recovery
+    SOURCES versioning_bounded_recovery.cpp
+    LINK_TARGETS mg::storage mg-dbms
+)
+
+add_unit_test(versioning_history_replay
+    SOURCES versioning_history_replay.cpp
+    LINK_TARGETS mg::storage mg-dbms storage_test_utils
+)
+
+add_unit_test(versioning_name
+    SOURCES versioning_name.cpp
+    LINK_TARGETS mg::versioning
+)
+
+add_unit_test(versioning_gate
+    SOURCES versioning_gate.cpp
+    LINK_TARGETS mg::versioning mg-flags
+)
+
+add_unit_test(versioning_ledger
+    SOURCES versioning_ledger.cpp
+    LINK_TARGETS mg::versioning
+)
+
+add_unit_test(versioning_version_store
+    SOURCES versioning_version_store.cpp
+    LINK_TARGETS mg::versioning mg::storage
+)
+endif ()
+
 add_unit_test(storage_v2_non_sequential_isolation
     SOURCES storage_v2_non_sequential_isolation.cpp
     LINK_TARGETS mg::storage

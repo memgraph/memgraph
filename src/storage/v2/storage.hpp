@@ -32,6 +32,7 @@
 #include "storage/v2/config.hpp"
 #include "storage/v2/database_protector.hpp"
 #include "storage/v2/description_store.hpp"
+#include "storage/v2/durability/retention_floor.hpp"
 #include "storage/v2/edge_accessor.hpp"
 #include "storage/v2/edge_ref.hpp"
 #include "storage/v2/edges_chunked_iterable.hpp"
@@ -313,6 +314,22 @@ class Storage {
 
   void SetBroken(bool value) noexcept { broken_.store(value, std::memory_order_release); }
 
+#ifdef MG_ENTERPRISE
+  // Durable timestamp that must stay recoverable: retention keeps the newest snapshot at or below it plus its WAL.
+  // Lowered by RegisterBranchForkPin in the mint's engine_lock_ hold; a snapshot's retention pass reads it after its
+  // transaction starts.
+  [[nodiscard]] uint64_t RetentionFloor() const { return retention_floor_.load(std::memory_order_acquire); }
+
+  // Callers must serialize with RegisterBranchForkPin (a value computed without a concurrent fork would overwrite its
+  // lowering); the version store does this under its registry lock.
+  void SetRetentionFloor(uint64_t floor) { retention_floor_.store(floor, std::memory_order_release); }
+
+ protected:
+  std::atomic<uint64_t> retention_floor_{durability::kNoRetentionFloor};
+
+ public:
+#endif
+
   memory::ArenaPool *DbArenaPool() const noexcept { return db_arena_pool_; }
 
   using Accessor = memgraph::storage::Accessor;
@@ -590,6 +607,16 @@ class Accessor {
   /// constructor takes the hold with TakeHold() as its last step.
   Accessor(Storage *storage, std::optional<IsolationLevel> override_isolation_level, LentHold hold);
 
+#ifdef MG_ENTERPRISE
+  // Tag for opening a read-only accessor on an explicit historical Transaction (see InMemoryStorage::HistoricalAccess).
+  static constexpr struct HistoricalAccess {
+  } historical_access;
+
+  // SHARED (READ) guard, not READ_ONLY: coexists with writers and GC, excludes UNIQUE ops (DDL, Clear, SetStorageMode).
+  // `build_transaction` runs after `guard_` is held (member order), so its snapshot cannot race UNIQUE ops.
+  Accessor(HistoricalAccess /* tag */, Storage *storage, std::function<Transaction()> build_transaction,
+           std::optional<std::chrono::milliseconds> timeout = std::nullopt);
+#endif
   Accessor(const Accessor &) = delete;
   Accessor &operator=(const Accessor &) = delete;
   Accessor &operator=(Accessor &&other) = delete;
