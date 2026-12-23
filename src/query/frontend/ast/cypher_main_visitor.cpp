@@ -625,6 +625,11 @@ antlrcpp::Any CypherMainVisitor::visitPreQueryDirectives(MemgraphCypher::PreQuer
         }
         pre_query_directives.num_threads_ = std::any_cast<Expression *>(num_threads->accept(this));
       }
+    } else if (auto *branch_directive = pre_query_directive->branchDirective()) {
+      if (pre_query_directives.branch_target_) {
+        throw SyntaxException("Branch can be set only once in the USING statement.");
+      }
+      pre_query_directives.branch_target_ = std::any_cast<Expression *>(branch_directive->branchName()->accept(this));
     } else {
       throw SyntaxException("Unknown pre query directive!");
     }
@@ -2921,6 +2926,8 @@ antlrcpp::Any CypherMainVisitor::visitPrivilege(MemgraphCypher::PrivilegeContext
   if (ctx->PARALLEL_EXECUTION()) return AuthQuery::Privilege::PARALLEL_EXECUTION;
   if (ctx->SERVER_SIDE_PARAMETERS()) return AuthQuery::Privilege::SERVER_SIDE_PARAMETERS;
   if (ctx->RELOAD_TLS()) return AuthQuery::Privilege::RELOAD_TLS;
+  if (ctx->BRANCH_USE()) return AuthQuery::Privilege::BRANCH_USE;
+  if (ctx->BRANCH_EDIT()) return AuthQuery::Privilege::BRANCH_EDIT;
   if (ctx->COORDINATOR_READ()) return AuthQuery::Privilege::COORDINATOR_READ;
   if (ctx->COORDINATOR_WRITE()) return AuthQuery::Privilege::COORDINATOR_WRITE;
   if (ctx->COORDINATOR()) {
@@ -4416,6 +4423,9 @@ Expression *CypherMainVisitor::BuildSubqueryFold(MemgraphCypher::SubqueryBodyCon
     if (cypher_query->pre_query_directives_.parallel_execution_) {
       throw SyntaxException("{} subqueries cannot use parallel execution.", construct);
     }
+    if (cypher_query->pre_query_directives_.branch_target_ != nullptr) {
+      throw SyntaxException("{} subqueries cannot use USING BRANCH.", construct);
+    }
   } else {
     throw SyntaxException("{} supports only a pattern or a subquery as its input.", construct);
   }
@@ -4922,6 +4932,10 @@ antlrcpp::Any CypherMainVisitor::visitCallSubquery(MemgraphCypher::CallSubqueryC
   call_subquery->cypher_query_ = ctx->conditionalQuery()
                                      ? VisitConditionalQuery(ctx->conditionalQuery()).query
                                      : std::any_cast<CypherQuery *>(ctx->cypherQuery()->accept(this));
+  // A query runs on one branch; the interpreter reads the directive of the outermost query only.
+  if (call_subquery->cypher_query_->pre_query_directives_.branch_target_ != nullptr) {
+    throw SyntaxException("USING BRANCH applies to a whole query, not to a subquery.");
+  }
 
   PreQueryDirectives pre_query_directives;
   if (auto const *periodic_commit = ctx->periodicSubquery()) {
@@ -5041,6 +5055,65 @@ antlrcpp::Any CypherMainVisitor::visitResumeDatabase(MemgraphCypher::ResumeDatab
   mdb_query->action_ = MultiDatabaseQuery::Action::RESUME;
   query_ = mdb_query;
   return mdb_query;
+}
+
+antlrcpp::Any CypherMainVisitor::visitBranchName(MemgraphCypher::BranchNameContext *ctx) {
+  const auto token_position = static_cast<int>(ctx->getStart()->getTokenIndex());
+  if (ctx->symbolicName()) {
+    // Bare identifiers are never stripped into parameters.
+    auto name = std::any_cast<std::string>(ctx->symbolicName()->accept(this));
+    return static_cast<Expression *>(storage_->Create<PrimitiveLiteral>(std::move(name), token_position));
+  }
+  // A quoted name is stripped like any string literal (see visitLiteral).
+  if (context_.is_query_cached) {
+    return static_cast<Expression *>(storage_->Create<ParameterLookup>(token_position));
+  }
+  return static_cast<Expression *>(storage_->Create<PrimitiveLiteral>(
+      std::any_cast<std::string>(visitStringLiteral(ctx->StringLiteral()->getText())), token_position));
+}
+
+antlrcpp::Any CypherMainVisitor::visitCreateBranch(MemgraphCypher::CreateBranchContext *ctx) {
+  auto *versioning_query = storage_->Create<VersioningQuery>();
+  versioning_query->action_ = VersioningQuery::Action::CREATE_BRANCH;
+  versioning_query->name_ = std::any_cast<Expression *>(ctx->branchName()->accept(this));
+  query_ = versioning_query;
+  return versioning_query;
+}
+
+antlrcpp::Any CypherMainVisitor::visitDropBranch(MemgraphCypher::DropBranchContext *ctx) {
+  auto *versioning_query = storage_->Create<VersioningQuery>();
+  versioning_query->action_ = VersioningQuery::Action::DROP_BRANCH;
+  versioning_query->name_ = std::any_cast<Expression *>(ctx->branchName()->accept(this));
+  query_ = versioning_query;
+  return versioning_query;
+}
+
+antlrcpp::Any CypherMainVisitor::visitUseBranch(MemgraphCypher::UseBranchContext *ctx) {
+  auto *versioning_query = storage_->Create<VersioningQuery>();
+  versioning_query->action_ = VersioningQuery::Action::USE_BRANCH;
+  versioning_query->name_ = std::any_cast<Expression *>(ctx->branchName()->accept(this));
+  query_ = versioning_query;
+  return versioning_query;
+}
+
+antlrcpp::Any CypherMainVisitor::visitShowBranch(MemgraphCypher::ShowBranchContext *ctx) {
+  auto *versioning_query = storage_->Create<VersioningQuery>();
+  versioning_query->action_ = VersioningQuery::Action::SHOW_BRANCH;
+  if (ctx->branchName()) {
+    versioning_query->name_ = std::any_cast<Expression *>(ctx->branchName()->accept(this));
+  }
+  query_ = versioning_query;
+  return versioning_query;
+}
+
+antlrcpp::Any CypherMainVisitor::visitShowBranches(MemgraphCypher::ShowBranchesContext *ctx) {
+  auto *versioning_query = storage_->Create<VersioningQuery>();
+  versioning_query->action_ = VersioningQuery::Action::SHOW_BRANCHES;
+  if (ctx->databaseName()) {
+    versioning_query->for_database_ = std::any_cast<std::string>(ctx->databaseName()->accept(this));
+  }
+  query_ = versioning_query;
+  return versioning_query;
 }
 
 antlrcpp::Any CypherMainVisitor::visitUseDatabase(MemgraphCypher::UseDatabaseContext *ctx) {

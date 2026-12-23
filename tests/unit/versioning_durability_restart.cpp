@@ -438,7 +438,8 @@ TEST_F(VersioningDurabilityRestartTest, DroppingABranchDeletesItsDirectory) {
       ASSERT_TRUE(branch.has_value());
       auto const &info = (*branch)->info();
       directory = kStorageDirectory / mv::kBranchesDirectory / std::to_string(info.id);
-      auto core = mv::BranchCore::Build(*Mem(db), info.fork, (*branch)->fork_ts(), info.id);
+      auto guard = ms::AcquireGuardOrThrow(Mem(db), ms::StorageAccessType::READ, std::nullopt);
+      auto core = mv::BranchCore::Build(*Mem(db), info.fork, (*branch)->fork_ts(), info.id, ms::LentHold{guard});
       ASSERT_TRUE(core.has_value());
       (*branch)->AttachCore(std::move(*core));
       auto ctx = (*branch)->Access(ms::WRITE);

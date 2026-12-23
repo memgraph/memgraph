@@ -44,4 +44,16 @@ inline constexpr std::string_view kStorageModeSwitchWhileBranchesExist =
     "Cannot switch storage mode while branches exist: it would replace the data every branch reads. Drop all branches "
     "first.";
 
+// Branches are not supported with replication in v1 (a replica never holds one): branch operations are refused on a
+// REPLICA, and a MAIN that replicates, or that a coordinator manages and may demote, refuses to create them.
+inline constexpr std::string_view kBranchesRefusedOnReplica =
+    "Graph Versioning branches are not supported with replication in v1: branch operations are refused on a REPLICA. "
+    "Run them on the MAIN instance.";
+inline constexpr std::string_view kCreateBranchWithReplicas =
+    "Cannot create a branch while replicas are registered: Graph Versioning branches are not supported with "
+    "replication in v1. Unregister the replicas with DROP REPLICA and retry.";
+inline constexpr std::string_view kCreateBranchOnCoordinatorManaged =
+    "Cannot create a branch on an instance managed by a coordinator: Graph Versioning branches are not supported with "
+    "high availability in v1.";
+
 }  // namespace memgraph::versioning

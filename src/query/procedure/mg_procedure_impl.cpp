@@ -5958,6 +5958,14 @@ mgp_execution_result::mgp_execution_result(mgp_graph *graph, allocator_type allo
                                                                           graph->getImpl()->DatabaseName()
 #endif
                                                                               ));
+#ifdef MG_ENTERPRISE
+  pImpl->interpreter->MarkNested();
+  // The caller's accessor has a branch only when its query runs on one, so under USING BRANCH main the nested query
+  // runs on main.
+  if (auto const *branch = graph->getImpl()->branch_context(); branch != nullptr) [[unlikely]] {
+    pImpl->interpreter->current_db_.AttachBranchOf(*branch);
+  }
+#endif
 }
 
 void mgp_execution_result_destroy(mgp_execution_result *exec_result) { DeleteRawMgpObject(exec_result); }

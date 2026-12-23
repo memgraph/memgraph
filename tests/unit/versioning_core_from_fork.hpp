@@ -35,7 +35,9 @@ BranchFromFork(memgraph::storage::InMemoryStorage &main, uint64_t fork_ts, uint6
   memgraph::versioning::ForkPoint const fork{.vertex_gid_floor = vertex_gid_floor,
                                              .edge_gid_floor = edge_gid_floor,
                                              .counts = {.vertices = counts.vertices, .edges = counts.edges}};
-  auto core = memgraph::versioning::BranchCore::Build(main, fork, fork_ts, branch_id);
+  auto guard = memgraph::storage::AcquireGuardOrThrow(&main, memgraph::storage::StorageAccessType::READ, std::nullopt);
+  auto core =
+      memgraph::versioning::BranchCore::Build(main, fork, fork_ts, branch_id, memgraph::storage::LentHold{guard});
   if (!core) return std::unexpected(std::move(core.error()));
   auto branch = std::make_shared<memgraph::versioning::Branch>(
       "test",

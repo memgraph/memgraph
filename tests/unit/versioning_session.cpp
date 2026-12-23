@@ -19,15 +19,19 @@
 #include <filesystem>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include "auth/models.hpp"
 #include "glue/auth_checker.hpp"
+#include "memory/db_arena.hpp"
 #include "query/exceptions.hpp"
 #include "query/interpreter.hpp"
 #include "storage/v2/config.hpp"
+#include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/isolation_level.hpp"
 #include "utils/gatekeeper.hpp"
 #include "versioning_fixture.hpp"
@@ -153,14 +157,12 @@ TEST_F(VersioningGatedTest, ABranchDroppedUnderTheSessionFailsEveryQueryUntilItL
   EXPECT_NE(current_db.branch(), nullptr) << "an idle session keeps its hold until its next query";
   EXPECT_TRUE(std::filesystem::exists(directory));
   EXPECT_EQ(ThrownMessage([&] { faker.Interpret("SHOW VERSION"); }),
-            "Branch 'b' no longer exists. Run USE DATABASE to continue.");
+            "Branch 'b' no longer exists. Run USE BRANCH or USE DATABASE to continue.");
   EXPECT_EQ(current_db.branch(), nullptr);
   EXPECT_FALSE(std::filesystem::exists(directory)) << "the next query released the dead hold";
   EXPECT_EQ(current_db.CurrentVersion(), "b");
   EXPECT_EQ(ThrownMessage([&] { faker.Interpret("MATCH (n) RETURN count(n)"); }),
-            "Branch 'b' no longer exists. Run USE DATABASE to continue.");
-  EXPECT_EQ(ThrownMessage([&] { faker.Interpret("USE DATABASE " + db->name()); }), "<no exception>")
-      << "USE DATABASE is how a session leaves a gone branch";
+            "Branch 'b' no longer exists. Run USE BRANCH or USE DATABASE to continue.");
 
   auto same_db_acc_opt = db_gk.access();
   ASSERT_TRUE(same_db_acc_opt);
@@ -179,7 +181,7 @@ TEST_F(VersioningGatedTest, BeginOnADroppedBranchIsRefused) {
   ASSERT_EQ(db->version_store()->DropBranch("b").value(), memgraph::versioning::DropResult::kDropped);
 
   EXPECT_EQ(ThrownMessage([&] { faker.Interpret("BEGIN"); }),
-            "Branch 'b' no longer exists. Run USE DATABASE to continue.");
+            "Branch 'b' no longer exists. Run USE BRANCH or USE DATABASE to continue.");
   EXPECT_EQ(faker.interpreter.current_db_.db_transactional_accessor_, nullptr);
   EXPECT_EQ(ThrownMessage([&] { faker.Interpret("ROLLBACK"); }), "<no exception>");
 
@@ -230,7 +232,8 @@ TEST_F(VersioningGatedTest, ABranchRecreatedUnderTheSameNameIsNotFollowedAndTheM
   ASSERT_TRUE(db->version_store()->CreateBranch("b").has_value());
 
   EXPECT_EQ(ThrownMessage([&] { faker.Interpret("RETURN 1"); }),
-            "Branch 'b' was dropped (a branch with the same name was created since). Run USE DATABASE to continue.");
+            "Branch 'b' was dropped (a branch with the same name was created since). Run USE BRANCH b to use the new "
+            "one, or USE DATABASE to continue.");
 
   auto same_db_acc_opt = db_gk.access();
   ASSERT_TRUE(same_db_acc_opt);
@@ -242,6 +245,14 @@ TEST_F(VersioningGatedTest, ABranchRecreatedUnderTheSameNameIsNotFollowedAndTheM
   ASSERT_EQ(db->version_store()->DropBranch("b").value(), memgraph::versioning::DropResult::kDropped);
   EXPECT_EQ(ThrownMessage([&] { faker.Interpret("RETURN 1"); }), "Branch 'b' no longer exists.")
       << "no branch of that name exists any more: the plain message";
+
+  InterpreterFaker other{&interpreter_context, db};
+  interpreter_context.auth_checker = &faker.auth_checker;
+  other.Interpret("CREATE BRANCH b");
+  current_db.SetCurrentDB(*same_db_acc_opt, /*in_explicit_db=*/false);
+  faker.Interpret("USE BRANCH b");
+  EXPECT_EQ(current_db.CurrentVersion(), "b");
+  EXPECT_FALSE(current_db.BranchGone()) << "USE BRANCH attaches the new branch of that name";
 
   current_db.SetBranch(nullptr);
   EXPECT_EQ(IntRows(faker, "MATCH (n) RETURN count(n)"), (Rows{{0}}));
@@ -355,4 +366,67 @@ TEST_F(VersioningGatedTest, BranchDbAccessorReportsTheOwningDatabaseNameToFineGr
   EXPECT_EQ(dba.DatabaseName(), "renamed");
   EXPECT_EQ(*dba.DatabaseNameView(), "renamed");
   EXPECT_EQ(dba.id(), "renamed");
+}
+
+// A dropped branch a session still holds must not keep main's GC horizon: its own fork pin goes at DROP, and the dead
+// handle refuses new transactions. The later release of the handle releases nothing twice.
+TEST_F(VersioningGatedTest, ADroppedBranchHeldByASessionReleasesItsForkPinAtDrop) {
+  Fork();
+  auto *main = static_cast<memgraph::storage::InMemoryStorage *>(db->storage());
+  auto const fork_ts = db->version_store()->Get("b")->fork_ts;
+  ASSERT_TRUE(main->HistoricalAccess(fork_ts).has_value()) << "pinned while the branch exists";
+
+  auto const directory = DropHeld("b");
+  auto const reopened = main->HistoricalAccess(fork_ts);
+  ASSERT_FALSE(reopened.has_value());
+  EXPECT_EQ(reopened.error(), memgraph::storage::InMemoryStorage::HistoricalAccessError::ForkTimestampNotPinned);
+
+  auto const &held = faker.interpreter.current_db_.branch();
+  ASSERT_NE(held, nullptr);
+  EXPECT_TRUE(held->dropped());
+  EXPECT_THROW(held->Access(memgraph::storage::StorageAccessType::READ), memgraph::storage::InvalidOperationException);
+
+  faker.interpreter.current_db_.SetBranch(nullptr);
+  EXPECT_FALSE(std::filesystem::exists(directory));
+}
+
+// A transaction open on a branch keeps the fork timestamp pinned past DROP, so it is the dropped mark, not a missing
+// pin, that refuses new transactions there; the open one still reads.
+TEST_F(VersioningGatedTest, ADroppedBranchRefusesNewTransactionsWhileAnOpenOneStillReads) {
+  // The scan is torn down on the test thread; give it the pool scope a query thread has.
+  const memgraph::memory::DbArenaScope arena_scope{&db->Arena()};
+  faker.Interpret("CREATE (:A), (:A)");
+  Fork();
+  auto const branch = faker.interpreter.current_db_.branch();
+  auto open = branch->Access(memgraph::storage::StorageAccessType::READ);
+  std::ignore = DropHeld("b");
+
+  EXPECT_EQ(ThrownMessage([&] { std::ignore = branch->Access(memgraph::storage::StorageAccessType::READ); }),
+            "The branch is no longer available: it was dropped.");
+  memgraph::query::DbAccessor dba{open.get()};
+  int vertices = 0;
+  for (auto const &vertex : dba.Vertices(memgraph::storage::View::OLD)) {
+    std::ignore = vertex;
+    ++vertices;
+  }
+  EXPECT_EQ(vertices, 2);
+}
+
+// Writes on a branch dropped under an open transaction would vanish with it, so COMMIT is refused; a read-only
+// transaction there still ends cleanly.
+TEST_F(VersioningGatedTest, CommitIsRefusedForAWritingTransactionOnADroppedBranch) {
+  Fork();
+  faker.Interpret("BEGIN");
+  faker.Interpret("CREATE (:W)");
+  ASSERT_EQ(db->version_store()->DropBranch("b").value(), memgraph::versioning::DropResult::kDropped);
+  EXPECT_THAT(ThrownMessage([&] { faker.Interpret("COMMIT"); }),
+              ::testing::HasSubstr("Branch 'b' was dropped; the transaction cannot be committed."));
+  faker.Interpret("ROLLBACK");
+  faker.interpreter.current_db_.SetBranch(nullptr);
+
+  Fork("r");
+  faker.Interpret("BEGIN");
+  EXPECT_EQ(IntRows(faker, "MATCH (n) RETURN count(n)"), (Rows{{0}}));
+  ASSERT_EQ(db->version_store()->DropBranch("r").value(), memgraph::versioning::DropResult::kDropped);
+  EXPECT_EQ(ThrownMessage([&] { faker.Interpret("COMMIT"); }), "<no exception>");
 }

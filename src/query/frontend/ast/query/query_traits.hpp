@@ -86,6 +86,9 @@ enum class BranchPolicy : uint8_t {
   kReplacesBranchData,
   /// Refused on a branch, and on main while branches exist, since each branch keeps its own copy of the enum store.
   kChangesEnumStore,
+  /// Runs on a branch, but on main's state (snapshots, memory, the data directory, the global isolation level): a
+  /// session on a branch is told so.
+  kRunsOnMain,
 };
 
 /// Everything a query states about itself that its callers need before running it.
@@ -105,6 +108,9 @@ struct QueryTraits {
 
   /// Needs no gate to compile: community has no branches, so every policy is inert there.
   BranchPolicy branch = BranchPolicy::kAllowed;
+
+  /// Runs on a session whose branch was dropped under it, as the way off it (USE DATABASE, USE BRANCH).
+  bool usable_on_gone_branch = false;
 };
 
 }  // namespace memgraph::query

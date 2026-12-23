@@ -349,7 +349,8 @@ inline std::expected<std::unique_ptr<mv::BranchCore>, std::string> BuildCore(mem
   auto fork = branch.info().fork;
   fork.vertex_gid_floor += floor_shift;
   fork.edge_gid_floor += floor_shift;
-  auto built = mv::BranchCore::Build(*Mem(db), fork, branch.fork_ts(), branch.info().id);
+  auto guard = ms::AcquireGuardOrThrow(Mem(db), ms::StorageAccessType::READ, std::nullopt);
+  auto built = mv::BranchCore::Build(*Mem(db), fork, branch.fork_ts(), branch.info().id, ms::LentHold{guard});
   if (!built) return std::unexpected(built.error().message);
   return std::move(*built);
 }

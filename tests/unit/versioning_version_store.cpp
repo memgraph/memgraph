@@ -274,6 +274,7 @@ TEST_F(VersionStoreTest, DropWithHoldersRemovesTheBranchAtOnceAndTheLastHolderDe
   auto h1 = *store->Checkout("a");
   auto h2 = *store->Checkout("a");
   ASSERT_EQ(store->DropBranch("a"), DropResult::kDropped);
+  EXPECT_TRUE(live_.empty()) << "the pin is released at drop, holders do not keep it";
 
   EXPECT_FALSE(store->Exists("a"));
   EXPECT_FALSE(store->Get("a"));
@@ -283,7 +284,7 @@ TEST_F(VersionStoreTest, DropWithHoldersRemovesTheBranchAtOnceAndTheLastHolderDe
   EXPECT_EQ(h1->core(), nullptr) << "created without a core factory";
 
   h1.reset();
-  EXPECT_EQ(live_.size(), 1) << "the pin outlives all but the last holder";
+  EXPECT_TRUE(live_.empty());
   EXPECT_TRUE(std::filesystem::exists(BranchDir(a->id)));
   h2.reset();
   EXPECT_TRUE(live_.empty());
@@ -305,7 +306,7 @@ TEST_F(VersionStoreTest, RecreatedNameGetsNewIdAndOldHolderIsUnaffected) {
   EXPECT_TRUE(std::filesystem::exists(BranchDir(a->id)));
   EXPECT_TRUE(std::filesystem::is_directory(BranchDir(again->id)));
   EXPECT_EQ((*store->Checkout("a"))->info().id, again->id);
-  EXPECT_EQ(live_.size(), 2);
+  EXPECT_EQ(live_, std::vector<uint64_t>{again->fork.durable_fork_ts}) << "the dropped branch's pin is already gone";
 
   old_holder.reset();
   EXPECT_EQ(live_, std::vector<uint64_t>{again->fork.durable_fork_ts});
@@ -380,9 +381,9 @@ TEST_F(VersionStoreTest, ListIsInCreationOrder) {
 TEST_F(VersionStoreTest, FailedCoreBuildRegistersNothingAndReleasesPinAndDirectory) {
   auto store = MakeStore();
   std::optional<uint64_t> seen_ts;
-  auto res = store->CreateBranch("a", [&](const ForkPoint &fork, uint64_t fork_ts) {
+  auto res = store->CreateBranch("a", [&](const BranchInfo &info, uint64_t fork_ts) {
     seen_ts = fork_ts;
-    EXPECT_EQ(fork.durable_fork_ts, fork_ts);
+    EXPECT_EQ(info.fork.durable_fork_ts, fork_ts);
     EXPECT_EQ(live_, std::vector<uint64_t>{fork_ts}) << "the pin is held while the core is built";
     EXPECT_TRUE(std::filesystem::is_directory(BranchDir(2))) << "the directory exists while the core is built";
     return std::expected<std::unique_ptr<BranchCore>, std::string>{std::unexpected(std::string{"boom"})};
@@ -406,7 +407,7 @@ TEST_F(VersionStoreTest, ThrowingCoreFactoryPropagatesAndLeavesNoState) {
   auto store = MakeStore();
   EXPECT_THROW(
       store->CreateBranch("a",
-                          [](const ForkPoint &, uint64_t) -> std::expected<std::unique_ptr<BranchCore>, std::string> {
+                          [](const BranchInfo &, uint64_t) -> std::expected<std::unique_ptr<BranchCore>, std::string> {
                             throw std::runtime_error("factory threw");
                           }),
       std::runtime_error);
