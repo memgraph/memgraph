@@ -25,8 +25,10 @@
 #include <latch>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -36,10 +38,12 @@
 #include "storage/v2/durability/retention_floor.hpp"
 #include "utils/on_scope_exit.hpp"
 #include "utils/uuid.hpp"
+#include "versioning/branch_engine.hpp"
 #include "versioning/branch_ledger.hpp"
 #include "versioning/version_store.hpp"
 
 using memgraph::versioning::Branch;
+using memgraph::versioning::BranchCore;
 using memgraph::versioning::BranchInfo;
 using memgraph::versioning::DropResult;
 using memgraph::versioning::ForkPoint;
@@ -169,10 +173,10 @@ TEST_F(VersionStoreTest, CreateRecordsForkPointAndPersistsIt) {
   EXPECT_EQ(live_, std::vector<uint64_t>{100});
 
   auto read = Ledger().Read();
-  ASSERT_TRUE(read && *read);
-  EXPECT_EQ((*read)->next_branch_id, 3);
-  ASSERT_EQ((*read)->branches.size(), 1);
-  const auto &persisted = (*read)->branches[0];
+  ASSERT_TRUE(read);
+  EXPECT_EQ(read->next_branch_id, 3);
+  ASSERT_EQ(read->branches.size(), 1);
+  const auto &persisted = read->branches[0];
   EXPECT_EQ(persisted.name, "a");
   EXPECT_EQ(persisted.info.id, 2);
   EXPECT_EQ(persisted.info.fork, a->fork);
@@ -257,8 +261,8 @@ TEST_F(VersionStoreTest, DropOfIdleBranchReleasesPinAndDirectoryImmediately) {
   EXPECT_FALSE(std::filesystem::exists(BranchDir(a->id)));
   EXPECT_FALSE(store->Exists("a"));
   auto read = Ledger().Read();
-  ASSERT_TRUE(read && *read);
-  EXPECT_TRUE((*read)->branches.empty());
+  ASSERT_TRUE(read);
+  EXPECT_TRUE(read->branches.empty());
 }
 
 TEST_F(VersionStoreTest, DropWithHoldersRemovesTheBranchAtOnceAndTheLastHolderDestroysIt) {
@@ -275,6 +279,7 @@ TEST_F(VersionStoreTest, DropWithHoldersRemovesTheBranchAtOnceAndTheLastHolderDe
   EXPECT_TRUE(store->List().empty());
   EXPECT_EQ(h1->info().id, a->id);
   EXPECT_EQ(h1->name(), "a");
+  EXPECT_EQ(h1->core(), nullptr) << "created without a core factory";
 
   h1.reset();
   EXPECT_EQ(live_.size(), 1) << "the pin outlives all but the last holder";
@@ -336,6 +341,31 @@ TEST_F(VersionStoreTest, CheckoutRefusesUnavailableBranchNamingReasonAndDrop) {
   EXPECT_EQ(store->DropBranch("a"), DropResult::kDropped) << "an unavailable branch can still be dropped";
 }
 
+TEST_F(VersionStoreTest, UnavailableBranchHoldsNoPinAndDropDoesNotReleaseTwice) {
+  const std::vector<VersionStore::RestoredBranch> restored{
+      {.branch = {.name = "r", .info = {.id = 7, .fork = {.durable_fork_ts = 40}}},
+       .runtime_pin = Acquire(),
+       .unavailable = "files are corrupt."},
+      {.branch = {.name = "n", .info = {.id = 8, .fork = {.durable_fork_ts = 41}}},
+       .runtime_pin = std::nullopt,
+       .unavailable = "main cannot be recovered."}};
+  auto store = MakeStore(9, restored);
+  EXPECT_TRUE(live_.empty()) << "restored unavailable branches hold no pin";
+  EXPECT_EQ(store->Get("r")->fork_ts, 40) << "an unavailable branch reports its durable fork ts";
+
+  auto a = store->CreateBranch("a");
+  ASSERT_TRUE(a);
+  ASSERT_EQ(live_.size(), 1);
+  store->MarkUnavailable(a->id, "files are corrupt.");
+  EXPECT_TRUE(live_.empty());
+  EXPECT_EQ(store->Get("a")->fork_ts, store->Get("a")->info.fork.durable_fork_ts);
+
+  EXPECT_EQ(store->DropBranch("a"), DropResult::kDropped);
+  EXPECT_EQ(store->DropBranch("r"), DropResult::kDropped);
+  EXPECT_EQ(store->DropBranch("n"), DropResult::kDropped);
+  EXPECT_TRUE(live_.empty());
+}
+
 TEST_F(VersionStoreTest, ListIsInCreationOrder) {
   auto store = MakeStore();
   ASSERT_TRUE(store->CreateBranch("b"));
@@ -344,6 +374,50 @@ TEST_F(VersionStoreTest, ListIsInCreationOrder) {
   ASSERT_EQ(listed.size(), 2);
   EXPECT_EQ(listed[0].name, "b") << "creation order, not name order";
   EXPECT_EQ(listed[1].name, "a");
+}
+
+TEST_F(VersionStoreTest, FailedCoreBuildRegistersNothingAndReleasesPinAndDirectory) {
+  auto store = MakeStore();
+  std::optional<uint64_t> seen_ts;
+  auto res = store->CreateBranch("a", [&](const ForkPoint &fork, uint64_t fork_ts) {
+    seen_ts = fork_ts;
+    EXPECT_EQ(fork.durable_fork_ts, fork_ts);
+    EXPECT_EQ(live_, std::vector<uint64_t>{fork_ts}) << "the pin is held while the core is built";
+    EXPECT_TRUE(std::filesystem::is_directory(BranchDir(2))) << "the directory exists while the core is built";
+    return std::expected<std::unique_ptr<BranchCore>, std::string>{std::unexpected(std::string{"boom"})};
+  });
+  ASSERT_FALSE(res);
+  EXPECT_EQ(res.error(), "boom");
+  ASSERT_TRUE(seen_ts);
+  EXPECT_TRUE(store->Empty());
+  EXPECT_TRUE(live_.empty());
+  EXPECT_FALSE(std::filesystem::exists(BranchDir(2)));
+  EXPECT_EQ(floors_.back(), kNoRetentionFloor);
+  auto read = Ledger().Read();
+  EXPECT_TRUE(!read || read->branches.empty()) << "nothing was persisted";
+
+  auto retry = store->CreateBranch("a");
+  ASSERT_TRUE(retry);
+  EXPECT_EQ(retry->id, 2) << "a failed build does not burn the id";
+}
+
+TEST_F(VersionStoreTest, ThrowingCoreFactoryPropagatesAndLeavesNoState) {
+  auto store = MakeStore();
+  EXPECT_THROW(
+      store->CreateBranch("a",
+                          [](const ForkPoint &, uint64_t) -> std::expected<std::unique_ptr<BranchCore>, std::string> {
+                            throw std::runtime_error("factory threw");
+                          }),
+      std::runtime_error);
+  EXPECT_TRUE(store->Empty());
+  EXPECT_TRUE(live_.empty());
+  EXPECT_FALSE(std::filesystem::exists(BranchDir(2)));
+}
+
+TEST_F(VersionStoreTest, SetCoreOnAnUnknownBranchIsANoOp) {
+  auto store = MakeStore();
+  store->SetCore(99, nullptr);
+  EXPECT_TRUE(store->Empty());
 }
 
 TEST_F(VersionStoreTest, RestoreInstallsBranchesTakesPinsAndPublishesFloor) {
@@ -382,7 +456,9 @@ TEST_F(VersionStoreTest, StartupWarnsAboutEachDirectoryWithNoBranchAndLeavesIt) 
   const std::vector<VersionStore::RestoredBranch> restored{
       {.branch = {.name = "a", .info = {.id = 2, .fork = {.durable_fork_ts = 100}}}, .runtime_pin = Acquire()},
       {.branch = {.name = "b", .info = {.id = 4, .fork = {.durable_fork_ts = 101}}}, .runtime_pin = Acquire()},
-      {.branch = {.name = "u", .info = {.id = 30, .fork = {.durable_fork_ts = 102}}}, .runtime_pin = Acquire()}};
+      {.branch = {.name = "u", .info = {.id = 30, .fork = {.durable_fork_ts = 102}}},
+       .runtime_pin = std::nullopt,
+       .unavailable = "its files are gone"}};
   MakeDir(2);
   MakeDir(4);
   MakeDir(30);
@@ -452,12 +528,12 @@ TEST_F(VersionStoreTest, RestartRestoresWhatTheLedgerHolds) {
   ASSERT_TRUE(live_.empty());
 
   auto read = Ledger().Read();
-  ASSERT_TRUE(read && *read);
+  ASSERT_TRUE(read);
   const auto fresh_pin = Acquire();
   ASSERT_NE(fresh_pin, b->fork.durable_fork_ts);
   std::vector<VersionStore::RestoredBranch> restored;
-  restored.push_back({.branch = (*read)->branches[0], .runtime_pin = fresh_pin});
-  store = MakeStore((*read)->next_branch_id, restored);
+  restored.push_back({.branch = read->branches[0], .runtime_pin = fresh_pin});
+  store = MakeStore(read->next_branch_id, restored);
 
   const auto listed = store->List();
   ASSERT_EQ(listed.size(), 1);
