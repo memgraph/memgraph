@@ -45,7 +45,7 @@ def xml_file_to_string(xml_file):
 
 
 @mgp.function
-def parse(xml_input: str, simple: bool = False, path: str = "") -> mgp.Map:
+def parse(ctx: mgp.FuncCtx, xml_input: str, simple: bool = False, path: str = "") -> mgp.Map:
     """
     Function to parse xml string (or file) into a map.
 
@@ -69,6 +69,7 @@ def parse(xml_input: str, simple: bool = False, path: str = "") -> mgp.Map:
     root = None
     parser = ET.DefusedXMLParser()
     if path:
+        ctx.check_privilege("READ_FILE")
         root = ET.fromstring(xml_file_to_string(path), parser)
     else:
         root = ET.fromstring(xml_input, parser)
@@ -102,7 +103,7 @@ here are our avaliable xpath options
 """
 
 
-@mgp.read_proc
+@mgp.read_proc(required_privileges=["READ_FILE"])
 def load(
     xml_url: str,
     simple: bool = False,

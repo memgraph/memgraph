@@ -15,9 +15,12 @@
 #include <filesystem>
 #include <future>
 #include <map>
+#include <memory>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -1080,6 +1083,43 @@ TEST_F(InterpreterTest, AccessorFreePathRequiresDeclaredGraphFree) {
 TEST_F(InterpreterTest, AccessorFreePathExcludesPrivilegedProcedures) {
   auto stream = Interpret("CALL mg.get_module_files() YIELD path");
   EXPECT_EQ(stream.GetSummary().count("graph_free"), 0U);
+}
+
+namespace {
+
+// Holds no privilege at all.
+struct UnprivilegedUser : memgraph::query::QueryUserOrRole {
+  UnprivilegedUser() : memgraph::query::QueryUserOrRole{std::string{"unprivileged"}, {}} {}
+
+  bool IsAuthorized(const std::vector<memgraph::query::AuthQuery::Privilege> &privileges,
+                    std::optional<std::string_view> /*db_name*/,
+                    memgraph::query::UserPolicy * /*policy*/) const override {
+    return privileges.empty();
+  }
+
+  std::vector<std::string> GetRolenames(std::optional<std::string> /*db_name*/) const override { return {}; }
+#ifdef MG_ENTERPRISE
+  bool CanImpersonate(const std::string & /*target*/, memgraph::query::UserPolicy * /*policy*/,
+                      std::optional<std::string_view> /*db_name*/ = std::nullopt) const override {
+    return false;
+  }
+
+  std::string GetDefaultDB() const override { return "memgraph"; }
+#endif
+
+  std::shared_ptr<memgraph::query::QueryUserOrRole> clone() const override {
+    return std::make_shared<UnprivilegedUser>(*this);
+  }
+};
+
+}  // namespace
+
+// Nothing here calls CheckAuthorized, so what a procedure declares has to hold at the call itself.
+TEST_F(InterpreterTest, DeclaredProcedurePrivilegeIsCheckedWhenTheProcedureIsCalled) {
+  this->default_interpreter.interpreter.SetUser(std::make_shared<UnprivilegedUser>());
+  EXPECT_NO_THROW(this->Interpret("CALL mg.procedures() YIELD name"));
+  EXPECT_THROW(this->Interpret("CALL mg.get_module_files() YIELD path"), memgraph::query::QueryRuntimeException);
+  EXPECT_THROW(this->Interpret("CALL mg.load_all()"), memgraph::query::QueryRuntimeException);
 }
 
 // Interpreter under the experimental plan_v2 planner. plan_v2 does not cache

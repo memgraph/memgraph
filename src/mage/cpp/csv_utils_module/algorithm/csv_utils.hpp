@@ -20,6 +20,9 @@ namespace fs = std::filesystem;
 
 namespace CsvUtils {
 
+// A path of the caller's choosing can name a query module, so both procedures need what writing one needs.
+constexpr std::string_view kRequiredPrivilege = "MODULE_WRITE";
+
 /* create_csv_file constants */
 constexpr std::string_view kProcedureCreateCsvFile = "create_csv_file";
 constexpr std::string_view kArgumentCreateCsvFile1 = "filepath";

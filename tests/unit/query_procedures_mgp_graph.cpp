@@ -13,6 +13,9 @@
 #include <iterator>
 #include <list>
 #include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
 #include <vector>
 
 #include <gmock/gmock.h>
@@ -24,6 +27,7 @@
 #include "query/graph.hpp"
 #include "query/plan/operator.hpp"
 #include "query/procedure/mg_procedure_impl.hpp"
+#include "query/query_user.hpp"
 #include "query/virtual_graph.hpp"
 #include "storage/v2/id_types.hpp"
 #include "storage/v2/inmemory/storage.hpp"
@@ -114,6 +118,32 @@ void CheckEdgeCountBetween(const MgpVertexPtr &from, const MgpVertexPtr &to, con
             number_of_edges_between);
   EXPECT_EQ(CountMaybeIterables(VisitOutEdges(to), [](const auto &edge_result) { return edge_result.edges; }), 0);
 }
+
+// Holds READ_FILE and nothing else.
+struct ReadFileUser : memgraph::query::QueryUserOrRole {
+  ReadFileUser() : memgraph::query::QueryUserOrRole{std::string{"reader"}, {}} {}
+
+  bool IsAuthorized(const std::vector<memgraph::query::AuthQuery::Privilege> &privileges,
+                    std::optional<std::string_view> /*db_name*/,
+                    memgraph::query::UserPolicy * /*policy*/) const override {
+    return std::ranges::all_of(
+        privileges, [](auto privilege) { return privilege == memgraph::query::AuthQuery::Privilege::READ_FILE; });
+  }
+
+  std::vector<std::string> GetRolenames(std::optional<std::string> /*db_name*/) const override { return {}; }
+#ifdef MG_ENTERPRISE
+  bool CanImpersonate(const std::string & /*target*/, memgraph::query::UserPolicy * /*policy*/,
+                      std::optional<std::string_view> /*db_name*/ = std::nullopt) const override {
+    return false;
+  }
+
+  std::string GetDefaultDB() const override { return "memgraph"; }
+#endif
+
+  std::shared_ptr<memgraph::query::QueryUserOrRole> clone() const override {
+    return std::make_shared<ReadFileUser>(*this);
+  }
+};
 }  // namespace
 
 class MgpGraphTest : public ::testing::Test {
@@ -763,6 +793,31 @@ TEST_F(MgpGraphTest, GetStartTimestamp) {
   int64_t start_ts_again{0};
   EXPECT_SUCCESS(mgp_graph_get_start_timestamp(&graph, &start_ts_again));
   EXPECT_EQ(start_ts, start_ts_again);
+}
+
+TEST_F(MgpGraphTest, HasPrivilege) {
+  mgp_graph graph = this->CreateGraph();
+  // Nobody was carried to the call, so nothing is held.
+  EXPECT_EQ(EXPECT_MGP_NO_ERROR(int, mgp_has_privilege, &graph, "READ_FILE"), 0);
+
+  graph.ctx->user_or_role = std::make_shared<ReadFileUser>();
+  EXPECT_NE(EXPECT_MGP_NO_ERROR(int, mgp_has_privilege, &graph, "READ_FILE"), 0);
+  EXPECT_EQ(EXPECT_MGP_NO_ERROR(int, mgp_has_privilege, &graph, "MODULE_WRITE"), 0);
+
+  int result{0};
+  EXPECT_EQ(mgp_has_privilege(&graph, "NOT_A_PRIVILEGE", &result), mgp_error::MGP_ERROR_INVALID_ARGUMENT);
+}
+
+// A function is handed no execution context, so its caller travels with the graph itself.
+TEST_F(MgpGraphTest, HasPrivilegeWithoutExecutionContext) {
+  const ReadFileUser user;
+  auto graph = mgp_graph::NonWritableGraph(
+      this->CreateDbAccessor(memgraph::storage::IsolationLevel::SNAPSHOT_ISOLATION), memgraph::storage::View::OLD);
+  EXPECT_EQ(EXPECT_MGP_NO_ERROR(int, mgp_has_privilege, &graph, "READ_FILE"), 0);
+
+  graph.user_or_role = &user;
+  EXPECT_NE(EXPECT_MGP_NO_ERROR(int, mgp_has_privilege, &graph, "READ_FILE"), 0);
+  EXPECT_EQ(EXPECT_MGP_NO_ERROR(int, mgp_has_privilege, &graph, "MODULE_WRITE"), 0);
 }
 
 // A procedure that declared it needs no graph is still handed one, because not handing it one would

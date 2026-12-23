@@ -22,7 +22,7 @@ import sys
 import typing
 from collections import namedtuple
 from copy import deepcopy
-from functools import wraps
+from functools import partial, wraps
 
 import _mgp_mock
 
@@ -1397,6 +1397,27 @@ class ProcCtx:
 
         return self._graph
 
+    def has_privilege(self, privilege: str) -> bool:
+        """
+        Check whether the user running the query holds a privilege. The mock has no users, so each one is held.
+
+        Returns:
+            A `bool` value that represents whether the user holds the privilege.
+
+        Raises:
+            InvalidContextError: If the procedure context is not valid.
+
+        Examples:
+            ```context.has_privilege("READ_FILE")```
+        """
+        if not self.is_valid():
+            raise InvalidContextError()
+
+        return True
+
+    def check_privilege(self, privilege: str):
+        self.has_privilege(privilege)
+
 
 # Additional typing support
 
@@ -1480,7 +1501,9 @@ def _register_proc(func: typing.Callable[..., Record], is_write: bool):
     return wrapper
 
 
-def read_proc(func: typing.Callable[..., Record]):
+def read_proc(
+    func: typing.Optional[typing.Callable[..., Record]] = None, *, required_privileges: typing.Iterable[str] = ()
+):
     """
     Register a function as a Memgraph read-only procedure.
 
@@ -1510,11 +1533,17 @@ def read_proc(func: typing.Callable[..., Record]):
       * `result` is "Hello World!".
 
     Any errors can be reported by raising an Exception.
+
+    `required_privileges` is accepted for parity with `mgp.read_proc` and has no effect here.
     """
+    if func is None:
+        return partial(read_proc, required_privileges=required_privileges)
     return _register_proc(func, False)
 
 
-def write_proc(func: typing.Callable[..., Record]):
+def write_proc(
+    func: typing.Optional[typing.Callable[..., Record]] = None, *, required_privileges: typing.Iterable[str] = ()
+):
     """
     Register a function as a Memgraph write procedure.
 
@@ -1551,7 +1580,11 @@ def write_proc(func: typing.Callable[..., Record]):
         is not `null`.
 
     Any errors can be reported by raising an Exception.
+
+    `required_privileges` is accepted for parity with `mgp.write_proc` and has no effect here.
     """
+    if func is None:
+        return partial(write_proc, required_privileges=required_privileges)
     return _register_proc(func, True)
 
 
@@ -1582,6 +1615,27 @@ class FuncCtx:
             ```context.is_valid()```
         """
         return self._graph.is_valid()
+
+    def has_privilege(self, privilege: str) -> bool:
+        """
+        Check whether the user running the query holds a privilege. The mock has no users, so each one is held.
+
+        Returns:
+            A `bool` value that represents whether the user holds the privilege.
+
+        Raises:
+            InvalidContextError: If the function context is not valid.
+
+        Examples:
+            ```context.has_privilege("READ_FILE")```
+        """
+        if not self.is_valid():
+            raise InvalidContextError()
+
+        return True
+
+    def check_privilege(self, privilege: str):
+        self.has_privilege(privilege)
 
 
 def function(func: typing.Callable):

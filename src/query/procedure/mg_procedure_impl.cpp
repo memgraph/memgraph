@@ -5514,6 +5514,26 @@ mgp_error mgp_proc_add_deprecated_result(mgp_proc *proc, const char *name, mgp_t
   return AddResultToProp(proc, name, type, true);
 }
 
+namespace {
+
+/// @throw std::invalid_argument
+memgraph::query::AuthQuery::Privilege PrivilegeNamed(const char *name) {
+  const auto privilege = name != nullptr ? memgraph::query::PrivilegeFromName(name) : std::nullopt;
+  if (!privilege) {
+    throw std::invalid_argument{fmt::format("Unknown privilege: {}", name != nullptr ? name : "null")};
+  }
+  return *privilege;
+}
+
+}  // namespace
+
+mgp_error mgp_proc_add_required_privilege(mgp_proc *proc, const char *privilege) {
+  return WrapExceptions([=] {
+    const auto required = PrivilegeNamed(privilege);
+    if (!r::contains(proc->info.required_privileges, required)) proc->info.required_privileges.push_back(required);
+  });
+}
+
 int mgp_must_abort(mgp_graph *graph) {
   MG_ASSERT(graph->ctx);
   static_assert(noexcept(graph->ctx->stopping_context.MustAbort()));
@@ -5531,6 +5551,22 @@ int mgp_must_abort(mgp_graph *graph) {
     case memgraph::query::AbortReason::NO_ABORT:
       return 0;
   }
+}
+
+mgp_error mgp_has_privilege(mgp_graph *graph, const char *privilege, int *result) {
+  return WrapExceptions(
+      [graph, privilege] {
+        const auto *user = graph->UserOrRole();
+        const std::vector privileges{PrivilegeNamed(privilege)};
+        auto *dba = graph->TryGetImpl();
+        // Nobody answered for an unnamed user at prepare, and a stream runs its queries as one.
+        if (user != nullptr && !*user) {
+          const auto db_name = dba != nullptr ? std::optional<std::string>{dba->DatabaseName()} : std::nullopt;
+          return user->clone()->IsAuthorized(privileges, db_name, &memgraph::query::up_to_date_policy) ? 1 : 0;
+        }
+        return IsAuthorized(user, privileges, dba) ? 1 : 0;
+      },
+      result);
 }
 
 namespace memgraph::query::procedure {
@@ -5637,6 +5673,16 @@ bool IsValidIdentifierName(const char *name) {
   if (!name) return false;
   static std::regex regex("[_[:alpha:]][_[:alnum:]]*");
   return std::regex_match(name, regex);
+}
+
+bool IsAuthorized(const QueryUserOrRole *user, const std::vector<AuthQuery::Privilege> &privileges,
+                  const DbAccessor *dba) {
+  if (privileges.empty()) return true;
+  // Unlike Interpreter::CheckAuthorized: sessions, triggers and streams all run as somebody, so nobody here means
+  // the caller was lost on the way, not that there is nobody to restrict.
+  if (user == nullptr) return false;
+  const auto db_name = dba != nullptr ? std::optional<std::string>{dba->DatabaseName()} : std::nullopt;
+  return user->IsAuthorized(privileges, db_name, &session_long_policy);
 }
 
 }  // namespace memgraph::query::procedure
