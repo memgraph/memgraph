@@ -4329,7 +4329,8 @@ PreparedQuery PrepareCypherQuery(ParsedQuery parsed_query, std::map<std::string,
                                 plan_cache,
                                 dba,
                                 interpreter.query_planner_context(),
-                                parsed_query.module_generation);
+                                parsed_query.module_generation,
+                                parsed_query.ast_cache_hit);
 
   // The plan is what runs, so it decides. Refusing the query is the whole of the response: reaching
   // storage with no transaction open is a crash rather than a wrong answer, and a plan built without one
@@ -4494,7 +4495,8 @@ PreparedQuery PrepareExplainQuery(ParsedQuery parsed_query, std::vector<Notifica
                                              plan_cache,
                                              dba,
                                              interpreter.query_planner_context(),
-                                             parsed_inner_query.module_generation);
+                                             parsed_inner_query.module_generation,
+                                             parsed_inner_query.ast_cache_hit);
 
   auto hints = plan::ProvidePlanHints(&cypher_query_plan->plan(), cypher_query_plan->symbol_table());
   for (const auto &hint : hints) {
@@ -4611,7 +4613,8 @@ PreparedQuery PrepareProfileQuery(ParsedQuery parsed_query, bool in_explicit_tra
                                              plan_cache,
                                              dba,
                                              interpreter.query_planner_context(),
-                                             parsed_inner_query.module_generation);
+                                             parsed_inner_query.module_generation,
+                                             parsed_inner_query.ast_cache_hit);
 
   if (dba != nullptr) dba->EnableDeltaChainCache();
 
