@@ -123,17 +123,13 @@ TYPED_TEST(RpcTimeoutTest, TimeoutNoFailure) {
     rpc_server.AwaitShutdown();
   }};
 
-  rpc_server.template Register<Echo>(
-      [](std::optional<memgraph::rpc::FileReplicationHandler> const & /*file_replication_handler*/,
-         uint64_t const request_version,
-         auto *req_reader,
-         auto *res_builder) {
-        EchoMessage req;
-        memgraph::rpc::LoadWithUpgrade(req, request_version, req_reader);
+  rpc_server.template Register<Echo>([](MG_RPC_HANDLER_ARGS) {
+    EchoMessage req;
+    memgraph::rpc::LoadWithUpgrade(req, request_version, req_reader);
 
-        EchoMessage res{"Sending reply"};
-        memgraph::rpc::SendFinalResponse(res, request_version, res_builder);
-      });
+    EchoMessage res{"Sending reply"};
+    memgraph::rpc::SendFinalResponse(res, request_version, res_builder);
+  });
 
   ASSERT_TRUE(rpc_server.Start());
   std::this_thread::sleep_for(100ms);
@@ -158,18 +154,14 @@ TYPED_TEST(RpcTimeoutTest, TimeoutExecutionBlocks) {
     rpc_server.AwaitShutdown();
   }};
 
-  rpc_server.template Register<Echo>(
-      [](std::optional<memgraph::rpc::FileReplicationHandler> const & /*file_replication_handler*/,
-         uint64_t const request_version,
-         auto *req_reader,
-         auto *res_builder) {
-        EchoMessage req;
-        memgraph::rpc::LoadWithUpgrade(req, request_version, req_reader);
+  rpc_server.template Register<Echo>([](MG_RPC_HANDLER_ARGS) {
+    EchoMessage req;
+    memgraph::rpc::LoadWithUpgrade(req, request_version, req_reader);
 
-        std::this_thread::sleep_for(1100ms);
-        EchoMessage res{"Sending reply"};
-        memgraph::rpc::SendFinalResponse(res, request_version, res_builder);
-      });
+    std::this_thread::sleep_for(1100ms);
+    EchoMessage res{"Sending reply"};
+    memgraph::rpc::SendFinalResponse(res, request_version, res_builder);
+  });
 
   ASSERT_TRUE(rpc_server.Start());
   std::this_thread::sleep_for(100ms);
@@ -193,32 +185,24 @@ TYPED_TEST(RpcTimeoutTest, TimeoutServerBusy) {
     rpc_server.AwaitShutdown();
   }};
 
-  rpc_server.template Register<Sum>(
-      [](std::optional<memgraph::rpc::FileReplicationHandler> const & /*file_replication_handler*/,
-         uint64_t const request_version,
-         auto *req_reader,
-         auto *res_builder) {
-        spdlog::trace("Received sum request.");
-        SumReq req;
-        memgraph::rpc::LoadWithUpgrade(req, request_version, req_reader);
-        std::this_thread::sleep_for(2500ms);
-        auto const sum = std::accumulate(req.nums_.begin(), req.nums_.end(), 0);
-        SumRes res({sum});
-        memgraph::rpc::SendFinalResponse(res, request_version, res_builder);
-      });
+  rpc_server.template Register<Sum>([](MG_RPC_HANDLER_ARGS) {
+    spdlog::trace("Received sum request.");
+    SumReq req;
+    memgraph::rpc::LoadWithUpgrade(req, request_version, req_reader);
+    std::this_thread::sleep_for(2500ms);
+    auto const sum = std::accumulate(req.nums_.begin(), req.nums_.end(), 0);
+    SumRes res({sum});
+    memgraph::rpc::SendFinalResponse(res, request_version, res_builder);
+  });
 
-  rpc_server.template Register<Echo>(
-      [](std::optional<memgraph::rpc::FileReplicationHandler> const & /*file_replication_handler*/,
-         uint64_t const request_version,
-         auto *req_reader,
-         auto *res_builder) {
-        spdlog::trace("Received echo request");
-        EchoMessage req;
-        memgraph::rpc::LoadWithUpgrade(req, request_version, req_reader);
+  rpc_server.template Register<Echo>([](MG_RPC_HANDLER_ARGS) {
+    spdlog::trace("Received echo request");
+    EchoMessage req;
+    memgraph::rpc::LoadWithUpgrade(req, request_version, req_reader);
 
-        EchoMessage res{"Sending reply"};
-        memgraph::rpc::SendFinalResponse(res, request_version, res_builder);
-      });
+    EchoMessage res{"Sending reply"};
+    memgraph::rpc::SendFinalResponse(res, request_version, res_builder);
+  });
 
   ASSERT_TRUE(rpc_server.Start());
   std::this_thread::sleep_for(100ms);
@@ -252,18 +236,14 @@ TYPED_TEST(RpcTimeoutTest, SendingToWrongSocket) {
     rpc_server.AwaitShutdown();
   }};
 
-  rpc_server.template Register<Echo>(
-      [](std::optional<memgraph::rpc::FileReplicationHandler> const & /*file_replication_handler*/,
-         uint64_t const request_version,
-         auto *req_reader,
-         auto *res_builder) {
-        EchoMessage req;
-        memgraph::rpc::LoadWithUpgrade(req, request_version, req_reader);
+  rpc_server.template Register<Echo>([](MG_RPC_HANDLER_ARGS) {
+    EchoMessage req;
+    memgraph::rpc::LoadWithUpgrade(req, request_version, req_reader);
 
-        std::this_thread::sleep_for(1100ms);
-        EchoMessage res{"Sending reply"};
-        memgraph::rpc::SendFinalResponse(res, request_version, res_builder);
-      });
+    std::this_thread::sleep_for(1100ms);
+    EchoMessage res{"Sending reply"};
+    memgraph::rpc::SendFinalResponse(res, request_version, res_builder);
+  });
 
   ASSERT_TRUE(rpc_server.Start());
   std::this_thread::sleep_for(100ms);
@@ -278,10 +258,7 @@ TYPED_TEST(RpcTimeoutTest, SendingToWrongSocket) {
 
 template <memgraph::rpc::IsRpc T>
 void RegisterRpcCallback(Server &rpc_server) {
-  rpc_server.Register<T>([](std::optional<memgraph::rpc::FileReplicationHandler> const & /*file_replication_handler*/,
-                            uint64_t const request_version,
-                            auto *req_reader,
-                            auto /* *res_builder */) {
+  rpc_server.Register<T>([](MG_RPC_HANDLER_ARGS) {
     typename T::Request req;
     if constexpr (!std::is_same_v<T, GetDatabaseHistoriesRpc>) {
       memgraph::rpc::LoadWithUpgrade(req, request_version, req_reader);

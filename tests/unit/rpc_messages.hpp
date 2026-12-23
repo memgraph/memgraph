@@ -11,12 +11,59 @@
 
 #pragma once
 
+#include <cstdint>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include <gtest/gtest.h>
+
+#include "communication/context.hpp"
+#include "io/network/endpoint.hpp"
+#include "rpc/file_replication_handler.hpp"
 #include "rpc/messages.hpp"
+#include "rpc/server.hpp"
 #include "utils/typeinfo.hpp"
+
+// The parameter list rpc::Server::Register expects, for the handlers that ignore the file
+// replication handler. The few that use it spell the list out so they can name it.
+#define MG_RPC_HANDLER_ARGS                                                                              \
+  [[maybe_unused]] std::optional<memgraph::rpc::FileReplicationHandler> const &file_replication_handler, \
+      [[maybe_unused]] uint64_t const request_version, [[maybe_unused]] auto *req_reader,                \
+      [[maybe_unused]] auto *res_builder
+
+// An rpc::Server and the context it borrows, shut down and awaited when the scope ends. Declare it
+// where the bare server was declared rather than in a fixture: a registered handler may capture
+// locals declared after it, and the shutdown has to run while those are still alive.
+class ScopedRpcServer {
+ public:
+  explicit ScopedRpcServer(memgraph::io::network::Endpoint endpoint,
+                           size_t const workers = memgraph::utils::GetSafeHardwareConcurrency())
+      : server_{std::move(endpoint), &context_, workers} {}
+
+  ScopedRpcServer(ScopedRpcServer const &) = delete;
+  ScopedRpcServer(ScopedRpcServer &&) = delete;
+  ScopedRpcServer &operator=(ScopedRpcServer const &) = delete;
+  ScopedRpcServer &operator=(ScopedRpcServer &&) = delete;
+
+  // A destructor may not return the void expression gtest's fatal assertions expand to, so the
+  // shutdown lives in a function the destructor calls.
+  ~ScopedRpcServer() { Stop(); }
+
+  memgraph::rpc::Server *operator->() { return &server_; }
+
+  memgraph::rpc::Server &operator*() { return server_; }
+
+ private:
+  void Stop() {
+    ASSERT_TRUE(server_.Shutdown());
+    server_.AwaitShutdown();
+  }
+
+  memgraph::communication::ServerContext context_;
+  memgraph::rpc::Server server_;
+};
 
 struct SumReqV1 {
   static constexpr memgraph::utils::TypeInfo kType{.id = memgraph::utils::TypeId::UNKNOWN, .name = "SumReq"};
