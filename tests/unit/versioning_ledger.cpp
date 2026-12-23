@@ -100,19 +100,18 @@ class BranchLedgerTest : public ::testing::Test {
 
   void Put(const std::string &value) { ASSERT_TRUE(store_->Put(BranchLedgerKey(rel_dir_), value)); }
 
-  std::expected<std::optional<LedgerContents>, std::string> Read() const {
-    return BranchLedger{*store_, rel_dir_}.Read();
-  }
+  std::expected<LedgerContents, std::string> Read() const { return BranchLedger{*store_, rel_dir_}.Read(); }
 
   fs::path dir_;
   std::unique_ptr<memgraph::kvstore::KVStore> store_;
   fs::path rel_dir_{fs::path{"databases"} / memgraph::utils::GenerateUUID()};
 };
 
-TEST_F(BranchLedgerTest, MissingKeyReadsAsNullopt) {
+TEST_F(BranchLedgerTest, MissingKeyReadsAsEmptyContents) {
   auto res = Read();
   ASSERT_TRUE(res.has_value());
-  EXPECT_FALSE(res->has_value());
+  EXPECT_EQ(res->next_branch_id, 2);
+  EXPECT_TRUE(res->branches.empty());
 }
 
 TEST_F(BranchLedgerTest, RoundTrip) {
@@ -121,8 +120,8 @@ TEST_F(BranchLedgerTest, RoundTrip) {
   BranchLedger ledger{*store_, rel_dir_};
   ASSERT_TRUE(ledger.Write(in).has_value());
   auto res = ledger.Read();
-  ASSERT_TRUE(res.has_value() && res->has_value());
-  const auto &out = **res;
+  ASSERT_TRUE(res.has_value());
+  const auto &out = *res;
   EXPECT_EQ(out.next_branch_id, 5);
   ASSERT_EQ(out.branches.size(), 2);
   for (size_t i = 0; i < 2; ++i) {
@@ -137,9 +136,9 @@ TEST_F(BranchLedgerTest, EmptyLedgerKeepsNextBranchId) {
   BranchLedger ledger{*store_, rel_dir_};
   ASSERT_TRUE(ledger.Write({.next_branch_id = 7, .branches = {}}).has_value());
   const auto res = ledger.Read();
-  ASSERT_TRUE(res.has_value() && res->has_value());
-  EXPECT_EQ((*res)->next_branch_id, 7);
-  EXPECT_TRUE((*res)->branches.empty());
+  ASSERT_TRUE(res.has_value());
+  EXPECT_EQ(res->next_branch_id, 7);
+  EXPECT_TRUE(res->branches.empty());
 }
 
 // A failed read must not look like an absent ledger: the next write would overwrite what could not be read.
@@ -260,8 +259,8 @@ TEST_F(BranchLedgerTest, WriteRefusesWhatReadWouldReject) {
   EXPECT_NE(dup_res.error().find("refusing to write an invalid registry"), std::string::npos) << dup_res.error();
 
   const auto res = ledger.Read();
-  ASSERT_TRUE(res.has_value() && res->has_value());
-  EXPECT_EQ((*res)->branches.size(), 1);
+  ASSERT_TRUE(res.has_value());
+  EXPECT_EQ(res->branches.size(), 1);
 }
 
 TEST_F(BranchLedgerTest, DatabasesInOneStoreAreIndependent) {
@@ -274,6 +273,6 @@ TEST_F(BranchLedgerTest, DatabasesInOneStoreAreIndependent) {
   ASSERT_TRUE(store_->Put(BranchLedgerKey(rel_dir_), "garbage"));
   EXPECT_FALSE(Read().has_value());
   const auto res = BranchLedger{*store_, other}.Read();
-  ASSERT_TRUE(res.has_value() && res->has_value()) << (res ? "" : res.error());
-  EXPECT_EQ((*res)->branches[0].name, "b");
+  ASSERT_TRUE(res.has_value()) << (res ? "" : res.error());
+  EXPECT_EQ(res->branches[0].name, "b");
 }

@@ -15,12 +15,21 @@
 
 #include <algorithm>
 #include <chrono>
+#include <map>
+#include <mutex>
+#include <ranges>
+#include <shared_mutex>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 #include "memory/db_arena.hpp"
 #include "metrics/metric_handles.hpp"
+#include "storage/v2/exceptions.hpp"
+#include "storage/v2/mvcc.hpp"
+#include "storage/v2/property_value.hpp"
+#include "storage/v2/transaction.hpp"
 #include "utils/atomic_utils.hpp"
 #include "utils/exceptions.hpp"
 #include "utils/logging.hpp"
@@ -52,7 +61,8 @@ void MirrorMainEnumsIntoBranchStorage(storage::InMemoryStorage &branch_storage, 
             "BranchCore::Build: failed to obtain a database protector for the freshly-built branch "
             "storage while mirroring main's enum definitions -- should be impossible (a null "
             "database_protector_factory_ always resolves to a non-null DefaultDatabaseProtector, storage.cpp).");
-  auto commit_res = unique_acc->PrepareForCommitPhase(storage::CommitArgs::make_main(std::move(protector)));
+  auto commit_res =
+      unique_acc->PrepareForCommitPhase(storage::CommitArgs::make_main(std::move(protector)).without_wal());
   MG_ASSERT(commit_res.has_value(), "BranchCore::Build: enum-definition mirror commit failed.");
 }
 
@@ -90,11 +100,12 @@ storage::Config BranchStorageConfig(const storage::Config &main_config) {
   config.salient.items.storage_light_edge = false;
   // Main's telemetry label counts are not the branch storage's.
   config.track_label_counts = false;
-  // delta_on_identical_property_update is inherited from main on purpose.
+  // delta_on_identical_property_update is inherited from main on purpose (native writes; overlay writes always add a
+  // delta).
   config.experimental_commit_lock_narrowing = false;
   // config.gc stays main's: the branch storage needs its own GC or committed branch deltas are never freed while
-  // another transaction is active. The branch storage is never durable: no WAL, snapshot or recovery (a recovery
-  // failure would Clear() the shared mapper).
+  // another transaction is active. No snapshot or recovery (a recovery failure would Clear() the shared mapper); Build
+  // enables the WAL.
   config.durability.snapshot_wal_mode = storage::Config::Durability::SnapshotWalMode::DISABLED;
   config.durability.snapshot_interval = utils::SchedulerInterval{};
   config.durability.recover_on_startup = false;
@@ -107,7 +118,8 @@ storage::Config BranchStorageConfig(const storage::Config &main_config) {
 
 std::expected<std::unique_ptr<BranchCore>, BranchCore::BuildError> BranchCore::Build(storage::InMemoryStorage &main,
                                                                                      const ForkPoint &fork,
-                                                                                     uint64_t fork_ts) {
+                                                                                     uint64_t fork_ts,
+                                                                                     uint64_t branch_id) {
   const memory::DbArenaScope db_arena_scope{main.DbArenaPool()};
 
   // Pinned first so an unpinned fork fails before the branch storage is built; the accessor's shared hold also keeps
@@ -119,7 +131,16 @@ std::expected<std::unique_ptr<BranchCore>, BranchCore::BuildError> BranchCore::B
   }
   std::unique_ptr<storage::Storage::Accessor> historical = std::move(*hist_exp);
 
-  const storage::Config config = BranchStorageConfig(main.config_);
+  storage::Config config = BranchStorageConfig(main.config_);
+  MG_ASSERT(main.config_.durability.snapshot_wal_mode ==
+                storage::Config::Durability::SnapshotWalMode::PERIODIC_SNAPSHOT_WITH_WAL,
+            "A branch needs a main with WAL durability.");
+  // The branch's own WAL is what the replay reads after a restart: never moved aside.
+  config.durability.keep_existing_files = true;
+  config.durability.snapshot_wal_mode = storage::Config::Durability::SnapshotWalMode::PERIODIC_SNAPSHOT_WITH_WAL;
+  config.durability.storage_directory =
+      main.config_.durability.storage_directory / kBranchesDirectory / std::to_string(branch_id);
+  config.durability.root_data_directory = config.durability.storage_directory;
   auto branch_storage = std::make_unique<storage::InMemoryStorage>(
       config,
       std::nullopt,
@@ -132,7 +153,8 @@ std::expected<std::unique_ptr<BranchCore>, BranchCore::BuildError> BranchCore::B
       storage::durability::HistoryFloor{},
       storage::RetainedGidFloors{.vertex = fork.vertex_gid_floor, .edge = fork.edge_gid_floor});
 
-  // Done before the core is visible to any session, so the branch storage never needs UNIQUE access afterwards.
+  // Done before the core is visible to any session, so the branch storage never needs UNIQUE access afterwards. Mirror
+  // commits are rebuilt on every build, so they stay out of the branch WAL.
   MirrorMainEnumsIntoBranchStorage(*branch_storage, historical->GetEnumStoreShared());
 
   return std::unique_ptr<BranchCore>(new BranchCore(&main, fork, std::move(branch_storage)));
@@ -296,7 +318,7 @@ std::optional<storage::EdgeAccessor> BranchContext::FindCreatedEdge(storage::Gid
     // Stock FindEdge ignores from_gid with edge metadata on and throws with it off and from_gid absent.
     auto const from = InMemoryAccessor::FindVertex(from_gid, view);
     if (!from) return std::nullopt;
-    auto found = InMemoryAccessor::FindEdge(edge_gid, view);
+    auto found = InMemoryAccessor::FindEdge(edge_gid, from_gid, view);
     return found && found->FromVertex().Gid() == from_gid ? found : std::nullopt;
   }
   // A native edge off a base vertex hangs on its overlay.
@@ -411,6 +433,273 @@ storage::Result<uint64_t> BranchContext::GetPropertySize(const storage::EdgeAcce
   return overlay::MergePropertySize(*own, edge, key);
 }
 
+// ---- Vertex writes
+
+namespace {
+
+using PropertyMap = std::map<storage::PropertyId, storage::PropertyValue>;
+using PropertyChange = std::tuple<storage::PropertyId, storage::PropertyValue, storage::PropertyValue>;
+
+// Main's `branched()` bit is a monotonic hint, so marking an object the branch then does not change is safe.
+template <typename MainObject>
+void MarkBranched(MainObject *main_object) {
+  if (main_object->branched()) return;
+  auto guard = std::unique_lock{main_object->lock};
+  main_object->SetBranched();
+}
+
+}  // namespace
+
+storage::VertexAccessor BranchContext::GetOrCreateOverlay(const storage::VertexAccessor &base_vertex) {
+  // Before the overlay exists, and so before any write of it (reads gate on this bit).
+  MarkBranched(base_vertex.vertex_);
+  // The overlay index keeps main's Vertex* for the base vertex. It stays valid because the fork id stays unfinished in
+  // main's commit log while the branch lives, so main's GC never frees a vertex visible at fork_ts.
+  return OverlayAccessor(overlays().GetOrCreate(base_vertex.Gid(), base_vertex.vertex_, [&] {
+    // The base's labels, not main's live ones: main may have changed them since fork_ts. A resolved base vertex is
+    // visible in the frozen fork snapshot, so the read cannot fail.
+    auto labels = base_vertex.Labels(storage::View::OLD);
+    MG_ASSERT(labels.has_value(), "reading a resolved base vertex's labels at the fork failed.");
+    return *std::move(labels);
+  }));
+}
+
+storage::Result<storage::VertexAccessor> BranchContext::VertexForWrite(storage::Gid gid) {
+  if (!IsBaseVertexGid(gid)) {
+    // A native gid not visible now: deleted on the branch, or never created.
+    if (auto native = InMemoryAccessor::FindVertex(gid, storage::View::NEW)) return *native;
+    return std::unexpected(storage::Error::DELETED_OBJECT);
+  }
+  auto base_vertex = FindBaseVertex(gid);
+  if (!base_vertex) return std::unexpected(storage::Error::NONEXISTENT_OBJECT);
+  return GetOrCreateOverlay(*base_vertex);
+}
+
+storage::VertexAccessor BranchContext::CreateVertex() {
+  // Plain fetch_add on main's counter, no reservation; CreateVertexEx raises the branch storage's own counter past the
+  // gid before inserting, so the branch storage's index iterators see the new vertex.
+  auto const gid = storage::Gid::FromUint(main().vertex_id_.fetch_add(1, std::memory_order_acq_rel));
+  auto created = CreateVertexEx(gid);
+  MG_ASSERT(
+      created.has_value(), "BranchContext::CreateVertex: gid {} already exists in the branch storage.", gid.AsUint());
+  return *created;
+}
+
+BranchContext::EdgeOverlay BranchContext::GetOrCreateOverlay(const storage::EdgeAccessor &base_edge) {
+  // Before the overlay exists, and so before any write of it (property reads gate on this bit). Without
+  // properties_on_edges main's base edge is a bare gid with no object to mark, and reads look the overlay up.
+  if (main().config_.salient.items.properties_on_edges) MarkBranched(base_edge.edge_.ptr);
+  // Publish order of the three is free: ClaimBaseEdge runs after this returns, so a claimed edge always has its
+  // overlay.
+  auto *const edge = edge_overlays().GetOrCreate(base_edge.Gid(), base_edge.edge_);
+  auto *const from = static_cast<BaseVertexOverlay *>(GetOrCreateOverlay(base_edge.FromVertex()).vertex_);
+  auto *const to = static_cast<BaseVertexOverlay *>(GetOrCreateOverlay(base_edge.ToVertex()).vertex_);
+  return EdgeOverlay{.edge = edge, .from = from, .to = to, .type = base_edge.EdgeType()};
+}
+
+storage::Result<storage::EdgeAccessor> BranchContext::CreateEdge(storage::VertexAccessor *from,
+                                                                 storage::VertexAccessor *to,
+                                                                 storage::EdgeTypeId edge_type) {
+  auto from_vertex = VertexForWrite(*from);
+  auto to_vertex = VertexForWrite(*to);
+  auto const gid = storage::Gid::FromUint(main().edge_id_.fetch_add(1, std::memory_order_acq_rel));
+  return CreateEdgeAt(gid, from_vertex, to_vertex, edge_type);
+}
+
+storage::Result<storage::EdgeAccessor> BranchContext::CreateEdgeAt(storage::Gid gid, storage::VertexAccessor &from,
+                                                                   storage::VertexAccessor &to,
+                                                                   storage::EdgeTypeId edge_type) {
+  // CreateEdgeEx raises the branch storage's own counter past the gid by fetch_max, so concurrent creators are safe.
+  return CreateEdgeEx(&from, &to, edge_type, gid);
+}
+
+storage::Result<bool> BranchContext::AddLabel(storage::VertexAccessor &vertex, storage::LabelId label) {
+  DMG_ASSERT(!IsOverlay(vertex), "an overlay reached a branch write");
+  if (InBranchStorage(vertex)) return vertex.AddLabel(label);
+  auto overlay = GetOrCreateOverlay(vertex);
+  core().change_filters().RecordLabelChange(vertex.Gid());
+  return overlay.AddLabel(label);
+}
+
+storage::Result<bool> BranchContext::RemoveLabel(storage::VertexAccessor &vertex, storage::LabelId label) {
+  DMG_ASSERT(!IsOverlay(vertex), "an overlay reached a branch write");
+  if (InBranchStorage(vertex)) return vertex.RemoveLabel(label);
+  auto overlay = GetOrCreateOverlay(vertex);
+  core().change_filters().RecordLabelChange(vertex.Gid());
+  return overlay.RemoveLabel(label);
+}
+
+template <typename Writes>
+storage::Result<overlay::OldEntries> BranchContext::WriteProperties(const storage::VertexAccessor &overlay,
+                                                                    const Writes &writes) {
+  return overlay::WriteProperties(&transaction_, branch_storage(), overlay.vertex_, writes);
+}
+
+template <typename Writes>
+storage::Result<overlay::OldEntries> BranchContext::WriteProperties(const EdgeOverlay &overlay, const Writes &writes) {
+  return overlay::WriteProperties(
+      &transaction_, branch_storage(), overlay.edge, overlay.from, overlay.to, overlay.type, writes);
+}
+
+template <typename Object>
+storage::Result<storage::PropertyValue> BranchContext::OldValue(const Object &base, storage::PropertyId key,
+                                                                std::optional<storage::PropertyValue> entry) {
+  // Reading the base walks main's history of the object after the fork; a key the overlay holds needs none of it.
+  if (entry) return *std::move(entry);
+  return base.GetProperty(key, storage::View::OLD);
+}
+
+template <typename Object>
+storage::Result<storage::PropertyValue> BranchContext::SetPropertyAt(Object &object, storage::PropertyId key,
+                                                                     const storage::PropertyValue &value) {
+  DMG_ASSERT(!IsOverlay(object), "an overlay reached a branch write");
+  if (PropertyWritesDisabled(object)) return std::unexpected(storage::Error::PROPERTIES_DISABLED);
+  if (InBranchStorage(object)) return object.SetProperty(key, value);
+  auto const overlay = GetOrCreateOverlay(object);
+  RecordPropertyWrites(object, std::array{key});
+  std::array<std::pair<storage::PropertyId, const storage::PropertyValue &>, 1> const writes{{{key, value}}};
+  auto old = WriteProperties(overlay, writes);
+  if (!old) return std::unexpected(old.error());
+  return OldValue(object, key, std::move(old->front()));
+}
+
+// Init and Clear decide what to write from the merged properties, so they plan it under the overlay's lock, after its
+// conflict and delete check, as stock reads and writes the vertex under one lock. The base's properties are read
+// first: they are fixed at the fork, and main's lock is never taken under an overlay's.
+template <typename Object>
+storage::Result<bool> BranchContext::InitPropertiesAt(Object &object, PropertyMap &properties) {
+  DMG_ASSERT(!IsOverlay(object), "an overlay reached a branch write");
+  if (PropertyWritesDisabled(object)) return std::unexpected(storage::Error::PROPERTIES_DISABLED);
+  if (InBranchStorage(object)) return object.InitProperties(properties);
+  auto const overlay = GetOrCreateOverlay(object);
+  auto base = object.Properties(storage::View::OLD);
+  if (!base) return std::unexpected(base.error());
+  RecordPropertyWrites(object, std::views::keys(properties));
+  bool initialised = false;
+  auto written = WriteProperties(overlay, [&](const PropertyMap &own) {
+    if (!overlay::MergePropertyMaps(own, *base).empty()) return PropertyMap{};
+    initialised = true;
+    return properties;
+  });
+  if (!written) return std::unexpected(written.error());
+  return initialised;
+}
+
+template <typename Object>
+storage::Result<std::vector<PropertyChange>> BranchContext::UpdatePropertiesAt(Object &object,
+                                                                               PropertyMap &properties) {
+  DMG_ASSERT(!IsOverlay(object), "an overlay reached a branch write");
+  if (PropertyWritesDisabled(object)) return std::unexpected(storage::Error::PROPERTIES_DISABLED);
+  if (InBranchStorage(object)) return object.UpdateProperties(properties);
+  auto const overlay = GetOrCreateOverlay(object);
+  // One walk of main's history: the old values and the returned map both come from this read.
+  auto base = object.Properties(storage::View::OLD);
+  if (!base) return std::unexpected(base.error());
+  RecordPropertyWrites(object, std::views::keys(properties));
+  auto old = WriteProperties(overlay, properties);
+  if (!old) return std::unexpected(old.error());
+  std::vector<PropertyChange> changes;
+  changes.reserve(properties.size());
+  auto entry = old->begin();
+  for (auto const &[key, value] : properties) {
+    auto prior = std::move(*entry++);
+    if (!prior) {
+      auto const in_base = base->find(key);
+      prior = in_base == base->end() ? storage::PropertyValue{} : in_base->second;
+    }
+    changes.emplace_back(key, *std::move(prior), value);
+  }
+  // As storage's UpdateProperties: the properties the update left alone come back in the caller's map.
+  auto own = [&] {
+    if constexpr (requires { overlay.edge; }) {
+      return overlay::ReadProperties(&transaction_, *overlay.edge, storage::View::NEW);
+    } else {
+      return overlay::ReadProperties(&transaction_, *overlay.vertex_, storage::View::NEW);
+    }
+  }();
+  if (!own) return std::unexpected(own.error());
+  properties.merge(overlay::MergePropertyMaps(*own, *std::move(base)));
+  return changes;
+}
+
+template <typename Object>
+storage::Result<PropertyMap> BranchContext::ClearPropertiesAt(Object &object) {
+  DMG_ASSERT(!IsOverlay(object), "an overlay reached a branch write");
+  if (PropertyWritesDisabled(object)) return std::unexpected(storage::Error::PROPERTIES_DISABLED);
+  if (InBranchStorage(object)) return object.ClearProperties();
+  auto const overlay = GetOrCreateOverlay(object);
+  auto base = object.Properties(storage::View::OLD);
+  if (!base) return std::unexpected(base.error());
+  // A key the overlay holds was recorded when it was written, so the base's keys are the ones left to record.
+  RecordPropertyWrites(object, std::views::keys(*base));
+  PropertyMap cleared;
+  auto written = WriteProperties(overlay, [&](const PropertyMap &own) {
+    cleared = overlay::MergePropertyMaps(own, *base);
+    PropertyMap removals;
+    for (auto const &entry : cleared) removals.emplace(entry.first, storage::PropertyValue{});
+    return removals;
+  });
+  if (!written) return std::unexpected(written.error());
+  return cleared;
+}
+
+storage::Result<storage::PropertyValue> BranchContext::SetProperty(storage::VertexAccessor &vertex,
+                                                                   storage::PropertyId key,
+                                                                   const storage::PropertyValue &value) {
+  return SetPropertyAt(vertex, key, value);
+}
+
+storage::Result<bool> BranchContext::InitProperties(storage::VertexAccessor &vertex, PropertyMap &properties) {
+  return InitPropertiesAt(vertex, properties);
+}
+
+storage::Result<std::vector<PropertyChange>> BranchContext::UpdateProperties(const storage::VertexAccessor &vertex,
+                                                                             PropertyMap &properties) {
+  return UpdatePropertiesAt(vertex, properties);
+}
+
+storage::Result<PropertyMap> BranchContext::ClearProperties(storage::VertexAccessor &vertex) {
+  return ClearPropertiesAt(vertex);
+}
+
+storage::Result<storage::PropertyValue> BranchContext::SetProperty(storage::EdgeAccessor &edge, storage::PropertyId key,
+                                                                   const storage::PropertyValue &value) {
+  return SetPropertyAt(edge, key, value);
+}
+
+storage::Result<bool> BranchContext::InitProperties(storage::EdgeAccessor &edge, PropertyMap &properties) {
+  return InitPropertiesAt(edge, properties);
+}
+
+storage::Result<std::vector<PropertyChange>> BranchContext::UpdateProperties(const storage::EdgeAccessor &edge,
+                                                                             PropertyMap &properties) {
+  return UpdatePropertiesAt(edge, properties);
+}
+
+storage::Result<PropertyMap> BranchContext::ClearProperties(storage::EdgeAccessor &edge) {
+  return ClearPropertiesAt(edge);
+}
+
+storage::Result<bool> BranchContext::DeleteBaseEdge(const storage::EdgeAccessor &base_edge) {
+  DMG_ASSERT(!InBranchStorage(base_edge), "a native edge is deleted by the branch storage.");
+  auto const overlay = GetOrCreateOverlay(base_edge);
+  DMG_ASSERT(overlay.from != nullptr && overlay.to != nullptr, "a base-edge delete creates both endpoints' overlays.");
+  // The claim puts the edge into both endpoints' adjacency without a delta, which the stock delete pops with its own.
+  ClaimBaseEdge(overlay.from, overlay.to, overlay.edge, overlay.type);
+  storage::EdgeAccessor edge{
+      storage::EdgeRef{overlay.edge}, overlay.type, overlay.from, overlay.to, &branch_storage(), &transaction_};
+  // As stock: the conflict checks on both endpoints and the edge come before the already-deleted one, so a delete this
+  // transaction cannot build on is a SERIALIZATION_ERROR and one it can (its own, or committed before it began) a
+  // no-op.
+  auto deleted = InMemoryAccessor::DetachDelete({}, {&edge}, false);
+  if (!deleted) return std::unexpected(deleted.error());
+  bool const removed = deleted->has_value() && !(*deleted)->second.empty();
+  DMG_ASSERT(!removed || (static_cast<BaseEdgeOverlay *>(overlay.edge)->out_claimed.load(std::memory_order_acquire) &&
+                          static_cast<BaseEdgeOverlay *>(overlay.edge)->in_claimed.load(std::memory_order_acquire)),
+             "a base-edge delete that took effect had the edge claimed at both endpoints.");
+  return removed;
+}
+
 namespace {
 
 storage::Result<storage::EdgesVertexAccessorResult> ExpandEdges(const storage::VertexAccessor &vertex,
@@ -428,6 +717,63 @@ storage::ExpandedEdges ExpandResolved(const storage::VertexAccessor &vertex, sto
 }
 
 }  // namespace
+
+std::vector<storage::EdgeAccessor> BranchContext::VisibleBaseEdges(const storage::VertexAccessor &base_vertex,
+                                                                   bool first_only) {
+  std::vector<storage::EdgeAccessor> visible;
+  auto const deleted = MakeBaseEdgeFilter(overlays().Find(base_vertex.Gid()).overlay, storage::View::NEW);
+  for (auto const direction : {storage::EdgeDirection::OUT, storage::EdgeDirection::IN}) {
+    // The accessor is a resolved base vertex, so it is visible and not deleted at the fork.
+    for (auto const &edge : ExpandResolved(base_vertex, direction, storage::View::OLD)) {
+      // A self-loop is in both lists; it was taken as an out-edge.
+      if (direction == storage::EdgeDirection::IN && edge.IsCycle()) continue;
+      if (deleted.Contains(edge.edge_)) continue;
+      visible.push_back(edge);
+      if (first_only) return visible;
+    }
+  }
+  return visible;
+}
+
+bool BranchContext::CanWriteBaseVertex(storage::Gid gid) {
+  auto *const overlay = overlays().Find(gid).overlay;
+  return overlay == nullptr || overlay::CanWrite(&transaction_, overlay);
+}
+
+storage::Result<bool> BranchContext::DeleteBaseVertex(storage::Gid gid, bool detach) {
+  auto base_vertex = FindBaseVertex(gid);
+  if (!base_vertex) return std::unexpected(storage::Error::NONEXISTENT_OBJECT);
+  // No deleted check first: as stock, the delete's own conflict check comes before it, and an already deleted vertex
+  // is a no-op of the stock delete below. As stock DeleteVertex, a non-detach delete is refused before anything is
+  // written, after the write check; the overlay's own native edges are the stock delete's to refuse.
+  auto const edges = VisibleBaseEdges(*base_vertex, /*first_only=*/!detach);
+  if (!detach && !edges.empty()) {
+    if (!CanWriteBaseVertex(gid)) return std::unexpected(storage::Error::SERIALIZATION_ERROR);
+    return std::unexpected(storage::Error::VERTEX_HAS_EDGES);
+  }
+  // Each edge is claimed at both endpoints (the other one's overlay is created here), so the one stock detach below
+  // pops them with the native edges, and deletes the edges' overlays.
+  for (auto const &edge : edges) {
+    auto const overlay = GetOrCreateOverlay(edge);
+    ClaimBaseEdge(overlay.from, overlay.to, overlay.edge, overlay.type);
+  }
+  // GetOrCreateOverlay sets the branched bit before RecordVertexDeleted publishes the any-deleted flag, and the delete
+  // mark comes last: every read that can see it is gated on the filter.
+  auto overlay = GetOrCreateOverlay(*base_vertex);
+  core().change_filters().RecordVertexDeleted(gid);
+  auto deleted = InMemoryAccessor::DetachDelete({&overlay}, {}, detach);
+  if (!deleted) return std::unexpected(deleted.error());
+  // Every listed edge is in the overlay's adjacency, so the stock detach deleted it or failed.
+  DMG_ASSERT(std::ranges::all_of(
+                 edges, [&](const storage::EdgeAccessor &edge) { return IsBaseEdgeDeleted(edge, storage::View::NEW); }),
+             "a detached base vertex kept a visible base edge.");
+  return deleted->has_value() && !(*deleted)->first.empty();
+}
+
+storage::VertexAccessor BranchContext::VertexForWrite(const storage::VertexAccessor &vertex) {
+  if (InBranchStorage(vertex)) return vertex;
+  return GetOrCreateOverlay(vertex);
+}
 
 // ---- Adjacency
 
@@ -461,6 +807,17 @@ BaseEdgeFilter BranchContext::MakeBaseEdgeFilter(storage::Vertex *overlay, stora
   return BaseEdgeFilter{edge_overlays(), &transaction_, view, main().config_.salient.items.properties_on_edges};
 }
 
+storage::ExpandedEdges BranchContext::NativeEdges(storage::Vertex *overlay, storage::EdgeDirection direction,
+                                                  storage::View view) {
+  DMG_ASSERT(branch_storage().config_.salient.items.properties_on_edges &&
+                 !branch_storage().config_.salient.items.storage_light_edge,
+             "the branch storage's edge refs are pointers to heavy edges.");
+  auto edges = ExpandResolved(OverlayAccessor(overlay), direction, view);
+  // The expansion replays the overlay's deltas, so an entry a stock delete popped is back in it too: the claim's
+  // entries are told apart by their gid, which is a base one.
+  return edges.Filtered([&](const storage::EdgeAccessor &edge) { return !IsBaseEdgeGid(edge.Gid()); });
+}
+
 // The base expansion keeps its stored form (accessors built when read) unless native edges join it: those come first,
 // so the merge holds accessors.
 storage::Result<storage::ExpandedEdges> BranchContext::ResolveEdges(const storage::VertexAccessor &base,
@@ -474,11 +831,7 @@ storage::Result<storage::ExpandedEdges> BranchContext::ResolveEdges(const storag
 
   // No native edge hangs on a branch-deleted base vertex: its creation conflicts with the delete on the overlay.
   if (Deleted(overlay, view)) return std::unexpected(storage::Error::DELETED_OBJECT);
-  // A base edge claimed into the overlay's adjacency is the base expansion's to list, hidden or not by its delete.
-  auto natives =
-      ExpandResolved(OverlayAccessor(overlay), direction, view).Filtered([&](const storage::EdgeAccessor &edge) {
-        return !IsBaseEdgeGid(edge.Gid());
-      });
+  auto natives = NativeEdges(overlay, direction, view);
 
   auto base_edges = ExpandResolved(base, direction, storage::View::OLD);
   auto const deleted = MakeBaseEdgeFilter(overlay, view);
