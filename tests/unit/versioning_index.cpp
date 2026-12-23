@@ -34,6 +34,7 @@
 #include <gtest/gtest.h>
 
 #include "flags/run_time_configurable.hpp"
+#include "memory/db_arena.hpp"
 #include "utils/bound.hpp"
 #include "utils/on_scope_exit.hpp"
 #include "utils/settings.hpp"
@@ -50,6 +51,9 @@ using Strings = std::vector<std::string>;
 
 class VersioningIndexTest : public VersioningGatedTest {
  protected:
+  // Branch commit and scan teardown run on the test thread; give it the pool scope Interpreter::Commit gives it.
+  const memgraph::memory::DbArenaScope arena_scope_{&db->Arena()};
+
   void UseMain(InterpreterFaker &session) { session.interpreter.current_db_.SetBranch(nullptr); }
 
   void UseMain() { UseMain(faker); }
