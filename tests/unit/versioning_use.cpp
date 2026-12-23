@@ -110,6 +110,12 @@ TEST_F(VersioningInterpreterTest, UsingBranchGateOrder) {
   const auto refused_with = [&](const char *query) { return ThrownMessage([&] { faker.Interpret(query); }); };
 
   EXPECT_EQ(refused_with("USING BRANCH b RETURN 1"), GateMessage(GateError::kDisabled));
+  // With the flag off the disabled text also comes before the BRANCH_USE check.
+  auto user = std::make_shared<ScopedDatabaseUser>(std::set<std::string, std::less<>>{"memgraph"});
+  user->denied_ = {memgraph::query::AuthQuery::Privilege::BRANCH_USE};
+  faker.interpreter.SetUser(user);
+  EXPECT_EQ(refused_with("USING BRANCH b RETURN 1"), GateMessage(GateError::kDisabled));
+  faker.interpreter.SetUser(faker.auth_checker.GenQueryUser(std::nullopt, {}));
   SetVersioningFlag(true);
   ASSERT_TRUE(repl_state.Lock()->SetReplicationRoleReplica(
       memgraph::replication::ReplicationServerConfig{.repl_server =

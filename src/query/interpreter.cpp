@@ -9541,6 +9541,7 @@ std::shared_ptr<versioning::Branch> ResolveUsingBranch(Expression *branch_target
     throw QueryRuntimeException("USING BRANCH is not allowed inside an explicit transaction.");
   }
   if (!current_db.db_acc_) throw DatabaseContextRequiredException("Database required for query execution.");
+  ThrowIfVersioningDisabled((*current_db.db_acc_)->config());
 
   auto name = EvaluateBranchName(branch_target, parsed_query);
   DMG_ASSERT(name, "The grammar requires a branch name");
