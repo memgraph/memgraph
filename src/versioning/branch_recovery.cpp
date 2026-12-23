@@ -120,14 +120,14 @@ class BranchWalReplayer {
     return *txn.acc;
   }
 
+  [[noreturn]] static void Fail(std::string_view what, storage::Gid gid, storage::Error error) {
+    throw utils::BasicException(
+        "Replaying the branch WAL failed: {} {} (storage error {}).", what, gid.AsUint(), static_cast<int>(error));
+  }
+
   template <typename T>
   static T Require(storage::Result<T> result, std::string_view what, storage::Gid gid) {
-    if (!result) {
-      throw utils::BasicException("Replaying the branch WAL failed: {} {} (storage error {}).",
-                                  what,
-                                  gid.AsUint(),
-                                  static_cast<int>(result.error()));
-    }
+    if (!result) Fail(what, gid, result.error());
     return std::move(*result);
   }
 
@@ -200,7 +200,9 @@ class BranchWalReplayer {
               if (acc.IsBaseVertexGid(d.gid)) {
                 // Not a detach, as stock replay: the WAL records every edge delete of the vertex before its own, so an
                 // edge left over is an inconsistent WAL and fails the replay (VERTEX_HAS_EDGES).
-                if (!Require(acc.DeleteBaseVertex(d.gid, /*detach=*/false), "deleting base vertex", d.gid)) {
+                auto base_vertex = acc.FindBaseVertex(d.gid);
+                if (!base_vertex) Fail("deleting base vertex", d.gid, storage::Error::NONEXISTENT_OBJECT);
+                if (!Require(acc.DetachDelete({&*base_vertex}, {}, /*detach=*/false), "deleting base vertex", d.gid)) {
                   throw utils::BasicException("Base vertex {} is already deleted in the branch.", d.gid.AsUint());
                 }
                 return;
@@ -239,7 +241,7 @@ class BranchWalReplayer {
             [&](const dur::WalEdgeDelete &d) {
               auto [acc, edge] = Edge(txn, ts, d.gid, d.from_vertex);
               if (acc.IsBaseEdgeGid(d.gid)) {
-                Require(acc.DeleteBaseEdge(edge), "deleting base edge", d.gid);
+                Require(acc.DetachDelete({}, {&edge}, /*detach=*/false), "deleting base edge", d.gid);
                 return;
               }
               if (!acc.DeleteEdge(&edge)) throw utils::BasicException("Deleting edge {} failed.", d.gid.AsUint());

@@ -26,6 +26,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <shared_mutex>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -50,6 +51,7 @@
 #include "versioning/branch_engine.hpp"
 #include "versioning/branch_recovery.hpp"
 #include "versioning/version_store.hpp"
+#include "versioning_delete_base.hpp"
 #include "versioning_recovery_support.hpp"
 
 import memgraph.storage.property_value;
@@ -144,7 +146,7 @@ std::string EdgeOverlayLine(const RoundTrip &r) {
 }
 
 void DeleteE1(Env &e) {
-  e.Txn([&](mv::BranchContext &c) { ASSERT_TRUE(*c.DeleteBaseEdge(e.BaseEdge(e.base.e1, e.base.v1))); });
+  e.Txn([&](mv::BranchContext &c) { ASSERT_TRUE(*DeleteBaseEdgeOn(c, e.BaseEdge(e.base.e1, e.base.v1))); });
 }
 
 void ExpectE1Deleted(const RoundTrip &r) {
@@ -163,8 +165,8 @@ TEST_F(VersioningBranchRecoveryTest, BaseDeletesReplay) {
          e.Txn([&](mv::BranchContext &c) {
            auto v1 = e.BaseVertex(e.base.v1);
            ASSERT_TRUE(c.SetProperty(v1, e.Prop("p"), ms::PropertyValue(3)).has_value());
-           ASSERT_TRUE(*c.DeleteBaseEdge(e.BaseEdge(e.base.e1, e.base.v1)));
-           ASSERT_TRUE(*c.DeleteBaseVertex(e.base.v1, true));
+           ASSERT_TRUE(*DeleteBaseEdgeOn(c, e.BaseEdge(e.base.e1, e.base.v1)));
+           ASSERT_TRUE(*DeleteBaseVertexOn(c, e.base.v1, true));
          });
        },
        [](const RoundTrip &r) {
@@ -174,7 +176,7 @@ TEST_F(VersioningBranchRecoveryTest, BaseDeletesReplay) {
        }},
       {"a base vertex with its edges",
        {},
-       [](Env &e) { e.Txn([&](mv::BranchContext &c) { ASSERT_TRUE(*c.DeleteBaseVertex(e.base.v1, true)); }); },
+       [](Env &e) { e.Txn([&](mv::BranchContext &c) { ASSERT_TRUE(*DeleteBaseVertexOn(c, e.base.v1, true)); }); },
        [](const RoundTrip &r) {
          EXPECT_EQ(r.replayed.Find(r.base.v1), nullptr);
          EXPECT_TRUE(r.replayed.At(r.base.v3).out.empty()) << "e2 is deleted with its endpoint";
@@ -202,7 +204,7 @@ TEST_F(VersioningBranchRecoveryTest, BaseDeletesReplay) {
            ASSERT_TRUE(first.has_value() && second.has_value());
            ASSERT_TRUE(c.DeleteEdge(&*first).has_value());
            ASSERT_TRUE(c.DeleteEdge(&*second).has_value());
-           ASSERT_TRUE(*c.DeleteBaseVertex(e.base.v2, true));
+           ASSERT_TRUE(*DeleteBaseVertexOn(c, e.base.v2, true));
          });
        },
        [](const RoundTrip &r) {
@@ -216,13 +218,13 @@ TEST_F(VersioningBranchRecoveryTest, BaseDeletesReplay) {
          e.Txn([&](mv::BranchContext &c) {
            auto loop = e.BaseEdge(e.base.e3, e.base.v4);
            ASSERT_TRUE(c.SetProperty(loop, e.Prop("w"), ms::PropertyValue(8)).has_value());
-           ASSERT_TRUE(*c.DeleteBaseEdge(loop));
+           ASSERT_TRUE(*DeleteBaseEdgeOn(c, loop));
          });
        },
        [](const RoundTrip &r) { EXPECT_TRUE(r.replayed.At(r.base.v4).out.empty()); }},
       {"a base vertex with a self-loop",
        {},
-       [](Env &e) { e.Txn([&](mv::BranchContext &c) { ASSERT_TRUE(*c.DeleteBaseVertex(e.base.v4, true)); }); },
+       [](Env &e) { e.Txn([&](mv::BranchContext &c) { ASSERT_TRUE(*DeleteBaseVertexOn(c, e.base.v4, true)); }); },
        [](const RoundTrip &r) { EXPECT_EQ(r.replayed.Find(r.base.v4), nullptr); }},
   };
   for (const auto &[name, options, workload, check] : cases) {
@@ -362,7 +364,7 @@ TEST_F(VersioningBranchRecoveryTest, BranchCountsSurviveARestart) {
       auto n1 = c.CreateVertex();
       auto n2 = c.CreateVertex();
       ASSERT_TRUE(c.CreateEdge(&n1, &n2, env.EdgeType("T")).has_value());
-      ASSERT_TRUE(*c.DeleteBaseVertex(base.v1, true));
+      ASSERT_TRUE(*DeleteBaseVertexOn(c, base.v1, true));
     });
     EXPECT_EQ(BranchCounts(*ctx), kBranchCounts);
   }
@@ -559,6 +561,26 @@ void WriteBranch(const std::function<void(Env &)> &workload, Options options = {
   TestDatabase db{MakeConfig(/*recover_on_startup=*/false, options)};
   const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
   const auto base = CreateBase(db, options.properties_on_edges);
+  if (options.key_indices) {
+    {
+      // v2 gets the label and a q, so the key (L, p, q) has a part there for a write to p to keep.
+      auto acc = db.Access(ms::WRITE);
+      auto v2 = acc->FindVertex(base.v2, ms::View::OLD);
+      ASSERT_TRUE(v2.has_value());
+      ASSERT_TRUE(v2->AddLabel(db.storage()->NameToLabel("L")).has_value());
+      ASSERT_TRUE(v2->SetProperty(db.storage()->NameToProperty("q"), ms::PropertyValue(5)).has_value());
+      Commit(*acc);
+    }
+    auto const label = db.storage()->NameToLabel("L");
+    auto const p = db.storage()->NameToProperty("p");
+    auto const q = db.storage()->NameToProperty("q");
+    for (auto const &properties : {std::vector<ms::PropertyPath>{ms::PropertyPath{p}},
+                                   std::vector<ms::PropertyPath>{ms::PropertyPath{p}, ms::PropertyPath{q}}}) {
+      auto acc = db.storage()->UniqueAccess();
+      ASSERT_TRUE(acc->CreateIndex(label, properties).has_value());
+      Commit(*acc);
+    }
+  }
   ASSERT_TRUE(db.version_store()->CreateBranch("b").has_value());
   auto ctx = Checkout(db, "b");
   ASSERT_NE(ctx, nullptr);
@@ -635,7 +657,7 @@ TEST_F(VersioningBranchRecoveryTest, ReplayingALogOverItsOwnResultIsRefused) {
   const std::vector<RefusalCase> cases{
       {{"Edge 0 is not in the branch"},
        [](Env &e) {
-         e.Txn([&](mv::BranchContext &c) { ASSERT_TRUE(*c.DeleteBaseEdge(e.BaseEdge(e.base.e1, e.base.v1))); });
+         e.Txn([&](mv::BranchContext &c) { ASSERT_TRUE(*DeleteBaseEdgeOn(c, e.BaseEdge(e.base.e1, e.base.v1))); });
        }},
       {{"already exists in the branch"}, [](Env &e) { e.Txn([&](mv::BranchContext &c) { c.CreateVertex(); }); }},
       // The deleted edge's gid is still in the branch storage, so the second replay's create is a collision.
@@ -866,6 +888,11 @@ std::function<void(Env &)> CreateThen(std::function<void(Env &, mv::BranchContex
     });
   };
 }
+
+void DeleteEdgeThenItsEndpoint(Env &e) {
+  e.Txn([&](mv::BranchContext &c) { ASSERT_TRUE(*DeleteBaseEdgeOn(c, e.BaseEdge(e.base.e1, e.base.v1))); });
+  e.Txn([&](mv::BranchContext &c) { ASSERT_TRUE(*DeleteBaseVertexOn(c, e.base.v2, /*detach=*/false)); });
+}
 }  // namespace
 
 // Each log is one no live branch writes, since a gid is handed out once and a record names what the branch holds. A
@@ -897,6 +924,17 @@ TEST_F(VersioningBranchRecoveryTest, ALogThatDoesNotFitTheBranchMakesOnlyThatBra
        2,
        RepeatTransaction(/*copy=*/1, /*after=*/1),
        "already as the WAL states it"},
+      // A vertex's WAL record follows those of its edges, so one with an edge left is refused (VERTEX_HAS_EDGES).
+      {"base vertex deleted with an edge left",
+       DeleteEdgeThenItsEndpoint,
+       2,
+       DropTransaction(0),
+       "Replaying the branch WAL failed: deleting base vertex"},
+      {"base vertex deleted twice",
+       DeleteEdgeThenItsEndpoint,
+       2,
+       RepeatTransaction(/*copy=*/1, /*after=*/1),
+       "is already deleted in the branch"},
   };
   for (const auto &log : logs) {
     SCOPED_TRACE(log.name);
@@ -1255,6 +1293,11 @@ std::string Render(const dur::WalDeltaData &delta) {
       [&](const auto &d) -> std::string {
         using T = std::decay_t<decltype(d)>;
         if constexpr (std::is_same_v<T, dur::WalVertexDelete>) return "delete_vertex:" + Gs(d.gid);
+        if constexpr (std::is_same_v<T, dur::WalVertexAddLabel>) return "add_label:" + Gs(d.gid) + ":" + d.label;
+        if constexpr (std::is_same_v<T, dur::WalVertexRemoveLabel>) return "remove_label:" + Gs(d.gid) + ":" + d.label;
+        if constexpr (std::is_same_v<T, dur::WalVertexSetProperty>) {
+          return "set_prop:" + Gs(d.gid) + ":" + d.property + "=" + value(d.value);
+        }
         if constexpr (std::is_same_v<T, dur::WalEdgeDelete>) {
           return "delete_edge:" + Gs(d.gid) + ":" + d.edge_type + ":" + Gs(d.from_vertex) + "->" + Gs(d.to_vertex);
         }
@@ -1304,13 +1347,15 @@ WalContents ReadWal(const std::filesystem::path &wal_dir) {
 
 // Runs `workload` on a fresh durable branch, closes the database, and decodes the branch WAL. The header's delta count
 // must equal the records.
-WalContents RunBranch(const std::function<void(Env &)> &workload, Base &base) {
+WalContents RunBranch(const std::function<void(Env &)> &workload, Base &base, Options options = {}) {
   uint64_t id = 0;
-  WriteBranch([&](Env &e) {
-    base = e.base;
-    id = e.branch->info().id;
-    workload(e);
-  });
+  WriteBranch(
+      [&](Env &e) {
+        base = e.base;
+        id = e.branch->info().id;
+        workload(e);
+      },
+      options);
   auto wal = ReadWal(BranchWalDir(id));
   EXPECT_EQ(wal.summarized_deltas, wal.decoded_deltas);
   return wal;
@@ -1323,8 +1368,8 @@ TEST_F(VersioningBranchRecoveryTest, BaseEdgeDeleteIsExactlyOneDeleteEdge) {
   Base base{};
   const auto wal = RunBranch(
       [](Env &e) {
-        e.Txn([&](mv::BranchContext &c) { ASSERT_TRUE(*c.DeleteBaseVertex(e.base.v1, true)); });
-        e.Txn([&](mv::BranchContext &c) { ASSERT_TRUE(*c.DeleteBaseEdge(e.BaseEdge(e.base.e3, e.base.v4))); });
+        e.Txn([&](mv::BranchContext &c) { ASSERT_TRUE(*DeleteBaseVertexOn(c, e.base.v1, true)); });
+        e.Txn([&](mv::BranchContext &c) { ASSERT_TRUE(*DeleteBaseEdgeOn(c, e.BaseEdge(e.base.e3, e.base.v4))); });
       },
       base);
   ASSERT_EQ(wal.txns.size(), 2u);
@@ -1347,7 +1392,7 @@ TEST_F(VersioningBranchRecoveryTest, BaseEdgePropertyWritesCarryEndpointsAndType
         e.Txn([&](mv::BranchContext &c) {
           auto edge = e.BaseEdge(e.base.e1, e.base.v1);
           ASSERT_TRUE(c.SetProperty(edge, e.Prop("w"), ms::PropertyValue(5)).has_value());
-          ASSERT_TRUE(*c.DeleteBaseEdge(edge));
+          ASSERT_TRUE(*DeleteBaseEdgeOn(c, edge));
         });
       },
       base);
@@ -1358,4 +1403,49 @@ TEST_F(VersioningBranchRecoveryTest, BaseEdgePropertyWritesCarryEndpointsAndType
   EXPECT_THAT(wal.txns[1],
               ElementsAre("set_edge_prop:" + e1 + ":w=5:" + tail + ":T", "delete_edge:" + e1 + ":T:" + tail))
       << "a replay must set the property before it deletes the edge";
+}
+
+// The copies that keep an indexed key complete are base state, not user operations: the branch's WAL holds the same
+// records whether or not main has the index.
+TEST_F(VersioningBranchRecoveryTest, KeyPartCopiesAreNeverLogged) {
+  auto const records_of = [&](bool index) {
+    ResetStorage();
+    Base base{};
+    auto const wal = RunBranch(
+        [&](Env &e) {
+          auto const holds = [&](ms::Gid gid, std::string_view property) {
+            auto *overlay = e.branch->core()->overlay_index().Find(gid).overlay;
+            std::shared_lock guard{overlay->lock};
+            return overlay->properties.HasProperty(e.Prop(property));
+          };
+          e.Txn([&](mv::BranchContext &c) {  // removes L: the overlay holds no property yet
+            auto v1 = e.BaseVertex(e.base.v1);
+            ASSERT_TRUE(c.RemoveLabel(v1, e.Label("L")).has_value());
+          });
+          EXPECT_FALSE(holds(e.base.v1, "p"));
+          e.Txn([&](mv::BranchContext &c) {  // re-adds L: the keys' properties p and q are copied first
+            auto v1 = e.BaseVertex(e.base.v1);
+            ASSERT_TRUE(c.AddLabel(v1, e.Label("L")).has_value());
+          });
+          EXPECT_EQ(holds(e.base.v1, "p"), index);
+          EXPECT_EQ(holds(e.base.v1, "q"), index);
+          e.Txn([&](mv::BranchContext &c) {  // writes p: the partner q is copied first
+            auto v2 = e.BaseVertex(e.base.v2);
+            ASSERT_TRUE(c.SetProperty(v2, e.Prop("p"), ms::PropertyValue(9)).has_value());
+          });
+          EXPECT_EQ(holds(e.base.v2, "q"), index);
+          e.Txn([&](mv::BranchContext &c) {  // the base vertex has no q: nothing to copy
+            auto v3 = e.BaseVertex(e.base.v3);
+            ASSERT_TRUE(c.SetProperty(v3, e.Prop("p"), ms::PropertyValue(7)).has_value());
+          });
+        },
+        base,
+        Options{.key_indices = index});
+    std::vector<std::string> all;
+    for (auto const &txn : wal.txns) all.insert(all.end(), txn.begin(), txn.end());
+    return all;
+  };
+  auto const without_index = records_of(false);
+  ASSERT_FALSE(without_index.empty());
+  EXPECT_EQ(records_of(true), without_index);
 }

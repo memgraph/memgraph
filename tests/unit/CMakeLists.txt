@@ -1092,6 +1092,16 @@ add_unit_test(versioning_read
     SOURCES versioning_read.cpp ${CMAKE_SOURCE_DIR}/src/glue/communication.cpp
     LINK_TARGETS mg-communication mg-query mg-glue mg::versioning
 )
+
+add_unit_test(versioning_write
+    SOURCES versioning_write.cpp ${CMAKE_SOURCE_DIR}/src/glue/communication.cpp
+    LINK_TARGETS mg-communication mg-query mg-glue mg::versioning
+)
+
+add_unit_test(versioning_index
+    SOURCES versioning_index.cpp ${CMAKE_SOURCE_DIR}/src/glue/communication.cpp
+    LINK_TARGETS mg-communication mg-query mg-glue mg-flags mg::versioning
+)
 endif ()
 
 add_unit_test(storage_v2_non_sequential_isolation
