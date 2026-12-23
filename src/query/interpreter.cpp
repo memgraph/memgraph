@@ -9316,7 +9316,8 @@ versioning::VersionStore &RequireBranchStore(InterpreterContext *interpreter_con
 }
 
 // No grant makes a branch query work without the flag, so it is checked before the branch privilege (spec §3 row 2);
-// the other gate rows stay after it.
+// the other gate rows stay after it. It reads the session database's config because every tenant inherits the instance
+// flag (memgraph.cpp sets it once).
 void ThrowIfVersioningDisabled(const storage::Config &config) {
   if (!versioning::Enabled(config)) {
     throw QueryRuntimeException("{}", versioning::GateErrorMessage(versioning::GateError::kDisabled));
