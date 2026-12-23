@@ -1,0 +1,12 @@
+query: >
+  MATCH (n:Node)
+  WITH collect(n) AS nodes
+  CALL refactor.clone_subgraph(nodes, [], {skipProperties: ['id']})
+  YIELD output, error
+  WITH output, count(error) AS e
+  RETURN count(output) AS rows, count(output.id) AS with_id, COUNT { MATCH (m) } AS total;
+
+output:
+  - rows: 2
+    with_id: 0
+    total: 4
