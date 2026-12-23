@@ -290,7 +290,9 @@ class Storage {
   Storage(Config config, StorageMode storage_mode, PlanInvalidatorPtr invalidator,
           metrics::DatabaseMetricHandles metric_handles = {}, memory::ArenaPool *db_arena_pool = nullptr,
           utils::MemoryTracker *db_embedding_memory_tracker = nullptr,
-          std::function<std::unique_ptr<DatabaseProtector>()> database_protector_factory = nullptr);
+          std::function<std::unique_ptr<DatabaseProtector>()> database_protector_factory = nullptr,
+          // Non-null: shared instead of constructing this storage's own.
+          std::shared_ptr<NameIdMapper> shared_name_id_mapper = nullptr);
 
   Storage(const Storage &) = delete;
   Storage(Storage &&) = delete;
@@ -372,6 +374,12 @@ class Storage {
   EdgeTypeId NameToEdgeType(const std::string_view name) const {
     return EdgeTypeId::FromUint(name_id_mapper_->NameToId(name));
   }
+
+#ifdef MG_ENTERPRISE
+  // Lets a branch storage (BranchCore::Build) share this mapper so ids read from main decode in one id space.
+  // NameIdMapper is safe for concurrent NameToId/IdToName from both storages (SkipList + atomic counter).
+  std::shared_ptr<NameIdMapper> GetSharedNameIdMapper() const { return name_id_mapper_; }
+#endif
 
   StorageMode GetStorageMode() const noexcept { return storage_mode_; }
 
@@ -480,7 +488,7 @@ class Storage {
   // Set when durability recovery failed and the storage was brought up empty.
   std::atomic<bool> broken_{false};
 
-  std::unique_ptr<NameIdMapper> name_id_mapper_;
+  std::shared_ptr<NameIdMapper> name_id_mapper_;
   Config config_;
 
   // Transaction engine

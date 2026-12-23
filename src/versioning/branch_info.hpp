@@ -13,10 +13,21 @@
 
 #include <cstdint>
 #include <expected>
+#include <filesystem>
 #include <string>
 #include <string_view>
 
+#include "storage/v2/durability/paths.hpp"
+
 namespace memgraph::versioning {
+
+// A database keeps its branches under <storage dir>/kBranchesDirectory/<branch id>/.
+inline constexpr std::string_view kBranchesDirectory = "branches";
+
+// Where a branch directory keeps its stock WAL.
+inline std::filesystem::path BranchWalDirectory(const std::filesystem::path &branch_directory) {
+  return branch_directory / storage::durability::kWalDirectory;
+}
 
 // Ok if `name` is a valid branch name, else a user-facing error. The database-name rule (utils::IsValidObjectName),
 // plus: exact "main" is reserved and '@' is rejected as the <database>@<branch> separator.

@@ -1028,6 +1028,11 @@ add_unit_test(versioning_ledger
     LINK_TARGETS mg::versioning
 )
 
+add_unit_test(versioning_durability_restart
+    SOURCES versioning_durability_restart.cpp
+    LINK_TARGETS mg::versioning mg::storage mg-dbms
+)
+
 add_unit_test(versioning_version_store
     SOURCES versioning_version_store.cpp
     LINK_TARGETS mg::versioning mg::storage
@@ -1041,6 +1046,41 @@ add_unit_test(versioning_overlay_state
 add_unit_test(versioning_overlay_delete
     SOURCES versioning_overlay_delete.cpp
     LINK_TARGETS mg::versioning mg::storage
+)
+
+add_unit_test(versioning_edge_overlay_index
+    SOURCES versioning_edge_overlay_index.cpp
+    LINK_TARGETS mg::versioning mg::storage
+)
+
+add_unit_test(versioning_overlay_index
+    SOURCES versioning_overlay_index.cpp
+    LINK_TARGETS mg::versioning mg::storage
+)
+
+add_unit_test(versioning_branch_change_filter
+    SOURCES versioning_branch_change_filter.cpp
+    LINK_TARGETS mg::versioning
+)
+
+add_unit_test(versioning_branch_engine
+    SOURCES versioning_branch_engine.cpp
+    LINK_TARGETS mg::versioning mg::storage mg-memory-utils
+)
+
+add_unit_test(versioning_branch_recovery
+    SOURCES versioning_branch_recovery.cpp
+    LINK_TARGETS mg::versioning mg::storage mg-dbms
+)
+
+add_unit_test(versioning_crash_recovery
+    SOURCES versioning_crash_recovery.cpp
+    LINK_TARGETS mg::versioning mg::storage mg-dbms
+)
+
+add_unit_test(versioning_recovery_equivalence
+    SOURCES versioning_recovery_equivalence.cpp
+    LINK_TARGETS mg::versioning mg::storage mg-dbms
 )
 endif ()
 

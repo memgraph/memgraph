@@ -85,7 +85,8 @@ using EdgeInfo = std::optional<std::tuple<EdgeRef, EdgeTypeId, Vertex *, Vertex 
 
 #ifdef MG_ENTERPRISE
 // A branch storage only: gids below a floor are overlays (owned outside the engine's vertices_/edges_) that a
-// collection pass unlinks the deltas of but never retires. 0 retains nothing, as on main.
+// collection pass unlinks the deltas of but never retires. They also seed vertex_id_/edge_id_, so the storage's own
+// gids start at the floors. 0 retains nothing, as on main.
 struct RetainedGidFloors {
   uint64_t vertex{0};
   uint64_t edge{0};
@@ -181,6 +182,7 @@ class InMemoryStorage final : public Storage {
                            std::function<storage::DatabaseProtectorPtr()> database_protector_factory = nullptr,
                            memgraph::memory::ArenaPool *db_arena = nullptr,
                            utils::MemoryTracker *db_embedding_memory_tracker = nullptr,
+                           std::shared_ptr<storage::NameIdMapper> shared_name_id_mapper = nullptr,
                            durability::HistoryFloor history_floor = {}
 #ifdef MG_ENTERPRISE
                            ,
@@ -208,9 +210,6 @@ class InMemoryStorage final : public Storage {
    private:
     friend class InMemoryStorage;
 
-    /// Takes ownership of a hold the caller acquired; see Accessor's constructor.
-    explicit InMemoryAccessor(InMemoryStorage *storage, std::optional<IsolationLevel> override_isolation_level,
-                              utils::ResourceLockGuard guard);
 #ifdef MG_ENTERPRISE
     explicit InMemoryAccessor(HistoricalAccess tag, InMemoryStorage *storage,
                               std::function<Transaction()> build_transaction,
@@ -251,6 +250,10 @@ class InMemoryStorage final : public Storage {
     ~InMemoryAccessor() override;
 
    protected:
+    /// Takes ownership of a hold the caller acquired; see Accessor's constructor.
+    explicit InMemoryAccessor(InMemoryStorage *storage, std::optional<IsolationLevel> override_isolation_level,
+                              utils::ResourceLockGuard guard);
+
     void EndTransaction() override;
 
    public:
@@ -827,6 +830,12 @@ class InMemoryStorage final : public Storage {
 
     void DowngradeToReadIfValid();
 
+#ifdef MG_ENTERPRISE
+    /// Finds out-edge `edge_gid` by scanning the adjacency of `from`, for versioning overlays that live in neither
+    /// vertices_ nor edges_ and so are invisible to FindEdge. Returns nullopt if absent or properties_on_edges is off.
+    std::optional<EdgeAccessor> FindEdgeFrom(Gid edge_gid, const VertexAccessor &from, View view);
+#endif
+
    protected:
     // TODO Better naming
     /// @throw std::bad_alloc
@@ -901,6 +910,22 @@ class InMemoryStorage final : public Storage {
   // ends); an unregistered fork_ts MG_ASSERTs. Removes one multiset entry; the last release of a fork_ts finishes it.
   void ReleaseForkPin(uint64_t fork_ts);
 
+  const RetainedGidFloors &retained_gid_floors() const { return retained_gid_floors_; }
+
+  uint64_t LastDurableTimestamp() const {
+    return repl_storage_state_.commit_ts_info_.load(std::memory_order_acquire).ldt_;
+  }
+
+  struct ApproximateCounts {
+    uint64_t vertices;
+    uint64_t edges;
+  };
+
+  // What Accessor::ApproximateVertexCount and ApproximateEdgeCount return, read without a transaction.
+  ApproximateCounts GetApproximateCounts() const {
+    return {.vertices = vertices_.size(), .edges = edge_count_.load(std::memory_order_acquire)};
+  }
+
   enum class HistoricalAccessError : uint8_t {
     // `fork_ts` is not a live pin: never registered, or already released.
     ForkTimestampNotPinned,
@@ -915,6 +940,7 @@ class InMemoryStorage final : public Storage {
   // Waiting for the shared lock throws SharedAccessTimeout on expiry; no timeout blocks indefinitely.
   std::expected<std::unique_ptr<Storage::Accessor>, HistoricalAccessError> HistoricalAccess(
       uint64_t fork_ts, std::optional<std::chrono::milliseconds> timeout = std::nullopt);
+
 #endif
 
   utils::FileRetainer::FileLockerAccessor::ret_type IsPathLocked();
@@ -1001,6 +1027,9 @@ class InMemoryStorage final : public Storage {
   [[nodiscard]] uint64_t VertexStoreSize() const { return vertices_.size(); }
 
 #ifdef MG_ENTERPRISE
+  /// Whether an edge object with this gid is stored, one deleted but not yet collected included. Heavy edges only.
+  [[nodiscard]] bool HoldsEdgeObject(Gid gid) const { return edges_.access().contains(gid); }
+
   /// Files left out of the recovered state by `HistoryFloor::recover_only_to_floor`. Moves them out: the second call,
   /// and any call without the flag, returns an empty tail.
   [[nodiscard]] durability::RecoveryTail TakeRecoveryTail() { return std::exchange(recovery_tail_, {}); }
@@ -1047,6 +1076,9 @@ class InMemoryStorage final : public Storage {
   /// Mirrors the clock move on promotion in replication_handler.cpp (MarkFinishedInRange +
   /// SetTimestampQuiescent(ldt + 1)).
   void BumpClockPastDurable(uint64_t min_next = 0);
+
+  /// Continues WAL numbering after a self-run replay; before anything commits, so no lock.
+  void SetNextWalSeqNum(uint64_t seq_num);
 #endif
 
   // The highest fully-published commit timestamp; under the experiment this is what a snapshot
