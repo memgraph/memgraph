@@ -11277,12 +11277,12 @@ Interpreter::PrepareResult Interpreter::Prepare(ParseRes parse_res, UserParamete
       const auto branch_policy = traits.branch;
       ThrowIfRefusedOnBranch(branch_policy, parsed_query.using_schema_assert);
       if (branch_policy == BranchPolicy::kRunsOnMain) {
-        query_execution->notifications.push_back(
-            Notification{SeverityLevel::INFO,
-                         NotificationCode::RAN_ON_MAIN_FROM_BRANCH,
-                         fmt::format("This statement ran on main, not on branch '{}'.", *current_db_.CurrentVersion()),
-                         "Snapshots, memory and the data directory belong to the whole database (main), not to the "
-                         "branch; the global isolation level also applies to branch transactions started after it."});
+        query_execution->notifications.emplace_back(
+            SeverityLevel::INFO,
+            NotificationCode::RAN_ON_MAIN_FROM_BRANCH,
+            fmt::format("This statement ran on main, not on branch '{}'.", *current_db_.CurrentVersion()),
+            "Snapshots, memory and the data directory belong to the whole database (main), not to the "
+            "branch; the global isolation level also applies to branch transactions started after it.");
       }
     }
     // A procedure's caller holds an accessor, and CREATE BRANCH would wait for storage access of its own.
