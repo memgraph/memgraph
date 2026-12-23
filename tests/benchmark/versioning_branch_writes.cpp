@@ -13,10 +13,12 @@
 // it (warm). Main rewrites every vertex `history` times after the fork, which is what a base lookup by gid walks.
 //   SetProperty        a vertex the caller resolved by gid, then one property write
 //   VertexForWrite     the branch-storage vertex a write goes to, by gid alone (recovery, edge creation by gid)
+//   CreateEdge         a branch-created edge between two base vertices, by gid
 
 #include <benchmark/benchmark.h>
 
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -26,6 +28,7 @@
 #include "storage/v2/property_value.hpp"
 #include "tests/test_commit_args_helper.hpp"
 #include "utils/logging.hpp"
+#include "utils/uuid.hpp"
 #include "versioning/branch_engine.hpp"
 #include "versioning_core_from_fork.hpp"
 
@@ -42,6 +45,11 @@ struct Fixture {
     scope = std::make_unique<memgraph::memory::DbArenaScope>(pool.get());
     ms::Config config;
     config.gc = {.type = ms::Config::Gc::Type::NONE};
+    directory =
+        std::filesystem::temp_directory_path() / ("versioning_branch_writes_" + memgraph::utils::GenerateUUID());
+    config.durability.storage_directory = directory;
+    config.durability.root_data_directory = directory;
+    config.durability.snapshot_wal_mode = ms::Config::Durability::SnapshotWalMode::PERIODIC_SNAPSHOT_WITH_WAL;
     main = std::make_unique<ms::InMemoryStorage>(config,
                                                  std::nullopt,
                                                  std::make_unique<ms::PlanInvalidatorDefault>(),
@@ -49,6 +57,7 @@ struct Fixture {
                                                  nullptr,
                                                  pool.get());
     property = main->NameToProperty("p");
+    edge_type = main->NameToEdgeType("E");
     {
       auto acc = main->Access(ms::WRITE);
       for (int64_t i = 0; i < kVertices; ++i) {
@@ -59,7 +68,7 @@ struct Fixture {
       MG_ASSERT(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
     }
     fork_ts = main->RegisterForkPin();
-    auto built = memgraph::tests::versioning_core::BranchFromFork(*main, fork_ts);
+    auto built = memgraph::tests::versioning_core::BranchFromFork(*main, fork_ts, /*branch_id=*/0);
     MG_ASSERT(built.has_value());
     branch = std::move(*built);
     for (int64_t round = 0; round < history; ++round) {
@@ -78,6 +87,8 @@ struct Fixture {
     main.reset();
     scope.reset();
     pool.reset();
+    std::error_code ec;
+    std::filesystem::remove_all(directory, ec);
   }
 
   Fixture(const Fixture &) = delete;
@@ -93,6 +104,7 @@ struct Fixture {
     MG_ASSERT(ctx->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
+  std::filesystem::path directory;
   memgraph::utils::MemoryTracker tracker;
   std::unique_ptr<memgraph::memory::ArenaPool> pool;
   std::unique_ptr<memgraph::memory::DbArenaScope> scope;
@@ -100,6 +112,7 @@ struct Fixture {
   std::shared_ptr<mv::Branch> branch;
   uint64_t fork_ts{0};
   ms::PropertyId property;
+  ms::EdgeTypeId edge_type;
   std::vector<ms::Gid> gids;
 };
 
@@ -127,6 +140,20 @@ void BM_VertexForWrite(benchmark::State &state) {
   }
 }
 
+void BM_CreateEdge(benchmark::State &state) {
+  Fixture fixture{state.range(0)};
+  if (state.range(1) != 0) fixture.Warm();
+  auto ctx = fixture.branch->core()->Access(fixture.branch, ms::WRITE);
+  size_t i = 0;
+  for (auto _ : state) {
+    auto from = ctx->VertexForWrite(fixture.gids[i]);
+    auto to = ctx->VertexForWrite(fixture.gids[(i + 1) % fixture.gids.size()]);
+    ++i;
+    auto edge = ctx->CreateEdge(&*from, &*to, fixture.edge_type);
+    benchmark::DoNotOptimize(edge);
+  }
+}
+
 void Args(benchmark::internal::Benchmark *bench) {
   bench->ArgNames({"history", "warm"})
       ->ArgsProduct({{0, 8}, {0, 1}})
@@ -138,6 +165,7 @@ void Args(benchmark::internal::Benchmark *bench) {
 
 BENCHMARK(BM_SetProperty)->Apply(Args);
 BENCHMARK(BM_VertexForWrite)->Apply(Args);
+BENCHMARK(BM_CreateEdge)->Apply(Args);
 
 }  // namespace
 

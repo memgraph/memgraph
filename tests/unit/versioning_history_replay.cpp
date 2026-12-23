@@ -31,7 +31,6 @@
 #include <fmt/ranges.h>
 
 #include "dbms/database.hpp"
-#include "dbms/inmemory/history_replay.hpp"
 #include "flags/general.hpp"
 #include "memory/db_arena.hpp"
 #include "metrics/prometheus_metrics.hpp"
@@ -48,6 +47,7 @@
 #include "tests/test_commit_args_helper.hpp"
 #include "utils/scheduler.hpp"
 #include "utils/uuid.hpp"
+#include "versioning/history_replay.hpp"
 
 namespace ms = memgraph::storage;
 
@@ -295,7 +295,7 @@ TEST_F(VersioningHistoryReplayTest, TailReplayRestoresEpochAndHistory) {
   // Bounded recovery below the fork; the rest, including the second-epoch WAL files, is replayed from the tail.
   Recovered r{kDirMain, fork_ts - 1};
   const std::array forks{fork_ts, tail_fork_ts};
-  auto pins = memgraph::dbms::ReplayHistoryTail(r.storage, r.tail, forks);
+  auto pins = memgraph::versioning::ReplayHistoryTail(r.storage, r.tail, forks);
   ASSERT_TRUE(pins.has_value()) << pins.error();
   ASSERT_EQ(pins->size(), 2U);
 
@@ -319,7 +319,7 @@ TEST_F(VersioningHistoryReplayTest, RefusesForkAtOrBeforeTheRecoveredState) {
   {
     Recovered empty{kDirB};
     ASSERT_EQ(Ldt(empty.storage), 0U);
-    auto pins = memgraph::dbms::ReplayHistoryTail(
+    auto pins = memgraph::versioning::ReplayHistoryTail(
         empty.storage, {.wal_files = {}, .reached_timestamp = 0}, std::array<uint64_t, 1>{0});
     ASSERT_TRUE(pins.has_value()) << pins.error();
     CommitVertex(empty.storage);
@@ -331,11 +331,11 @@ TEST_F(VersioningHistoryReplayTest, RefusesForkAtOrBeforeTheRecoveredState) {
   Recovered r{kDirMain, durable[0]};
   ASSERT_EQ(r.tail.reached_timestamp, durable[0]);
 
-  auto refused = memgraph::dbms::ReplayHistoryTail(r.storage, r.tail, std::array{durable[0]});
+  auto refused = memgraph::versioning::ReplayHistoryTail(r.storage, r.tail, std::array{durable[0]});
   EXPECT_FALSE(refused.has_value());
   EXPECT_EQ(Ldt(r.storage), durable[0]) << "nothing replayed";
 
-  auto pins = memgraph::dbms::ReplayHistoryTail(r.storage, r.tail, std::span<const uint64_t>{});
+  auto pins = memgraph::versioning::ReplayHistoryTail(r.storage, r.tail, std::span<const uint64_t>{});
   ASSERT_TRUE(pins.has_value()) << pins.error();
   EXPECT_TRUE(pins->empty());
   EXPECT_EQ(Ldt(r.storage), durable.back());
@@ -355,7 +355,7 @@ TEST_F(VersioningHistoryReplayTest, EmptyTailPinsEveryForkAndBumpsTheClock) {
 
   ms::durability::RecoveryTail const tail{.wal_files = {}, .reached_timestamp = reached};
   auto const far = reached + 100;
-  auto pins = memgraph::dbms::ReplayHistoryTail(r.storage, tail, std::array{reached + 1, reached + 1, far});
+  auto pins = memgraph::versioning::ReplayHistoryTail(r.storage, tail, std::array{reached + 1, reached + 1, far});
   ASSERT_TRUE(pins.has_value()) << pins.error();
   ASSERT_EQ(pins->size(), 3U);
   EXPECT_LT((*pins)[0], (*pins)[1]) << "every fork pin consumes its own timestamp";
@@ -417,7 +417,7 @@ TEST_F(VersioningHistoryReplayTest, ReplayMatchesUnboundedRecovery) {
     const std::array<std::string const *, 4> expected_at{&at_recovered, &at_recovered, &at_gap, &unbounded_graph};
     auto const wals_before = WalFiles(kDirB);
 
-    auto pins = memgraph::dbms::ReplayHistoryTail(r.storage, r.tail, forks);
+    auto pins = memgraph::versioning::ReplayHistoryTail(r.storage, r.tail, forks);
     ASSERT_TRUE(pins.has_value()) << pins.error();
     ASSERT_EQ(pins->size(), forks.size());
     EXPECT_EQ(WalFiles(kDirB), wals_before) << "tail replay must not write the WAL";
@@ -476,7 +476,7 @@ TEST_F(VersioningHistoryReplayTest, AbortedWalTransactionIsSkipped) {
   for (auto const &dir : {kDirMain, kDirB}) {
     SCOPED_TRACE(dir.string());
     Recovered r{dir, first};
-    auto pins = memgraph::dbms::ReplayHistoryTail(r.storage, r.tail, std::array{aborted, aborted + 1, last});
+    auto pins = memgraph::versioning::ReplayHistoryTail(r.storage, r.tail, std::array{aborted, aborted + 1, last});
     ASSERT_TRUE(pins.has_value()) << pins.error();
     EXPECT_EQ(DumpLatest(r.storage), expected) << "the aborted transaction is not applied";
     for (auto const pin : *pins) {
@@ -515,7 +515,7 @@ TEST_F(VersioningHistoryReplayTest, CorruptTailWalFailsWithoutPins) {
   // Bounded recovery reads the straddling WAL, so it runs on the intact file and only then is the tail file halved.
   Recovered r{kDirMain, durable[0]};
   std::filesystem::resize_file(wal, std::filesystem::file_size(wal) / 2);
-  auto pins = memgraph::dbms::ReplayHistoryTail(r.storage, r.tail, std::array{durable[0] + 1, durable[2] + 1});
+  auto pins = memgraph::versioning::ReplayHistoryTail(r.storage, r.tail, std::array{durable[0] + 1, durable[2] + 1});
   ASSERT_FALSE(pins.has_value());
   EXPECT_THAT(pins.error(), ::testing::HasSubstr("threw"));
   CommitVertex(r.storage);

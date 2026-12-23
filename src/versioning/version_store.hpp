@@ -44,8 +44,9 @@ enum class DropResult : uint8_t { kDropped, kNotFound };
 // dropped, removing its directory.
 class Branch {
  public:
-  // `fork_ts` is the runtime MVCC pin, released through `release_pin` on destruction.
-  Branch(std::string name, BranchInfo info, uint64_t fork_ts, std::function<void(uint64_t)> release_pin,
+  // `fork_pin` is the runtime MVCC pin, released through `release_pin` on destruction or once the branch becomes
+  // unavailable; nullopt when none is held.
+  Branch(std::string name, BranchInfo info, std::optional<uint64_t> fork_pin, std::function<void(uint64_t)> release_pin,
          std::filesystem::path directory);
 
   Branch(const Branch &) = delete;
@@ -59,16 +60,19 @@ class Branch {
   const BranchInfo &info() const { return info_; }
 
   // The runtime MVCC pin registered in this process; drives visibility and GC. Equals info().fork.durable_fork_ts only
-  // for a branch created in this process.
-  uint64_t fork_ts() const { return fork_ts_; }
+  // for a branch created in this process. Only for an available branch: an unavailable one holds no pin.
+  uint64_t fork_ts() const;
 
-  // Why startup recovery could not restore the branch's files; runtime only, never persisted. Such a branch keeps its
-  // pin, retention and ledger entry but cannot be used; DROP BRANCH removes it.
+  // Why startup recovery could not restore the branch's files; runtime only, never persisted. Such a branch holds no
+  // pin but keeps its retention and ledger entry, and cannot be used; DROP BRANCH removes it.
   const std::optional<std::string> &unavailable_reason() const { return unavailable_reason_; }
 
   // Null iff the branch has no core: unavailable, or created without a CoreFactory. Immutable once the branch is
   // published (CreateBranch; SetCore at startup, before sessions), so readers need no lock.
   BranchCore *core() const { return core_.get(); }
+
+  // The branch's directory; its WAL is in BranchWalDirectory(directory()).
+  const std::filesystem::path &directory() const { return directory_; }
 
   // Makes `core` this branch's core and returns the one it replaces. Only before the branch is shared.
   std::unique_ptr<BranchCore> AttachCore(std::unique_ptr<BranchCore> core);
@@ -76,15 +80,18 @@ class Branch {
  private:
   friend class VersionStore;
 
-  // Startup only, before the branch is shared.
-  void SetUnavailable(std::string reason) { unavailable_reason_ = std::move(reason); }
+  // Startup only, before the branch is shared. Releases the fork pin.
+  void SetUnavailable(std::string reason);
+
+  // Releases the fork pin once; a throw is logged.
+  void ReleasePin_();
 
   std::string name_;
   BranchInfo info_;
   std::optional<std::string> unavailable_reason_;
   std::filesystem::path directory_;
   std::function<void(uint64_t)> release_pin_;
-  uint64_t fork_ts_;
+  std::optional<uint64_t> fork_pin_;
   // Set by DropBranch under the store's exclusive lock; read only by the destructor, after the last owner let go.
   bool dropped_{false};
   std::unique_ptr<BranchCore> core_;
@@ -102,10 +109,12 @@ class VersionStore {
     std::optional<std::string> unavailable_reason;
   };
 
-  // A branch loaded from the ledger with the runtime pin the caller registered for it on the rebuilt history.
+  // A branch loaded from the ledger with the pin registered for it on the rebuilt history (nullopt: none).
+  // `unavailable` is why main could not be rebuilt; the branch is then installed as MarkUnavailable would.
   struct RestoredBranch {
     LedgerBranch branch;
-    uint64_t runtime_pin;
+    std::optional<uint64_t> runtime_pin;
+    std::optional<std::string> unavailable{};
   };
 
   // The callbacks must stay bound to the owning storage for the store's lifetime. `set_retention_floor`
@@ -124,8 +133,9 @@ class VersionStore {
   // outlive the storage their pin release calls into.
   ~VersionStore();
 
-  // Startup only, after construction. Sets the branch `id` aside: it stays registered (pin, retention, ledger entry)
-  // but cannot be checked out, with `reason` shown to its user; DROP BRANCH removes it. Unknown `id`: no-op.
+  // Startup only, after construction. Sets the branch `id` aside and releases its pin: it stays registered (retention,
+  // ledger entry) but cannot be checked out, with `reason` shown to its user; DROP BRANCH removes it. Unknown `id`:
+  // no-op.
   void MarkUnavailable(uint64_t id, std::string reason);
 
   // Startup only, before sessions: makes `core` the core of branch `id`; null clears it, which the caller does when
