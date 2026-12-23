@@ -393,8 +393,12 @@ TEST_F(VersioningInterpreterTest, FlagOffRefusesBeforeTheBranchPrivilege) {
   auto no_database = std::make_shared<ScopedDatabaseUser>(std::set<std::string, std::less<>>{});
   for (const auto &user : {denied, no_database}) {
     faker.interpreter.SetUser(user);
-    for (const auto *query :
-         {"SHOW BRANCH", "SHOW BRANCHES", "SHOW BRANCHES FOR DATABASE memgraph", "CREATE BRANCH c", "DROP BRANCH c"}) {
+    for (const auto *query : {"SHOW BRANCH",
+                              "SHOW BRANCHES",
+                              "SHOW BRANCHES FOR DATABASE memgraph",
+                              "CREATE BRANCH c",
+                              "DROP BRANCH c",
+                              "USE BRANCH b"}) {
       EXPECT_EQ(ThrownMessage([&] { faker.Interpret(query); }), GateMessage(GateError::kDisabled)) << query;
     }
   }
