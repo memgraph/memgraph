@@ -29,6 +29,7 @@
 #include <filesystem>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <fmt/format.h>
@@ -558,6 +559,9 @@ TEST_F(IndexDifferentialTest, EveryPlanShapeReadsAnUndirectedSelfLoopTheSameWay)
   Run("MATCH (n) DETACH DELETE n;");
   Run("CREATE (a:S {id: 0}), (b:S {id: 1}) "
       "CREATE (a)-[:D {p: 1}]->(b), (a)-[:D {p: 1}]->(a);");
+  // Edgeless :S vertices make scanning the label dearer than one index probe, so the filtered query still
+  // reaches the property scans; they hold no edge and add no row.
+  Run("UNWIND range(1, 50) AS i CREATE (:S {id: 100 + i});");
 
   constexpr std::string_view kTail = "RETURN toString(x.id) + '-' + toString(y.id) AS pair ORDER BY pair;";
   auto const plain = "MATCH (x:S)-[r:D]-(y:S) " + std::string{kTail};
@@ -610,4 +614,159 @@ TEST_F(IndexDifferentialTest, EveryPlanShapeReadsAnUndirectedSelfLoopTheSameWay)
   for (auto const &[what, rows] : answers) {
     EXPECT_EQ(rows, expected) << what << " read an undirected self-loop differently";
   }
+}
+
+namespace {
+using Value = memgraph::storage::ExternalPropertyValue;
+
+std::vector<std::string> ExplainLines(auto &interpreter, std::string const &query, Value::map_t const &params = {}) {
+  auto stream = interpreter.Interpret("EXPLAIN " + query, params);
+  auto lines = std::vector<std::string>{};
+  for (auto const &row : stream.GetResults()) lines.push_back(row.front().ValueString());
+  return lines;
+}
+
+bool HasOperator(std::vector<std::string> const &plan, std::string_view op) {
+  return std::ranges::any_of(plan, [&](auto const &line) { return line.find(op) != std::string::npos; });
+}
+
+/// The plan's lowest scan: the one it starts reading from.
+std::string LowestScan(std::vector<std::string> const &plan) {
+  for (auto it = plan.rbegin(); it != plan.rend(); ++it) {
+    if (it->find("ScanAll") != std::string::npos) return *it;
+  }
+  return {};
+}
+}  // namespace
+
+// A seek pays its probe once per outer row, so a dearer probe makes an indexed join dearer against a
+// cartesian product; the join must still win at both sizes.
+TEST_F(IndexDifferentialTest, IndexedJoinStaysAJoinWithTheProbeCost) {
+  Run("CREATE INDEX ON :P(id);");
+  for (auto const nodes : {20'000, 100'000}) {
+    Run("MATCH (n) DETACH DELETE n;");
+    Run(fmt::format("UNWIND range(0, {}) AS i CREATE (:P {{id: i}});", nodes - 1));
+    ASSERT_EQ(CountOf("MATCH (n:P) RETURN count(n) AS c;"), nodes);
+    // The plan cache keys on the query text, so each size names its column apart.
+    auto const lines = ExplainLines(
+        interpreter, fmt::format("MATCH (a:P), (b:P) WHERE b.id = a.id + 1 RETURN count(*) AS c{};", nodes));
+    EXPECT_TRUE(HasOperator(lines, "ScanAllByLabelProperties (b :P {id})"))
+        << nodes << " nodes: b is not read by a seek";
+    EXPECT_FALSE(HasOperator(lines, "Cartesian")) << nodes << " nodes: the join became a cartesian product";
+  }
+}
+
+// A long IN list over a selective competitor: seeking each of 1000 values costs more than scanning b, whose
+// one in-edge each leads back to a, so the plan must keep starting at b.
+TEST_F(IndexDifferentialTest, LongParamListKeepsTheScan) {
+  Run("UNWIND range(0, 9999) AS i CREATE (:A {p: i})-[:E]->(:B {q: i % 5});");
+  Run("UNWIND range(10000, 19999) AS i CREATE (:A {p: i});");
+  Run("CREATE INDEX ON :B;");
+  Run("CREATE INDEX ON :A(p);");
+  Run("CREATE INDEX ON :B(q);");
+  auto list = Value::list_t{};
+  for (auto i = 0; i < 10'000; i += 10) list.emplace_back(i);
+  auto const params = Value::map_t{{"l", Value(std::move(list))}, {"v", Value(1)}};
+  auto const lowest = LowestScan(
+      ExplainLines(interpreter, "MATCH (a:A)-[:E]->(b:B {q: $v}) WHERE a.p IN $l RETURN count(*) AS c;", params));
+  EXPECT_NE(lowest.find("ScanAllByLabelProperties (b :B {q})"), std::string::npos) << "the plan starts at " << lowest;
+}
+
+// A seek whose value is known only per row is priced by its index's average group, so a handful of values over a
+// unique (or narrow) key starts the plan at the seek rather than at b.
+TEST_F(IndexDifferentialTest, AnUnknownValueStartsAtTheSeek) {
+  Run("UNWIND range(0, 9999) AS i CREATE (:A {p: i, g: i % 200})-[:E]->(:B {q: i % 5});");
+  Run("UNWIND range(10000, 19999) AS i CREATE (:A {p: i, g: i % 200});");
+  for (auto const *ddl : {"CREATE INDEX ON :A;",
+                          "CREATE INDEX ON :B;",
+                          "CREATE INDEX ON :A(p);",
+                          "CREATE INDEX ON :A(g);",
+                          "CREATE INDEX ON :B(q);"}) {
+    Run(ddl);
+  }
+  auto ten = Value::list_t{};
+  for (auto i = 0; i < 10'000; i += 1000) ten.emplace_back(i);
+  auto three = Value::list_t{};
+  for (auto i = 1; i <= 3; ++i) three.emplace_back(i);
+
+  struct Case {
+    std::string_view what;
+    std::string_view query;
+    Value::list_t list;
+    std::string_view seek;
+  };
+
+  auto const cases = std::vector<Case>{
+      {"IN $l, 10 values",
+       "MATCH (a:A)-[:E]->(b:B {q: $v}) WHERE a.p IN $l RETURN count(*) AS c;",
+       ten,
+       "ScanAllByLabelProperties (a :A {p})"},
+      {"UNWIND $l",
+       "UNWIND $l AS x MATCH (a:A {p: x})-[:E]->(b:B {q: $v}) RETURN count(*) AS c;",
+       ten,
+       "ScanAllByLabelProperties (a :A {p})"},
+      {"WITH x",
+       "WITH $l AS l UNWIND l AS x WITH x MATCH (a:A {p: x})-[:E]->(b:B {q: $v}) RETURN count(*) AS c;",
+       ten,
+       "ScanAllByLabelProperties (a :A {p})"},
+      {"IN a variable",
+       "WITH $l AS xs MATCH (a:A)-[:E]->(b:B {q: $v}) WHERE a.p IN xs RETURN count(*) AS c;",
+       ten,
+       "ScanAllByLabelProperties (a :A {p})"},
+      {"group key",
+       "UNWIND $l AS x MATCH (a:A {g: x})-[:E]->(b:B {q: $v}) RETURN count(*) AS c;",
+       three,
+       "ScanAllByLabelProperties (a :A {g})"},
+  };
+  for (auto const &c : cases) {
+    auto const lowest = LowestScan(
+        ExplainLines(interpreter, std::string{c.query}, Value::map_t{{"l", Value(c.list)}, {"v", Value(1)}}));
+    EXPECT_NE(lowest.find(c.seek), std::string::npos) << c.what << " starts at " << lowest;
+  }
+}
+
+// The bidirectional shortest path pays off only between small ends, so pricing them is what picks it: a parameter
+// list read for its length and an unknown value read as one group both make the ends small.
+TEST_F(IndexDifferentialTest, StDecisionReadsParamListsAndUnknownValues) {
+  Run("UNWIND range(0, 1999) AS i CREATE (:N {p: i});");
+  Run("MATCH (a:N), (b:N) WHERE b.p = a.p + 1 CREATE (a)-[:E]->(b);");
+  Run("CREATE INDEX ON :N(p);");
+  auto const st_chosen = [&](std::string const &query, Value::map_t const &params) {
+    return HasOperator(ExplainLines(interpreter, query, params), "STShortestPath");
+  };
+  auto const l = Value(Value::list_t{Value(1), Value(2)});
+  auto const m = Value(Value::list_t{Value(3)});
+  EXPECT_TRUE(st_chosen("MATCH p = (a:N)-[:E *BFS ..3]->(b:N) WHERE a.p IN $l AND b.p IN $m RETURN count(p) AS c;",
+                        Value::map_t{{"l", l}, {"m", m}}))
+      << "StDecisionReadsParamLists";
+  EXPECT_TRUE(
+      st_chosen("UNWIND [1] AS x WITH x MATCH p = (a:N {p: x})-[:E *BFS ..3]->(b:N {p: 5}) RETURN count(p) AS c;",
+                Value::map_t{}))
+      << "StDecisionPricesAnUnknownValue";
+}
+
+// A seek keyed on another matched element (a join key) is priced at a quarter of the index: groups of 200 matched
+// from 1000 outer rows ran 34x slower as an IndexedJoin than as a HashJoin.
+TEST_F(IndexDifferentialTest, JoinOnAMatchedPropertyKeepsHashJoin) {
+  Run("UNWIND range(0, 19999) AS i CREATE (:A {k: i % 100, f: i % 50});");
+  Run("UNWIND range(0, 999) AS i CREATE (:B {x: i % 100});");
+  for (auto const *ddl : {"CREATE INDEX ON :A;", "CREATE INDEX ON :B;", "CREATE INDEX ON :A(k);"}) Run(ddl);
+  auto const hash = ExplainLines(interpreter, "MATCH (b:B) MATCH (a:A {k: b.x}) WHERE a.f = 1 RETURN count(*) AS c;");
+  EXPECT_TRUE(HasOperator(hash, "HashJoin")) << "equality on a matched property";
+  EXPECT_FALSE(HasOperator(hash, "IndexedJoin")) << "equality on a matched property";
+  // `+ 0` cannot be hashed, so the plan filters a Cartesian product; the IndexedJoin ran 1.5x slower.
+  auto const cartesian =
+      ExplainLines(interpreter, "MATCH (b:B), (a:A) WHERE a.k = b.x + 0 AND a.f = 1 RETURN count(*) AS c;");
+  EXPECT_FALSE(HasOperator(cartesian, "IndexedJoin")) << "expression of a matched property";
+}
+
+// Pins the join-key guard: on these unique keys the average group would price the join-key source at one row and
+// pick the bidirectional search; a quarter of the index keeps the single-source one.
+TEST_F(IndexDifferentialTest, StDecisionPricesAJoinKeyAtAQuarter) {
+  Run("UNWIND range(0, 1999) AS i CREATE (:N {p: i});");
+  Run("MATCH (a:N), (b:N) WHERE b.p = a.p + 1 CREATE (a)-[:E]->(b);");
+  Run("CREATE INDEX ON :N(p);");
+  auto const plan = ExplainLines(
+      interpreter, "MATCH (c:N {p: 1}) MATCH p = (a:N {p: c.p})-[:E *BFS ..3]->(b:N {p: 5}) RETURN count(p) AS c;");
+  EXPECT_FALSE(HasOperator(plan, "STShortestPath"));
 }

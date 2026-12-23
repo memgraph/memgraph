@@ -11,6 +11,12 @@
 
 #include "query/cypher_query_interpreter.hpp"
 
+#include <algorithm>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <fmt/format.h>
 #include <nlohmann/json.hpp>
 
 #include "flags/experimental.hpp"
@@ -22,6 +28,7 @@
 #include "plan_v2/frontend/egraph_converter.hpp"
 #include "query/frontend/ast/cypher_main_visitor.hpp"
 #include "query/frontend/opencypher/parser.hpp"
+#include "query/plan/list_length_bucket.hpp"
 #include "query/plan/planner.hpp"
 #include "query/plan/rewrite/pruning_bfs.hpp"
 #include "query/plan/rule_based_planner.hpp"
@@ -263,8 +270,8 @@ auto MakeLogicalPlan(AstStorage ast_storage, CypherQuery *query, const Parameter
     }
     auto planning_context = plan::MakePlanningContext(&ast_storage, &symbol_table, query, &vertex_counts);
     auto [plan, cost] = plan::MakeLogicalPlan(&planning_context, parameters, FLAGS_query_cost_planner);
-    // A v1 plan's shape follows the stripped query, which is what the cache is
-    // keyed on, so the values a particular execution supplies cannot change it.
+    // A v1 plan's shape follows the stripped query and, for a parameter list, its
+    // length bucket: the cache keys on both (PlanCacheKey).
     is_cacheable = true;
     return plan::v2::ExtractionResult{.plan = std::move(plan),
                                       .cost = cost,
@@ -283,6 +290,22 @@ auto MakeLogicalPlan(AstStorage ast_storage, CypherQuery *query, const Parameter
 }
 
 namespace {
+
+/// The stripped query, plus the length bucket of each parameter list by token position, which the planner reads:
+/// a null or scalar parameter adds nothing, so a query with no list keys on its text alone.
+frontend::HashedString PlanCacheKey(frontend::StrippedQuery const &stripped_query, Parameters const &parameters) {
+  std::vector<std::pair<int, int>> buckets;
+  for (auto const &[position, value] : parameters) {
+    if (auto bucket = plan::ListLengthBucket(value)) buckets.emplace_back(position, *bucket);
+  }
+  if (buckets.empty()) return stripped_query.stripped_query();
+  std::ranges::sort(buckets);
+  auto key = std::string{stripped_query.stripped_query().str()};
+  // Unit separator: a stripped query holds no control character, so no text collides with a suffixed key.
+  key += '\x1f';
+  for (auto const &[position, bucket] : buckets) key += fmt::format("{}:{};", position, bucket);
+  return frontend::HashedString{std::move(key)};
+}
 
 bool RequiresNoIndices(storage::IndicesCollection const &indices) {
   return indices.label_.empty() && indices.label_properties_.empty() && indices.edge_type_.empty() &&
@@ -311,9 +334,9 @@ std::shared_ptr<PlanWrapper> CypherQueryToPlan(frontend::StrippedQuery const &st
   // plan and reusing it for different values would be parameter sniffing / plan
   // poisoning. Do not enable v2 plan caching without first removing that fold.
   const bool use_plan_cache = plan_cache && !flags::AreExperimentsEnabled(flags::Experiments::PLANNER_V2);
+  auto const cache_key = use_plan_cache ? PlanCacheKey(stripped_query, parameters) : frontend::HashedString{};
   if (use_plan_cache) {
-    auto existing_plan =
-        plan_cache->WithLock([&](PlanCache_t &cache) { return cache.get(stripped_query.stripped_query()); });
+    auto existing_plan = plan_cache->WithLock([&](PlanCache_t &cache) { return cache.get(cache_key); });
     if (existing_plan) {
       // validate the index usage
       auto &ptr = existing_plan.value();
@@ -325,7 +348,7 @@ std::shared_ptr<PlanWrapper> CypherQueryToPlan(frontend::StrippedQuery const &st
       if (all_satisfied && IsFresh(ptr->ast_storage(), ptr->module_generation(), module_generation)) {
         return ptr;
       } else {
-        plan_cache->WithLock([&](PlanCache_t &cache) { cache.invalidate(stripped_query.stripped_query()); });
+        plan_cache->WithLock([&](PlanCache_t &cache) { cache.invalidate(cache_key); });
       }
     }
   }
@@ -335,7 +358,7 @@ std::shared_ptr<PlanWrapper> CypherQueryToPlan(frontend::StrippedQuery const &st
   auto plan = std::make_shared<PlanWrapper>(std::move(logical_plan), module_generation);
 
   if (use_plan_cache && is_cacheable_plan) {
-    plan_cache->WithLock([&](auto &cache) { cache.put(stripped_query.stripped_query(), plan); });
+    plan_cache->WithLock([&](auto &cache) { cache.put(cache_key, plan); });
   }
 
   return plan;

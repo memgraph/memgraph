@@ -1310,6 +1310,26 @@ uint64_t LabelPropertyIndexActiveIndices::ApproximateVertexCount(LabelId label,
   return *result;
 }
 
+namespace {
+// A group key compared slot by slot; std::span has no operator==.
+struct ValuesPrefix {
+  std::span<PropertyValue const> values;
+
+  friend bool operator==(ValuesPrefix lhs, ValuesPrefix rhs) { return std::ranges::equal(lhs.values, rhs.values); }
+};
+}  // namespace
+
+auto LabelPropertyIndexActiveIndices::AverageGroupSize(LabelId label, std::span<PropertyPath const> properties,
+                                                       std::size_t prefix) const -> double {
+  auto const slots = std::clamp<std::size_t>(prefix, 1, std::max<std::size_t>(properties.size(), 1));
+  auto result = WithFoundIndex(label, properties, [&](auto &index) -> double {
+    auto acc = index.skiplist.access();
+    return acc.estimate_average_group_size(
+        [slots](auto const &entry) { return ValuesPrefix{entry.values.as_view().prefix(slots)}; });
+  });
+  return result.value_or(0.0);
+}
+
 auto LabelPropertyIndexActiveIndices::EstimateIndexScan(LabelId label, std::span<PropertyPath const> properties,
                                                         std::span<PropertyValueRange const> bounds) const
     -> IndexScanEstimate {

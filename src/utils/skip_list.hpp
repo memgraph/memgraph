@@ -202,6 +202,10 @@ size_t SkipListNodeSize(const SkipListNode<TObj> &node) {
 constexpr uint64_t kSkipListCountSampleMatches = 64;
 /// ...or this many range nodes, so a sparse filter's walk stays bounded.
 constexpr uint64_t kSkipListCountSampleRange = 1024;
+/// A group counted for an average group size is exact up to this many entries, and a layer estimate past it.
+constexpr uint64_t kSkipListGroupSampleMatches = 16;
+/// An average group size walks a list of up to this many entries whole, and samples a layer of about this many past it.
+constexpr uint64_t kSkipListGroupSampleNodes = 64;
 /// A layer walk, layer 0's included, aborts past this many range nodes: twice the stop, as the layer above held fewer.
 constexpr uint64_t kSkipListCountMaxLayerWalk = 2 * kSkipListCountSampleRange;
 
@@ -1156,6 +1160,14 @@ class SkipList final : detail::SkipListNode_base {
       return skiplist_->estimate_average_number_of_equals(equal_cmp, max_layer_for_estimation);
     }
 
+    /// The mean number of entries per group, where `key_of(entry)` is the group key and groups are runs of equal
+    /// keys in list order. 0 for an empty list. See SkipList::estimate_average_group_size.
+    template <typename TKeyOf>
+      requires std::invocable<TKeyOf const &, TObj const &>
+    double estimate_average_group_size(const TKeyOf &key_of) const {
+      return skiplist_->estimate_average_group_size(key_of);
+    }
+
     /// Removes the key from the list.
     ///
     /// @return bool indicating whether the removal was successful
@@ -1277,6 +1289,14 @@ class SkipList final : detail::SkipListNode_base {
     uint64_t estimate_average_number_of_equals(
         const TCallable &equal_cmp, int max_layer_for_estimation = kSkipListCountEstimateDefaultLayer) const {
       return skiplist_->estimate_average_number_of_equals(equal_cmp, max_layer_for_estimation);
+    }
+
+    /// The mean number of entries per group, where `key_of(entry)` is the group key and groups are runs of equal
+    /// keys in list order. 0 for an empty list. See SkipList::estimate_average_group_size.
+    template <typename TKeyOf>
+      requires std::invocable<TKeyOf const &, TObj const &>
+    double estimate_average_group_size(const TKeyOf &key_of) const {
+      return skiplist_->estimate_average_group_size(key_of);
     }
 
     uint64_t size() const { return skiplist_->size(); }
@@ -1742,6 +1762,15 @@ class SkipList final : detail::SkipListNode_base {
       if (!end_bound) return true;
       return end_bound->IsExclusive() ? obj < end_bound->value() : obj <= end_bound->value();
     };
+    return count_filtered_from(preds, before_end, filter, kSkipListCountSampleMatches);
+  }
+
+  // Walks each layer from `preds` while `before_end` holds, from the top layer down, and stops on the first layer
+  // sampling `match_threshold` passing items or kSkipListCountSampleRange range nodes.
+  template <typename TBeforeEnd, typename TFilter>
+  FilteredRangeCount count_filtered_from(std::array<TNode *, kSkipListMaxHeight> const &preds,
+                                         const TBeforeEnd &before_end, const TFilter &filter,
+                                         uint64_t match_threshold) const {
     // A list small enough for layer 1 is walked exactly on layer 0.
     int const top_layer = SkipListLayerForCountEstimation(size()) == 1 ? 0 : static_cast<int>(kSkipListMaxHeight) - 1;
     uint64_t filtered_above = 0;
@@ -1765,12 +1794,71 @@ class SkipList final : detail::SkipListNode_base {
         return {.sampled = filtered_above, .visited = in_range_above, .layer = above, .exact = false};
       }
       if (layer == 0) return {.sampled = filtered, .visited = in_range, .layer = 0, .exact = true};
-      if (filtered >= kSkipListCountSampleMatches || in_range >= kSkipListCountSampleRange) {
+      if (filtered >= match_threshold || in_range >= kSkipListCountSampleRange) {
         return {.sampled = filtered, .visited = in_range, .layer = static_cast<uint8_t>(layer), .exact = false};
       }
       filtered_above = filtered;
       in_range_above = in_range;
     }
+  }
+
+  /// Exact up to kSkipListGroupSampleNodes entries. Above, each node of a sampled layer hits its group in proportion
+  /// to the group's size, so the mean of 1 / size over the hits is distinct / entries without bias.
+  template <typename TKeyOf>
+  double estimate_average_group_size(const TKeyOf &key_of) const {
+    auto const n = size();
+    if (n == 0) return 0.0;
+    if (n <= kSkipListGroupSampleNodes) {
+      uint64_t entries = 0;
+      uint64_t distinct = 0;
+      TNode *prev = nullptr;
+      for (TNode *curr = next_live(head_, 0); curr != nullptr; prev = curr, curr = next_live(curr, 0)) {
+        ++entries;
+        if (prev == nullptr || !(key_of(prev->obj) == key_of(curr->obj))) ++distinct;
+      }
+      return distinct == 0 ? 0.0 : static_cast<double>(entries) / static_cast<double>(distinct);
+    }
+    auto const top =
+        std::min<uint32_t>(SkipListLayerForSampleCount(n, kSkipListGroupSampleNodes) + 1U, kSkipListMaxHeight - 1);
+    // A layer emptied by concurrent removals hands the sample to the layer below.
+    for (auto layer = top;; --layer) {
+      double inverse_sum = 0.0;
+      uint64_t samples = 0;
+      TNode *memo = nullptr;  // Repeats of a group are adjacent, so the previous sample's count is the memo.
+      double memo_size = 0.0;
+      for (TNode *sample = next_live(head_, layer); sample != nullptr; sample = next_live(sample, layer)) {
+        if (memo == nullptr || !(key_of(memo->obj) == key_of(sample->obj))) {
+          memo = sample;
+          memo_size = count_group_of(key_of, sample);
+        }
+        inverse_sum += 1.0 / memo_size;
+        ++samples;
+      }
+      if (samples != 0) return static_cast<double>(samples) / inverse_sum;
+      if (layer == 0) return 0.0;
+    }
+  }
+
+  // The entries sharing `sample`'s key: exact up to kSkipListGroupSampleMatches, a layer estimate past it.
+  template <typename TKeyOf>
+  double count_group_of(const TKeyOf &key_of, TNode *sample) const {
+    decltype(auto) key = key_of(sample->obj);
+    auto const in_group = [&](TObj const &obj) { return key_of(obj) == key; };
+    // The group head follows the last node, per layer, that precedes `sample` in the list with another key.
+    std::array<TNode *, kSkipListMaxHeight> preds{};
+    TNode *pred = head_;
+    for (int layer = kSkipListMaxHeight - 1; layer >= 0; --layer) {
+      TNode *curr = pred->nexts[layer].load(std::memory_order_acquire);
+      while (curr != nullptr && curr->obj < sample->obj && !in_group(curr->obj)) {
+        pred = curr;
+        curr = pred->nexts[layer].load(std::memory_order_acquire);
+      }
+      preds[layer] = pred;
+    }
+    auto const count =
+        count_filtered_from(preds, in_group, [](TObj const &) { return true; }, kSkipListGroupSampleMatches);
+    // The sample is in its group even if it was removed since it was read.
+    return static_cast<double>(std::max<uint64_t>(count.estimate(), 1));
   }
 
   template <typename TCallable>

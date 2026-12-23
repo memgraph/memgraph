@@ -279,6 +279,13 @@ uint64_t VertexPropertyIndexActiveIndices::ApproximateVertexCount(PropertyId pro
       utils::SkipListLayerForAverageEqualsEstimation(acc.size()));
 }
 
+double VertexPropertyIndexActiveIndices::AverageGroupSize(PropertyId property) const {
+  auto it = index_container_->indices_.find(property);
+  if (it == index_container_->indices_.end()) return 0.0;
+  auto acc = it->second->skip_list_.access();
+  return acc.estimate_average_group_size([](auto const &entry) -> PropertyValue const & { return entry.value; });
+}
+
 uint64_t VertexPropertyIndexActiveIndices::ApproximateVertexCount(
     PropertyId property, std::optional<utils::Bound<PropertyValue>> const &lower,
     std::optional<utils::Bound<PropertyValue>> const &upper) const {

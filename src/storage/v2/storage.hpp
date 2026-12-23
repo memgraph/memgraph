@@ -12,10 +12,12 @@
 #pragma once
 
 #include <atomic>
+#include <cstddef>
 #include <functional>
 #include <mutex>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -765,6 +767,17 @@ class Accessor {
 
   virtual uint64_t ApproximateEdgeCount(PropertyId property, const std::optional<utils::Bound<PropertyValue>> &lower,
                                         const std::optional<utils::Bound<PropertyValue>> &upper) const = 0;
+
+  /// Mean index entries per distinct key: the first `prefix` values of a label-property index, else the property
+  /// value. 0 for an empty or missing index.
+  virtual double AverageVertexGroupSize(LabelId label, std::span<PropertyPath const> properties,
+                                        std::size_t prefix) const = 0;
+
+  virtual double AverageVertexGroupSize(PropertyId property) const = 0;
+
+  virtual double AverageEdgeGroupSize(EdgeTypeId edge_type, PropertyId property) const = 0;
+
+  virtual double AverageEdgeGroupSize(PropertyId property) const = 0;
 
   virtual std::optional<uint64_t> ApproximateVerticesPointCount(LabelId label, PropertyId property) const = 0;
 

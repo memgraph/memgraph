@@ -142,6 +142,10 @@ class InterpreterTest : public ::testing::Test {
   auto AstCacheSize() {
     return interpreter_context.ast_cache.WithLock([](auto &cache) { return cache.size(); });
   }
+
+  auto CacheSize() {
+    return db->plan_cache()->WithLock([](auto &cache) { return cache.size(); });
+  }
 };
 
 // A rejected nested BEGIN must leave the open transaction as it was. An auth transaction buffers its writes in the
@@ -4288,4 +4292,77 @@ TEST_F(ParameterQueryTest, UnsupportedExpressionInLiteralValueIsRejected) {
 TEST_F(ParameterQueryTest, MinInt64LiteralExceedsRange) {
   EXPECT_THROW(Interpret("SET GLOBAL PARAMETER p = {a: -9223372036854775808}"), memgraph::query::SemanticException);
   EXPECT_EQ(GetParameter("p"), std::nullopt);
+}
+
+namespace {
+using ParamValue = memgraph::storage::ExternalPropertyValue;
+
+ParamValue ListOfLength(int length) {
+  auto list = ParamValue::list_t{};
+  for (auto i = 0; i < length; ++i) list.emplace_back(i * 7);
+  return ParamValue(std::move(list));
+}
+}  // namespace
+
+// A plan reads a parameter list's length, so a list in another length bucket gets its own plan: ten values over a
+// unique key start at the seek, a thousand at the other end's scan.
+TEST_F(InterpreterTest, PlanCacheKeysOnListLengthBucket) {
+  Interpret("UNWIND range(0, 9999) AS i CREATE (:A {p: i})-[:E]->(:B {q: i % 5});");
+  Interpret("UNWIND range(10000, 19999) AS i CREATE (:A {p: i});");
+  for (auto const *ddl :
+       {"CREATE INDEX ON :A;", "CREATE INDEX ON :B;", "CREATE INDEX ON :A(p);", "CREATE INDEX ON :B(q);"}) {
+    Interpret(ddl);
+  }
+  auto const lowest_scan = [&](int length) {
+    auto stream = Interpret("EXPLAIN MATCH (a:A)-[:E]->(b:B {q: $v}) WHERE a.p IN $l RETURN count(*) AS c;",
+                            {{"l", ListOfLength(length)}, {"v", ParamValue(1)}});
+    auto scan = std::string{};
+    for (auto const &row : stream.GetResults()) {
+      if (row.front().ValueString().find("ScanAll") != std::string::npos) scan = row.front().ValueString();
+    }
+    return scan;
+  };
+  EXPECT_NE(lowest_scan(10).find("(a :A {p})"), std::string::npos);
+  EXPECT_NE(lowest_scan(1000).find("(b :B {q})"), std::string::npos);
+}
+
+TEST_F(InterpreterTest, ListAtEitherOfTwoPositionsKeysApart) {
+  auto const before = CacheSize();
+  Interpret("RETURN $a AS a, $b AS b;", {{"a", ListOfLength(10)}, {"b", ParamValue()}});
+  Interpret("RETURN $a AS a, $b AS b;", {{"a", ParamValue()}, {"b", ListOfLength(10)}});
+  EXPECT_EQ(CacheSize() - before, 2U);
+}
+
+TEST_F(InterpreterTest, SameBucketSharesOneEntry) {
+  auto const before = CacheSize();
+  Interpret("RETURN $l AS l;", {{"l", ListOfLength(10)}});
+  Interpret("RETURN $l AS l;", {{"l", ListOfLength(12)}});
+  EXPECT_EQ(CacheSize() - before, 1U);
+}
+
+// A server-side integer list keys on its length bucket like any list.
+TEST_F(InterpreterTest, ServerIntListKeysOnItsBucket) {
+  auto const int_list = [](int length) {
+    auto elements = std::vector<ParamValue>{};
+    for (auto i = 0; i < length; ++i) elements.emplace_back(i);
+    return ParamValue(memgraph::storage::IntListTag{}, elements);
+  };
+  auto const before = CacheSize();
+  Interpret("RETURN $l AS l;", {{"l", int_list(10)}});
+  Interpret("RETURN $l AS l;", {{"l", int_list(1000)}});
+  EXPECT_EQ(CacheSize() - before, 2U);
+}
+
+TEST_F(InterpreterTest, ScalarParamChangeKeepsOneEntry) {
+  auto const before = CacheSize();
+  Interpret("RETURN $v AS v;", {{"v", ParamValue(1)}});
+  Interpret("RETURN $v AS v;", {{"v", ParamValue(2)}});
+  EXPECT_EQ(CacheSize() - before, 1U);
+}
+
+TEST_F(InterpreterTest, NullScalarKeepsOneEntry) {
+  auto const before = CacheSize();
+  Interpret("RETURN $v AS v;", {{"v", ParamValue(1)}});
+  Interpret("RETURN $v AS v;", {{"v", ParamValue()}});
+  EXPECT_EQ(CacheSize() - before, 1U);
 }

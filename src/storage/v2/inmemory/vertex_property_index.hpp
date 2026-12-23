@@ -274,6 +274,9 @@ struct VertexPropertyIndexActiveIndices {
 
   uint64_t ApproximateVertexCount(PropertyId property, PropertyValue const &value) const;
 
+  /// Mean entries per distinct value; 0 for an empty or missing index.
+  double AverageGroupSize(PropertyId property) const;
+
   uint64_t ApproximateVertexCount(PropertyId property, std::optional<utils::Bound<PropertyValue>> const &lower,
                                   std::optional<utils::Bound<PropertyValue>> const &upper) const;
 

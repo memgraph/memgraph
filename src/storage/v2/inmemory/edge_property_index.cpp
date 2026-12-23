@@ -400,6 +400,13 @@ uint64_t EdgePropertyIndexActiveIndices::ApproximateEdgeCount(PropertyId propert
       utils::SkipListLayerForAverageEqualsEstimation(acc.size()));
 }
 
+double EdgePropertyIndexActiveIndices::AverageGroupSize(PropertyId property) const {
+  auto it = index_container_->indices_.find(property);
+  if (it == index_container_->indices_.end()) return 0.0;
+  auto acc = it->second->skip_list_.access();
+  return acc.estimate_average_group_size([](auto const &entry) -> PropertyValue const & { return entry.value; });
+}
+
 uint64_t EdgePropertyIndexActiveIndices::ApproximateEdgeCount(
     PropertyId property, const std::optional<utils::Bound<PropertyValue>> &lower,
     const std::optional<utils::Bound<PropertyValue>> &upper) const {

@@ -748,7 +748,7 @@ class EdgeIndexRewriter final : public HierarchicalLogicalOperatorVisitor {
       case PropertyFilter::Type::ENDS_WITH:
         return {input, ExpressionRange::EndsWith(prop_filter.value_)};
       case PropertyFilter::Type::IN: {
-        auto *membership_list = utils::Downcast<ListLiteral>(prop_filter.value_);
+        auto *membership_list = prop_filter.value_;
         auto unwound = UnwindMembershipList(*symbol_table_, ast_storage_, input, prop_filter.value_);
         return {std::move(unwound.op), ExpressionRange::In(unwound.element, membership_list)};
       }

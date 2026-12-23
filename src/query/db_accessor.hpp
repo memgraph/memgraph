@@ -49,6 +49,7 @@ using WithinBBoxCondition = memgraph::storage::WithinBBoxCondition;
 
 enum class text_search_mode;
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -834,6 +835,21 @@ class DbAccessor final {
                         std::optional<utils::Bound<storage::PropertyValue>> const &upper) const {
     return accessor_->ApproximateVertexCount(property, lower, upper);
   }
+
+  double AverageVertexGroupSize(storage::LabelId label, std::span<storage::PropertyPath const> properties,
+                                std::size_t prefix) const {
+    return accessor_->AverageVertexGroupSize(label, properties, prefix);
+  }
+
+  double AverageVertexGroupSize(storage::PropertyId property) const {
+    return accessor_->AverageVertexGroupSize(property);
+  }
+
+  double AverageEdgeGroupSize(storage::EdgeTypeId edge_type, storage::PropertyId property) const {
+    return accessor_->AverageEdgeGroupSize(edge_type, property);
+  }
+
+  double AverageEdgeGroupSize(storage::PropertyId property) const { return accessor_->AverageEdgeGroupSize(property); }
 
   std::optional<uint64_t> VerticesPointCount(storage::LabelId label, storage::PropertyId property) const {
     return accessor_->ApproximateVerticesPointCount(label, property);
