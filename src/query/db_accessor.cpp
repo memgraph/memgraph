@@ -246,7 +246,9 @@ VerticesIterable::BranchIterator::BranchIterator(const BranchIterator &other)
     : impl_(std::make_unique<Impl>(*other.impl_)) {}
 
 VerticesIterable::BranchIterator &VerticesIterable::BranchIterator::operator=(const BranchIterator &other) {
-  impl_ = std::make_unique<Impl>(*other.impl_);
+  if (this != &other) {
+    impl_ = std::make_unique<Impl>(*other.impl_);
+  }
   return *this;
 }
 
