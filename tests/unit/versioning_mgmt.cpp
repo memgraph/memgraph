@@ -12,7 +12,6 @@
 // Graph Versioning: the branch management statements, their gate and their privileges. Sessions are attached to
 // branches through the C++ API.
 
-#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <functional>
@@ -45,6 +44,7 @@
 using memgraph::tests::versioning_fixture::GateMessage;
 using memgraph::tests::versioning_fixture::IntRows;
 using memgraph::tests::versioning_fixture::Rows;
+using memgraph::tests::versioning_fixture::ScopedDatabaseUser;
 using memgraph::tests::versioning_fixture::ThrownMessage;
 using memgraph::versioning::GateError;
 
@@ -66,41 +66,10 @@ const std::vector<std::string> kBranchColumns{"name",
                                               "status_reason"};
 
 void ExpectShowRefusedWith(InterpreterFaker &session, std::string_view message) {
-  for (const auto *query : {"SHOW BRANCHES", "SHOW BRANCH"}) {
+  for (const auto *query : {"SHOW BRANCHES", "SHOW BRANCH", "USE BRANCH b"}) {
     EXPECT_EQ(ThrownMessage([&] { session.Interpret(query); }), message) << query;
   }
 }
-
-// Authorizes every privilege except `denied_`, but only on the databases it was built with, and records what each
-// database was asked for.
-struct ScopedDatabaseUser final : memgraph::query::QueryUserOrRole {
-  using Asked = std::vector<std::pair<std::string, std::vector<memgraph::query::AuthQuery::Privilege>>>;
-
-  explicit ScopedDatabaseUser(std::set<std::string, std::less<>> dbs)
-      : memgraph::query::QueryUserOrRole{"scoped", {}}, dbs_{std::move(dbs)} {}
-
-  bool IsAuthorized(const std::vector<memgraph::query::AuthQuery::Privilege> &privileges,
-                    std::optional<std::string_view> db_name, memgraph::query::UserPolicy * /*policy*/) const override {
-    if (db_name) asked_->emplace_back(std::string{*db_name}, privileges);
-    if (db_name && !dbs_.contains(*db_name)) return false;
-    return std::ranges::none_of(privileges, [this](auto privilege) { return denied_.contains(privilege); });
-  }
-
-  std::shared_ptr<QueryUserOrRole> clone() const override { return std::make_shared<ScopedDatabaseUser>(*this); }
-
-  std::vector<std::string> GetRolenames(std::optional<std::string> /*db_name*/) const override { return {}; }
-
-  bool CanImpersonate(const std::string & /*target*/, memgraph::query::UserPolicy * /*policy*/,
-                      std::optional<std::string_view> /*db_name*/) const override {
-    return false;
-  }
-
-  std::string GetDefaultDB() const override { return "memgraph"; }
-
-  std::set<std::string, std::less<>> dbs_;
-  std::set<memgraph::query::AuthQuery::Privilege> denied_;
-  std::shared_ptr<Asked> asked_ = std::make_shared<Asked>();
-};
 
 // Versioning flag on, no enterprise license.
 class VersioningNoLicenseTest : public VersioningInterpreterTest {
@@ -347,14 +316,14 @@ TEST_F(VersioningMgmtTest, ShowBranchesCountsMainsAndTheBranchsUnreleasedDeltasA
 // query, none aborts the server.
 TEST_F(VersioningGatedTest, BranchStatementsWithoutACurrentDatabaseAreRefused) {
   faker.interpreter.ResetDB();
-  for (const auto *query : {"SHOW BRANCH", "SHOW BRANCHES", "CREATE BRANCH x", "DROP BRANCH x"}) {
+  for (const auto *query : {"SHOW BRANCH", "SHOW BRANCHES", "CREATE BRANCH x", "DROP BRANCH x", "USE BRANCH x"}) {
     EXPECT_EQ(ThrownMessage([&] { faker.Interpret(query); }), "Database required for query execution.") << query;
   }
 }
 
 TEST_F(VersioningGatedTest, BranchQueriesAreRefusedInExplicitTransactions) {
   faker.Interpret("BEGIN");
-  for (const auto *query : {"SHOW BRANCHES", "CREATE BRANCH 'a'", "DROP BRANCH 'a'"}) {
+  for (const auto *query : {"SHOW BRANCHES", "CREATE BRANCH 'a'", "DROP BRANCH 'a'", "USE BRANCH 'a'"}) {
     EXPECT_THROW(faker.Interpret(query), memgraph::query::VersioningQueryInMulticommandTxException) << query;
   }
   faker.Interpret("ROLLBACK");
@@ -365,13 +334,13 @@ TEST_F(VersioningGatedTest, BranchQueriesAreRefusedInExplicitTransactions) {
 // refusal comes before any effect.
 TEST_F(VersioningGatedTest, BranchStatementsAreRefusedInAProcedure) {
   faker.Interpret("CREATE BRANCH b");
-  Attach(faker.interpreter.current_db_, "b");
+  faker.Interpret("USE BRANCH b");
   InterpreterFaker nested{&interpreter_context, db};
   // The nested faker installed its own checker, which dies with it.
   interpreter_context.auth_checker = &faker.auth_checker;
   nested.interpreter.MarkNested();
 
-  for (const auto *query : {"CREATE BRANCH z", "DROP BRANCH b", "SHOW BRANCHES", "SHOW BRANCH"}) {
+  for (const auto *query : {"CREATE BRANCH z", "DROP BRANCH b", "USE BRANCH main", "SHOW BRANCHES", "SHOW BRANCH"}) {
     EXPECT_EQ(ThrownMessage([&] { nested.Interpret(query); }), "Branch statements cannot run inside a procedure.")
         << query;
   }
@@ -382,7 +351,8 @@ TEST_F(VersioningGatedTest, BranchStatementsAreRefusedInAProcedure) {
 
 // A name that is not a plain identifier fails as a grammar error; for branch statements the message says to quote it.
 TEST_F(VersioningGatedTest, BranchNameThatIsNotAnIdentifierGetsAQuotingHint) {
-  for (const auto *query : {"SHOW BRANCH a-b", "show branch a.b", "SHOW BRANCH 007"}) {
+  for (const auto *query :
+       {"SHOW BRANCH a-b", "show branch a.b", "SHOW BRANCH 007", "USING BRANCH a-b MATCH (n) RETURN n"}) {
     EXPECT_THAT(ThrownMessage([&] { faker.Interpret(query); }),
                 ::testing::HasSubstr("quote it, for example 'my-branch' or `my-branch`."))
         << query;
@@ -424,8 +394,12 @@ TEST_F(VersioningInterpreterTest, FlagOffRefusesBeforeTheBranchPrivilege) {
   auto no_database = std::make_shared<ScopedDatabaseUser>(std::set<std::string, std::less<>>{});
   for (const auto &user : {denied, no_database}) {
     faker.interpreter.SetUser(user);
-    for (const auto *query :
-         {"SHOW BRANCH", "SHOW BRANCHES", "SHOW BRANCHES FOR DATABASE memgraph", "CREATE BRANCH c", "DROP BRANCH c"}) {
+    for (const auto *query : {"SHOW BRANCH",
+                              "SHOW BRANCHES",
+                              "SHOW BRANCHES FOR DATABASE memgraph",
+                              "CREATE BRANCH c",
+                              "DROP BRANCH c",
+                              "USE BRANCH b"}) {
       EXPECT_EQ(ThrownMessage([&] { faker.Interpret(query); }), GateMessage(GateError::kDisabled)) << query;
     }
   }
@@ -436,12 +410,22 @@ TEST_F(VersioningGatedTest, ShowAndUseBranchNameAMissingBranchUse) {
   auto user = std::make_shared<ScopedDatabaseUser>(std::set<std::string, std::less<>>{"memgraph"});
   user->denied_ = {memgraph::query::AuthQuery::Privilege::BRANCH_USE};
   faker.interpreter.SetUser(user);
-  for (const auto *query : {"SHOW BRANCH", "SHOW BRANCHES", "SHOW BRANCHES FOR DATABASE memgraph"}) {
+  for (const auto *query : {"SHOW BRANCH", "SHOW BRANCHES", "SHOW BRANCHES FOR DATABASE memgraph", "USE BRANCH b"}) {
     EXPECT_EQ(ThrownMessage([&] { faker.Interpret(query); }),
               "You are not authorized to execute this query on database \"memgraph\"! Missing privilege: BRANCH_USE. "
               "Ask your database administrator to grant it.")
         << query;
   }
+}
+
+// The privilege is checked before the gate's storage-mode row.
+TEST_F(VersioningGatedTest, UseBranchChecksBranchUseBeforeTheStorageMode) {
+  faker.Interpret("STORAGE MODE IN_MEMORY_ANALYTICAL");
+  auto user = std::make_shared<ScopedDatabaseUser>(std::set<std::string, std::less<>>{"memgraph"});
+  user->denied_ = {memgraph::query::AuthQuery::Privilege::BRANCH_USE};
+  faker.interpreter.SetUser(user);
+  EXPECT_THAT(ThrownMessage([&] { faker.Interpret("USE BRANCH b"); }),
+              ::testing::HasSubstr("Missing privilege: BRANCH_USE."));
 }
 
 // Without the database there is no branch privilege to name, so the denial stays the generic one.
@@ -593,6 +577,47 @@ TEST_F(VersioningNoLicenseTest, DropBranchWorksOnAnUnlicensedTenant) {
     EXPECT_EQ(ThrownMessage([&] { session.Interpret(std::string{"DROP BRANCH "} + name); }), "<no exception>") << name;
     EXPECT_FALSE(version_store->Exists(name)) << name;
   }
+}
+
+// Without a valid license a branch stays readable and USE BRANCH still moves, so a session on one is never stuck.
+TEST_F(VersioningGatedTest, WithoutLicenseBranchesAreReadOnly) {
+  faker.Interpret("CREATE (:V {id: 1})");
+  faker.Interpret("CREATE BRANCH 'keep'");
+  Fork("b");
+  faker.Interpret("CREATE (:V {id: 2})");
+
+  memgraph::license::global_license_checker.DisableTesting();
+  EXPECT_EQ(IntRows(faker, "MATCH (n:V) RETURN count(n)"), (Rows{{2}}));
+  EXPECT_EQ(ThrownMessage([&] { faker.Interpret("CREATE (:V {id: 3})"); }), GateMessage(GateError::kNoLicense));
+  faker.Interpret("USE BRANCH 'keep'");
+  faker.Interpret("USE BRANCH main");
+}
+
+// DROP moves the session to main only when the branch it removes is the session's own, by id: dropping another branch
+// leaves it where it is, and so does dropping a re-created branch of the name the session still holds a dropped one of.
+TEST_F(VersioningGatedTest, DropMovesTheSessionToMainOnlyWhenItRemovesTheSessionsOwnBranch) {
+  auto &current_db = faker.interpreter.current_db_;
+  Fork();
+  ASSERT_TRUE(db->version_store()->CreateBranch("other"));
+  faker.Interpret("DROP BRANCH other");
+  EXPECT_EQ(current_db.CurrentVersion(), "b");
+
+  // Prepared while 'b' is the session's live branch; another session drops and re-creates 'b' before the pull.
+  auto [stream, qid] = faker.Prepare("DROP BRANCH b");
+  const auto dropped = db->version_store()->DropBranch("b");
+  ASSERT_EQ(dropped.value(), memgraph::versioning::DropResult::kDropped);
+  EXPECT_EQ(dropped->id, current_db.branch()->info().id) << "DropBranch names the branch it removed";
+  ASSERT_TRUE(db->version_store()->CreateBranch("b"));
+  faker.Pull(&stream, {}, qid);
+  EXPECT_FALSE(db->version_store()->Exists("b"));
+  EXPECT_EQ(current_db.CurrentVersion(), "b") << "a gone branch never falls back to main";
+  EXPECT_EQ(ThrownMessage([&] { faker.Interpret("RETURN 1"); }),
+            "Branch 'b' no longer exists. Run USE BRANCH or USE DATABASE to continue.");
+  current_db.SetBranch(nullptr);
+
+  Fork("c");
+  faker.Interpret("DROP BRANCH c");
+  EXPECT_FALSE(current_db.CurrentVersion().has_value()) << "dropping its own branch moves the session to main";
 }
 
 // A broken main came up empty after a failed recovery; a branch forked from it would hide that.

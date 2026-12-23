@@ -52,7 +52,14 @@
 #include "versioning/version_store.hpp"
 #endif
 
+namespace memgraph::versioning {
+class Branch;
+}  // namespace memgraph::versioning
+
 namespace memgraph::query {
+
+// USING BRANCH: the branch one transaction opens on instead of the session's; engaged nullptr = main.
+using BranchOverride = std::optional<std::shared_ptr<versioning::Branch>>;
 
 class FineGrainedAuthChecker;
 struct CachedFineGrainedAuth;
@@ -263,6 +270,13 @@ struct QueryExtras {
   bool is_read{false};
 };
 
+#ifdef MG_ENTERPRISE
+// main is the way off a branch, so a switch to it needs database access only.
+inline void ExemptMainFromBranchUse(std::vector<AuthQuery::Privilege> &privileges, std::string_view target) {
+  if (target == versioning::kMainBranchName) std::erase(privileges, AuthQuery::Privilege::BRANCH_USE);
+}
+#endif
+
 struct CurrentDB {
   CurrentDB() = default;  // TODO: remove, we should always have an implicit default obtainable from somewhere
                           //       ATM: it is provided by the DatabaseAccess
@@ -276,10 +290,14 @@ struct CurrentDB {
   CurrentDB &operator=(CurrentDB const &) = delete;
 
   void SetupDatabaseTransaction(std::optional<storage::IsolationLevel> override_isolation_level, bool could_commit,
-                                storage::StorageAccessType acc_type = storage::StorageAccessType::WRITE);
+                                storage::StorageAccessType acc_type = storage::StorageAccessType::WRITE,
+                                BranchOverride target = std::nullopt);
   void CleanupDBTransaction(bool abort);
 
-  void SetCurrentDB(memgraph::dbms::DatabaseAccess new_db, bool in_explicit_db) {
+  // `branch` (engaged; nullptr = main) is the branch of `new_db` the session moves to, together with the database;
+  // nullopt keeps the session's branch, unless the database changes.
+  void SetCurrentDB(memgraph::dbms::DatabaseAccess new_db, bool in_explicit_db,
+                    [[maybe_unused]] BranchOverride branch = std::nullopt) {
     // Move the outgoing Accessor out of db_acc_ under the lock, then let it destruct AFTER the lock is
     // released (see db_acc_mutex_ for why: its dtor can block on a foreign GKInternals::mutex_).
     std::optional<memgraph::dbms::DatabaseAccess> old_db;
@@ -292,9 +310,9 @@ struct CurrentDB {
       // Called with the SAME db whenever a RUN "extra" field changes (RuntimeConfig::Configure): that is not a move,
       // the session keeps its branch state. Only a genuinely different database (compared by identity, not name) resets
       // it.
-      if (db_acc_ != new_db) {
+      if (db_acc_ != new_db || branch) {
         MG_ASSERT(!branch_ || !HasOpenAccessor(), "The session's branch cannot change under an open transaction.");
-        old_branch = std::exchange(branch_, nullptr);
+        old_branch = std::exchange(branch_, branch ? std::move(*branch) : nullptr);
         dropped_branch_.reset();
       }
 #endif
@@ -417,8 +435,20 @@ struct CurrentDB {
 
   // A branch dropped under the session (DROP BRANCH, replica demotion) never falls back to `main`: every
   // query throws here until the session switches.
-  // `on_replica` names the demotion as the cause.
+  // `on_replica` swaps the USE BRANCH hint, refused on a REPLICA, for USE DATABASE alone.
   void ThrowIfBranchGone(bool on_replica = false);
+
+  // The session is on a branch that no longer exists (or that was dropped and re-created under the same name).
+  bool BranchGone() const { return dropped_branch_ || (branch_ && branch_->dropped()); }
+
+  // Moves the session to `target` (a branch name, or main); a failure leaves it where it was. False when it already
+  // was there: a session whose branch was dropped is never on it, even when the name was reused.
+  bool UseBranch(versioning::VersionStore &version_store, std::string const &target);
+
+  // Attaches this fresh nested session (mgp_execute_query) to the branch of `outer`'s transaction. Throws
+  // QueryRuntimeException (nothing held) if the session's database is not the branch's main, or the branch was
+  // dropped.
+  void AttachBranchOf(versioning::BranchContext const &outer);
 
   // nullptr on `main`, and after a dropped branch was released.
   std::shared_ptr<versioning::Branch> const &branch() const { return branch_; }
@@ -550,9 +580,16 @@ class Interpreter final {
 
 #ifdef MG_ENTERPRISE
   void SetCurrentDB(std::string_view db_name, bool explicit_db);
-  void SetCurrentDB(memgraph::dbms::DatabaseAccess db_acc, bool in_explicit_db);
+  // `branch` (a name, or "main") is resolved in `db_acc` before the session moves; re-selecting the session's own
+  // branch keeps it, even a dropped one, so a re-created namesake is never followed. nullopt keeps the branch on the
+  // same database. Throws QueryRuntimeException, changing nothing, if the branch cannot be entered.
+  void SetCurrentDB(memgraph::dbms::DatabaseAccess db_acc, bool in_explicit_db,
+                    std::optional<std::string> const &branch = {});
 
-  void ResetDB() { current_db_.ResetDB(); }
+  void ResetDB() {
+    query_executions_.clear();  // Their prepared queries may hold the session's accessors or branch.
+    current_db_.ResetDB();
+  }
 
   void OnChangeCB(auto cb) { on_change_.emplace(cb); }
 #else
@@ -938,7 +975,8 @@ class Interpreter final {
   std::optional<std::function<void(std::string_view)>> on_change_{};
   void SetupInterpreterTransaction(const QueryExtras &extras);
   void SetupDatabaseTransaction(bool couldCommit,
-                                storage::StorageAccessType acc_type = storage::StorageAccessType::WRITE);
+                                storage::StorageAccessType acc_type = storage::StorageAccessType::WRITE,
+                                BranchOverride target = std::nullopt);
 };
 
 template <typename TStream>

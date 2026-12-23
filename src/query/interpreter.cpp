@@ -159,6 +159,7 @@
 #include "versioning/branch_engine.hpp"
 #include "versioning/branch_info.hpp"
 #include "versioning/branch_listing.hpp"
+#include "versioning/branch_stats.hpp"
 #include "versioning/gate.hpp"
 #include "versioning/refusals.hpp"
 #include "versioning/version_store.hpp"
@@ -241,7 +242,7 @@ std::unique_ptr<memgraph::storage::Storage::Accessor> OpenMainAccessor(
 // access
 void memgraph::query::CurrentDB::SetupDatabaseTransaction(
     std::optional<storage::IsolationLevel> override_isolation_level, bool could_commit,
-    storage::StorageAccessType acc_type) {
+    storage::StorageAccessType acc_type, [[maybe_unused]] BranchOverride target) {
   if (!db_acc_) {
     throw DatabaseContextRequiredException("Database required for the transaction setup.");
   }
@@ -250,12 +251,16 @@ void memgraph::query::CurrentDB::SetupDatabaseTransaction(
   const memory::DbArenaScope db_arena_scope{db_acc.get()};
   const auto timeout = memgraph::flags::run_time::GetStorageAccessTimeoutSec();
 #ifdef MG_ENTERPRISE
+  // BEGIN reaches here without Prepare's gate.
   if (CurrentVersion()) [[unlikely]] {
-    // BEGIN reaches here without Prepare's gate.
     ThrowIfBranchGone();
+  }
+  // A target dropped since Prepare resolved it is refused by Branch::Access.
+  auto *const branch = target ? target->get() : branch_.get();
+  if (branch) [[unlikely]] {
     // A UNIQUE branch access holds main's READ while it waits for the branch UNIQUE, which can stall a queued DDL on
     // main until the access timeout.
-    db_transactional_accessor_ = branch_->Access(acc_type, override_isolation_level, timeout);
+    db_transactional_accessor_ = branch->Access(acc_type, override_isolation_level, timeout);
   } else {
     db_transactional_accessor_ = OpenMainAccessor(db_acc, acc_type, override_isolation_level, timeout);
   }
@@ -268,7 +273,7 @@ void memgraph::query::CurrentDB::SetupDatabaseTransaction(
 
 #ifdef MG_ENTERPRISE
   // Branch writes are not collected: AFTER-commit triggers would adapt branch-native gids onto main's gid space.
-  could_commit = could_commit && !CurrentVersion();
+  could_commit = could_commit && !branch;
 #endif
   if (db_acc->trigger_store()->HasTriggers() && could_commit) {
     trigger_context_collector_.emplace(db_acc->trigger_store()->GetEventTypes());
@@ -288,11 +293,11 @@ void memgraph::query::CurrentDB::CleanupDBTransaction(bool abort) {
 
 #ifdef MG_ENTERPRISE
 void memgraph::query::CurrentDB::ThrowIfBranchGone(bool const on_replica) {
-  if (!dropped_branch_ && !(branch_ && branch_->dropped())) return;
+  if (!BranchGone()) return;
   std::string const name = dropped_branch_ ? *dropped_branch_ : branch_->name();
   // The session stays on the branch it attached to; a branch re-created under the same name is another one.
   const bool recreated = db_acc_ && (*db_acc_)->version_store() && (*db_acc_)->version_store()->Exists(name);
-  // A db-pinned session cannot USE DATABASE; only the client changing `db` gets it out.
+  // A db-pinned session cannot USE BRANCH or USE DATABASE; only the client changing `db` gets it out.
   if (in_explicit_db_) {
     if (recreated) {
       throw QueryRuntimeException(
@@ -304,7 +309,9 @@ void memgraph::query::CurrentDB::ThrowIfBranchGone(bool const on_replica) {
   }
   if (recreated) {
     throw QueryRuntimeException(
-        "Branch '{}' was dropped (a branch with the same name was created since). Run USE DATABASE to continue.", name);
+        "Branch '{0}' was dropped (a branch with the same name was created since). Run USE BRANCH {0} to use the new "
+        "one, or USE DATABASE to continue.",
+        name);
   }
   if (on_replica) {
     throw QueryRuntimeException(
@@ -312,7 +319,35 @@ void memgraph::query::CurrentDB::ThrowIfBranchGone(bool const on_replica) {
         "this instance is a REPLICA. Run USE DATABASE to continue.",
         name);
   }
-  throw QueryRuntimeException("Branch '{}' no longer exists. Run USE DATABASE to continue.", name);
+  throw QueryRuntimeException("Branch '{}' no longer exists. Run USE BRANCH or USE DATABASE to continue.", name);
+}
+
+bool memgraph::query::CurrentDB::UseBranch(versioning::VersionStore &version_store, std::string const &target) {
+  if (target == versioning::kMainBranchName) {
+    if (!CurrentVersion()) return false;
+    SetBranch(nullptr);
+    return true;
+  }
+  auto branch = version_store.Checkout(target);
+  if (!branch) throw QueryRuntimeException(branch.error());
+  // A dropped branch has left the store, so only the live branch of that name is the same object.
+  if (branch_ == *branch) return false;
+  // The old branch is kept until the new one is attached.
+  SetBranch(std::move(*branch));
+  return true;
+}
+
+void memgraph::query::CurrentDB::AttachBranchOf(versioning::BranchContext const &outer) {
+  MG_ASSERT(!branch_, "AttachBranchOf: session is already attached to a branch.");
+  // The nested session's database was looked up by name, which may name another database by now (dropped and created
+  // again while the procedure ran).
+  if (!db_acc_ || (*db_acc_)->storage() != &outer.main()) {
+    throw QueryRuntimeException("Database '{}' changed while the procedure ran.", outer.main().name());
+  }
+  if (outer.branch()->dropped()) {
+    throw QueryRuntimeException("Branch '{}' no longer exists.", outer.branch()->name());
+  }
+  SetBranch(outer.branch());
 }
 
 #endif
@@ -389,6 +424,7 @@ void ThrowIfRefusedOnBranch(BranchPolicy policy, bool using_schema_assert) {
     case BranchPolicy::kChangesEnumStore:
       throw QueryRuntimeException(std::string{versioning::kSchemaOnBranch});
     case BranchPolicy::kAllowed:
+    case BranchPolicy::kRunsOnMain:
       break;
   }
   if (using_schema_assert) throw QueryRuntimeException(std::string{versioning::kSchemaOnBranch});
@@ -4056,6 +4092,12 @@ void AccessorCompliance(PlanWrapper &plan, DbAccessor &dba) {
     if (dba.type() != storage::StorageAccessType::WRITE) {
       throw QueryRuntimeException("Accessor type {} and query type {} are misaligned!", dba.type(), rw_type);
     }
+#ifdef MG_ENTERPRISE
+    // The licence is read only on a branch, so writes on main pay nothing.
+    if (dba.branch_context() != nullptr && !license::global_license_checker.IsEnterpriseValidFast()) [[unlikely]] {
+      throw QueryRuntimeException("{}", versioning::GateErrorMessage(versioning::GateError::kNoLicense));
+    }
+#endif
   }
 }
 
@@ -8034,6 +8076,29 @@ PreparedQuery PrepareVersionQuery(ParsedQuery parsed_query, bool in_explicit_tra
                        .priority = utils::Priority::HIGH};
 }
 
+#ifdef MG_ENTERPRISE
+// The session's branch if `database` is the one it is on; nullptr on main or for another database.
+std::shared_ptr<versioning::Branch> BranchOnDatabase(const CurrentDB &current_db, const dbms::Database *database) {
+  if (current_db.branch() == nullptr || !current_db.db_acc_ || current_db.db_acc_->get() != database) return nullptr;
+  return current_db.branch();
+}
+
+// `main_names` (main's label or edge-type listing) plus the branch's names.
+auto WithBranchNames(auto main_names, std::shared_ptr<versioning::Branch> branch, bool labels) {
+  return [main_names = std::move(main_names), branch = std::move(branch), labels] {
+    auto [rows, result] = main_names();
+    std::vector<std::string> names;
+    names.reserve(rows.size());
+    for (auto const &row : rows) names.emplace_back(row[0].ValueString());
+    rows.clear();
+    for (auto &name : versioning::BranchNames(*branch, labels, std::move(names))) {
+      rows.push_back({TypedValue(name)});
+    }
+    return std::pair{std::move(rows), result};
+  };
+}
+
+#endif
 PreparedQuery PrepareDatabaseInfoQuery(ParsedQuery parsed_query, bool in_explicit_transaction, CurrentDB &current_db,
                                        InterpreterContext * /*interpreter_context*/) {
   if (in_explicit_transaction) {
@@ -8044,10 +8109,18 @@ PreparedQuery PrepareDatabaseInfoQuery(ParsedQuery parsed_query, bool in_explici
   std::vector<std::string> header;
   std::function<std::pair<std::vector<std::vector<TypedValue>>, QueryHandlerResult>()> handler;
   auto *database = current_db.db_acc_->get();
+#ifdef MG_ENTERPRISE
+  auto const &branch = current_db.branch();
+#endif
   switch (info_query->info_type_) {
     case DatabaseInfoQuery::InfoType::INDEX: {
       header = {"index type", "label", "property", "count"};
-      handler = [database] {
+      auto ts = storage::kLargestCommittedTimestamp;
+#ifdef MG_ENTERPRISE
+      // On a branch the MVCC index kinds as of the fork, as DUMP and the index procedures list them; counts are main's.
+      if (branch != nullptr) ts = branch->fork_ts();
+#endif
+      handler = [database, ts] {
         auto *storage = database->storage();
         constexpr std::string_view label_index_mark{"label"};
         constexpr std::string_view label_property_index_mark{"label+property"};
@@ -8066,7 +8139,6 @@ PreparedQuery PrepareDatabaseInfoQuery(ParsedQuery parsed_query, bool in_explici
                        ai->edge_property_ && ai->vertex_property_ && ai->text_ && ai->text_edge_ && ai->point_ &&
                        ai->vector_ && ai->vector_edge_,
                    "DatabaseInfoQuery (INDEX) called with partially-constructed ActiveIndices");
-        auto const ts = storage::kLargestCommittedTimestamp;
         storage::IndicesInfo const info{
             .label = ai->label_->ListIndices(ts),
             .label_properties = ai->label_properties_->ListIndices(ts),
@@ -8211,7 +8283,7 @@ PreparedQuery PrepareDatabaseInfoQuery(ParsedQuery parsed_query, bool in_explici
     case DatabaseInfoQuery::InfoType::CONSTRAINT: {
       header = {"constraint type", "label", "properties", "data_type"};
 #ifdef MG_ENTERPRISE
-      if (current_db.branch() != nullptr) {
+      if (branch != nullptr) {
         // A branch has no constraints in v1; the storage below is main's.
         handler = [] { return std::pair{std::vector<std::vector<TypedValue>>{}, QueryHandlerResult::COMMIT}; };
         break;
@@ -8273,6 +8345,9 @@ PreparedQuery PrepareDatabaseInfoQuery(ParsedQuery parsed_query, bool in_explici
         return std::pair{results, QueryHandlerResult::COMMIT};
       };
 
+#ifdef MG_ENTERPRISE
+      if (branch != nullptr) handler = WithBranchNames(std::move(handler), branch, /*labels=*/false);
+#endif
       break;
     }
     case DatabaseInfoQuery::InfoType::NODE_LABELS: {
@@ -8293,6 +8368,9 @@ PreparedQuery PrepareDatabaseInfoQuery(ParsedQuery parsed_query, bool in_explici
         return std::pair{results, QueryHandlerResult::COMMIT};
       };
 
+#ifdef MG_ENTERPRISE
+      if (branch != nullptr) handler = WithBranchNames(std::move(handler), branch, /*labels=*/true);
+#endif
       break;
     }
     case DatabaseInfoQuery::InfoType::METRICS: {
@@ -8402,6 +8480,28 @@ PreparedQuery PrepareDatabaseInfoQuery(ParsedQuery parsed_query, bool in_explici
       .rw_type = RWType::NONE};
 }
 
+#ifdef MG_ENTERPRISE
+// The counts, average degree and unreleased deltas are the branch's; a `branch` row names the branch. Memory, disk and
+// isolation figures stay the database's.
+std::vector<std::vector<TypedValue>> BranchStorageInfoRows(std::vector<std::vector<TypedValue>> rows,
+                                                           const std::shared_ptr<versioning::Branch> &branch) {
+  auto const counts = versioning::BranchStorageInfo(*branch, flags::run_time::GetStorageAccessTimeoutSec());
+  for (auto &row : rows) {
+    if (auto const &key = row[0].ValueString(); key == "vertex_count") {
+      row[1] = TypedValue(static_cast<int64_t>(counts.vertices));
+    } else if (key == "edge_count") {
+      row[1] = TypedValue(static_cast<int64_t>(counts.edges));
+    } else if (key == "unreleased_delta_objects") {
+      row[1] = TypedValue(static_cast<int64_t>(counts.unreleased_deltas));
+    } else if (key == "average_degree") {
+      row[1] = TypedValue(counts.average_degree);
+    }
+  }
+  rows.push_back({TypedValue("branch"), TypedValue(std::string{branch->name()})});
+  return rows;
+}
+
+#endif
 PreparedQuery PrepareSystemInfoQuery(ParsedQuery parsed_query, bool in_explicit_transaction, CurrentDB &current_db,
                                      std::optional<storage::IsolationLevel> interpreter_isolation_level,
                                      std::optional<storage::IsolationLevel> next_transaction_isolation_level,
@@ -8489,6 +8589,9 @@ PreparedQuery PrepareSystemInfoQuery(ParsedQuery parsed_query, bool in_explicit_
       auto database = resolve_database();
 
       if (database) {
+#ifdef MG_ENTERPRISE
+        auto branch = BranchOnDatabase(current_db, database->get());
+#endif
         handler = [db_acc = std::move(
                        *database)] mutable -> std::pair<std::vector<std::vector<TypedValue>>, QueryHandlerResult> {
           auto *db = db_acc.get();
@@ -8526,6 +8629,14 @@ PreparedQuery PrepareSystemInfoQuery(ParsedQuery parsed_query, bool in_explicit_
           };
           return std::pair{results, QueryHandlerResult::NOTHING};
         };
+#ifdef MG_ENTERPRISE
+        if (branch != nullptr) [[unlikely]] {
+          handler = [main_info = std::move(handler), branch = std::move(branch)] {
+            auto [rows, result] = main_info();
+            return std::pair{BranchStorageInfoRows(std::move(rows), branch), result};
+          };
+        }
+#endif
       } else {
         handler = [interpreter_isolation_level, next_transaction_isolation_level] {
           metrics::Metrics().global.show_storage_info->Increment();
@@ -9016,6 +9127,7 @@ PreparedQuery PrepareMultiDatabaseQuery(ParsedQuery parsed_query, InterpreterCon
   auto *db_handler = interpreter_context->dbms_handler;
 
   const bool is_replica = interpreter_context->repl_state->ReadLock()->IsReplica();
+  const bool versioning_enabled = db_handler->default_config().experimental_versioning;
 
   switch (query->action_) {
     case MultiDatabaseQuery::Action::CREATE: {
@@ -9023,6 +9135,9 @@ PreparedQuery PrepareMultiDatabaseQuery(ParsedQuery parsed_query, InterpreterCon
         throw QueryException("Query forbidden on the replica!");
       }
       if (!utils::IsValidObjectName(query->db_name_)) throw QueryRuntimeException(kInvalidDatabaseNameMsg);
+      if (const auto valid = versioning::ValidateDatabaseName(query->db_name_, versioning_enabled); !valid) {
+        throw QueryRuntimeException("{}", valid.error());
+      }
       return PreparedQuery{
           .header = {"STATUS"},
           .privileges = std::move(parsed_query.required_privileges),
@@ -9151,6 +9266,9 @@ PreparedQuery PrepareMultiDatabaseQuery(ParsedQuery parsed_query, InterpreterCon
         throw QueryException("New database name is required for RENAME DATABASE query.");
       }
       if (!utils::IsValidObjectName(*query->new_db_name_)) throw QueryRuntimeException(kInvalidDatabaseNameMsg);
+      if (const auto valid = versioning::ValidateDatabaseName(*query->new_db_name_, versioning_enabled); !valid) {
+        throw QueryRuntimeException("{}", valid.error());
+      }
 
       return PreparedQuery{
           .header = {"STATUS"},
@@ -9444,22 +9562,92 @@ PreparedQuery PrepareCreateBranchQuery(ParsedQuery parsed_query, std::string nam
       .rw_type = RWType::W};
 }
 
-PreparedQuery PrepareDropBranchQuery(ParsedQuery parsed_query, std::string name,
+PreparedQuery PrepareDropBranchQuery(ParsedQuery parsed_query, std::string name, CurrentDB &current_db,
                                      versioning::VersionStore &version_store) {
   return PreparedQuery{
       .header = {},
       .privileges = std::move(parsed_query.required_privileges),
-      .query_handler = [&version_store, name = std::move(name)](
+      .query_handler = [&version_store, &current_db, name = std::move(name)](
                            AnyStream * /*stream*/, std::optional<int> /*n*/) -> std::optional<QueryHandlerResult> {
         const auto dropped = version_store.DropBranch(name);
         if (!dropped) throw QueryRuntimeException("{}", dropped.error());
         if (*dropped == versioning::DropResult::kNotFound) {
           throw QueryRuntimeException("Branch '{}' does not exist.", name);
         }
+        // The session's own branch moves it to main, by id: a session still holding an earlier, dropped branch of this
+        // name stays on it. A client-pinned session never falls back to main; its next query reports the dropped
+        // branch.
+        if (current_db.branch() && current_db.branch()->info().id == dropped->id && !current_db.in_explicit_db_) {
+          current_db.SetBranch(nullptr);
+        }
         return QueryHandlerResult::COMMIT;
       },
       // A registry operation, not a graph write: droppable on an unlicensed tenant too.
       .rw_type = RWType::NONE};
+}
+
+PreparedQuery PrepareUseBranchQuery(ParsedQuery parsed_query, std::string target, CurrentDB &current_db,
+                                    versioning::VersionStore &version_store) {
+  if (current_db.in_explicit_db_) {
+    throw QueryException("Branch switching is prohibited if the session explicitly defines the database.");
+  }
+  return PreparedQuery{
+      .header = {"STATUS"},
+      .privileges = std::move(parsed_query.required_privileges),
+      .query_handler = [&version_store,
+                        &current_db,
+                        target = std::move(target),
+                        pull_plan = std::shared_ptr<PullPlanVector>(nullptr)](
+                           AnyStream *stream, std::optional<int> n) mutable -> std::optional<QueryHandlerResult> {
+        if (!pull_plan) {
+          const bool moved = current_db.UseBranch(version_store, target);
+          std::vector<std::vector<TypedValue>> rows;
+          rows.push_back({TypedValue(fmt::format("{} branch {}", moved ? "Using" : "Already using", target))});
+          pull_plan = std::make_shared<PullPlanVector>(std::move(rows));
+        }
+        if (pull_plan->Pull(stream, n)) return QueryHandlerResult::COMMIT;
+        return std::nullopt;
+      },
+      .rw_type = RWType::NONE};
+}
+
+// A branch name is an Expression, because the AST is cached.
+std::optional<std::string> EvaluateBranchName(Expression *name, ParsedQuery const &parsed_query) {
+  EvaluationContext evaluation_context;
+  evaluation_context.timestamp = QueryTimestamp();
+  evaluation_context.parameters = parsed_query.parameters;
+  auto evaluator = PrimitiveLiteralExpressionEvaluator{evaluation_context};
+  return GetOptionalStringValue(name, evaluator);
+}
+
+// USING BRANCH runs only as an autocommit query (a transaction binds one storage engine when it begins). BRANCH_USE is
+// checked before the target is looked up, so a refusal cannot reveal which branches exist. nullptr is main.
+std::shared_ptr<versioning::Branch> ResolveUsingBranch(Expression *branch_target, ParsedQuery &parsed_query,
+                                                       InterpreterContext *interpreter_context, CurrentDB &current_db,
+                                                       Interpreter &interpreter, bool in_explicit_transaction) {
+  if (in_explicit_transaction) {
+    throw QueryRuntimeException("USING BRANCH is not allowed inside an explicit transaction.");
+  }
+  if (!current_db.db_acc_) throw DatabaseContextRequiredException("Database required for query execution.");
+  ThrowIfVersioningDisabled((*current_db.db_acc_)->config());
+
+  auto name = EvaluateBranchName(branch_target, parsed_query);
+  DMG_ASSERT(name, "The grammar requires a branch name");
+
+  // The extractor cannot see the target, so the privilege it added is checked here against it.
+  std::vector<AuthQuery::Privilege> privileges{AuthQuery::Privilege::BRANCH_USE};
+  ExemptMainFromBranchUse(privileges, *name);
+  interpreter.CheckBranchAuthorized(privileges, std::string{(*current_db.db_acc_)->name()});
+  ExemptMainFromBranchUse(parsed_query.required_privileges, *name);
+
+  if (*name != versioning::kMainBranchName) {
+    ThrowIfRefusedOnBranch(parsed_query.query->Traits().branch, parsed_query.using_schema_assert);
+  }
+  auto &store = RequireBranchStore(versioning::GateOperation::kObserve, interpreter_context, *current_db.db_acc_);
+  if (*name == versioning::kMainBranchName) return nullptr;
+  auto branch = store.Checkout(*name);
+  if (!branch) throw QueryRuntimeException(branch.error());
+  return std::move(*branch);
 }
 }  // namespace
 
@@ -9476,6 +9664,11 @@ PreparedQuery PrepareVersioningQuery(ParsedQuery parsed_query, InterpreterContex
   ThrowIfVersioningDisabled(current_db.db_acc_ ? (*current_db.db_acc_)->config()
                                                : interpreter_context->dbms_handler->default_config());
 
+  auto name = EvaluateBranchName(query->name_, parsed_query);
+
+  if (query->action_ == VersioningQuery::Action::USE_BRANCH && name) {
+    ExemptMainFromBranchUse(parsed_query.required_privileges, *name);
+  }
   // Before the rest of the gate and the database lookup, so a refusal reveals neither the setup nor whether a database
   // exists.
   interpreter.CheckBranchAuthorized(
@@ -9497,11 +9690,6 @@ PreparedQuery PrepareVersioningQuery(ParsedQuery parsed_query, InterpreterContex
 
   auto db_acc = *current_db.db_acc_;
   auto &version_store = RequireBranchStore(GateOperationFor(query->action_), interpreter_context, db_acc);
-  EvaluationContext evaluation_context;
-  evaluation_context.timestamp = QueryTimestamp();
-  evaluation_context.parameters = parsed_query.parameters;
-  auto evaluator = PrimitiveLiteralExpressionEvaluator{evaluation_context};
-  auto name = GetOptionalStringValue(query->name_, evaluator);
   switch (query->action_) {
     case VersioningQuery::Action::SHOW_BRANCH:
       return PrepareShowBranchQuery(
@@ -9515,7 +9703,10 @@ PreparedQuery PrepareVersioningQuery(ParsedQuery parsed_query, InterpreterContex
           std::move(parsed_query), std::move(*name), std::move(db_acc), interpreter_context, &version_store);
     case VersioningQuery::Action::DROP_BRANCH:
       DMG_ASSERT(name, "The grammar requires a branch name");
-      return PrepareDropBranchQuery(std::move(parsed_query), std::move(*name), version_store);
+      return PrepareDropBranchQuery(std::move(parsed_query), std::move(*name), current_db, version_store);
+    case VersioningQuery::Action::USE_BRANCH:
+      DMG_ASSERT(name, "The grammar requires a branch name");
+      return PrepareUseBranchQuery(std::move(parsed_query), std::move(*name), current_db, version_store);
   }
   LOG_FATAL("Should not get here -- unknown VersioningQuery action!");
 }
@@ -9547,7 +9738,10 @@ PreparedQuery PrepareUseDatabaseQuery(ParsedQuery parsed_query, CurrentDB &curre
         try {
           if (current_db.db_acc_ && db_name == current_db.db_acc_->get()->name()) {
             if (on_change) (*on_change)(db_name);  // Still an explicit choice of database
-            res = "Already using " + db_name;
+            // On a REPLICA USE BRANCH is refused, so this is the way off a gone branch.
+            const bool leaves_branch = current_db.BranchGone();
+            if (leaves_branch) current_db.SetBranch(nullptr);
+            res = (leaves_branch ? "Using " : "Already using ") + db_name;
           } else {
             auto tmp = db_handler->Get(db_name);
             if (on_change) (*on_change)(db_name);  // Will trow if cb fails
@@ -10953,13 +11147,23 @@ void Interpreter::SetCurrentDB(std::string_view db_name, bool in_explicit_db) {
   SetCurrentDB(interpreter_context_->dbms_handler->Get(db_name), in_explicit_db);
 }
 
-void Interpreter::SetCurrentDB(memgraph::dbms::DatabaseAccess db_acc, bool in_explicit_db) {
+void Interpreter::SetCurrentDB(memgraph::dbms::DatabaseAccess db_acc, bool in_explicit_db,
+                               std::optional<std::string> const &branch) {
+  BranchOverride target;
+  if (branch && *branch == versioning::kMainBranchName) {
+    target = nullptr;
+  } else if (branch && !(current_db_.db_acc_ == db_acc && current_db_.CurrentVersion() == *branch)) {
+    auto checkout =
+        RequireBranchStore(versioning::GateOperation::kObserve, interpreter_context_, db_acc).Checkout(*branch);
+    if (!checkout) throw QueryRuntimeException(checkout.error());
+    target = std::move(*checkout);
+  }
   // The swap may drop the last gatekeeper pin of a dropped database, so abort a leftover autocommit
   // transaction first (same ordering as Prepare).
   if (current_db_.db_transactional_accessor_) {
     AbortCommand(nullptr);
   }
-  current_db_.SetCurrentDB(std::move(db_acc), in_explicit_db);
+  current_db_.SetCurrentDB(std::move(db_acc), in_explicit_db, std::move(target));
 }
 #else
 // Default database only
@@ -11156,15 +11360,24 @@ Interpreter::PrepareResult Interpreter::Prepare(ParseRes parse_res, UserParamete
   // Load parquet uses thread safe allocator that's why it is being checked here
   bool has_load_parquet{false};
   bool parallel_execution{false};
+  // The query whose USING directives apply: the query itself, or the one PROFILE or EXPLAIN wraps.
+  const CypherQuery *directives_of = cypher_query;
 
   if (cypher_query) {
     auto clauses = cypher_query->single_query_->clauses_;
     has_load_parquet =
         std::ranges::any_of(clauses, [](const auto *clause) { return clause->GetTypeInfo() == LoadParquet::kType; });
-    parallel_execution = cypher_query->pre_query_directives_.parallel_execution_;
   } else if (const auto *profile = utils::Downcast<ProfileQuery>(parsed_query.query)) {
-    parallel_execution = profile->cypher_query_->pre_query_directives_.parallel_execution_;
+    directives_of = profile->cypher_query_;
   }
+  // EXPLAIN only plans, so its PARALLEL EXECUTION needs no license.
+  if (directives_of) {
+    parallel_execution = directives_of->pre_query_directives_.parallel_execution_;
+  } else if (const auto *explain = utils::Downcast<ExplainQuery>(parsed_query.query)) {
+    directives_of = explain->cypher_query_;
+  }
+  // NOLINTNEXTLINE(misc-const-correctness): only the MG_ENTERPRISE build evaluates it
+  Expression *branch_target = directives_of ? directives_of->pre_query_directives_.branch_target_ : nullptr;
 
   if (parallel_execution) {
 #ifdef MG_ENTERPRISE
@@ -11203,16 +11416,44 @@ Interpreter::PrepareResult Interpreter::Prepare(ParseRes parse_res, UserParamete
 
     query_execution->summary["parsing_time"] = parse_info.parsing_time;
     query_execution->query_string = parse_info.parsed_query.query_string;
+    // Resolved before parsed_query is moved into a Prepare*Query helper, which may free the AST.
+    BranchOverride using_branch;
 #ifdef MG_ENTERPRISE
-    // USE DATABASE is how a session leaves a branch that is gone.
-    if (current_db_.CurrentVersion() && !utils::Downcast<UseDatabaseQuery>(parsed_query.query)) [[unlikely]] {
-      current_db_.ThrowIfBranchGone(interpreter_context_->repl_state->ReadLock()->IsReplica());
-      ThrowIfRefusedOnBranch(parsed_query.query->Traits().branch, parsed_query.using_schema_assert);
+    if (current_db_.CurrentVersion()) [[unlikely]] {
+      const auto traits = parsed_query.query->Traits();
+      // A db-pinned session can run neither statement that leaves a gone branch. The replication lock is only needed
+      // for the error.
+      if (current_db_.BranchGone() && (current_db_.in_explicit_db_ || !traits.usable_on_gone_branch)) {
+        current_db_.ThrowIfBranchGone(interpreter_context_->repl_state->ReadLock()->IsReplica());
+      }
+      const auto branch_policy = traits.branch;
+      // A db-pinned session cannot USE BRANCH, so its attach is checked again here; USE BRANCH is checked once.
+      if (current_db_.in_explicit_db_ && current_db_.db_acc_) {
+        CheckBranchAuthorized({AuthQuery::Privilege::BRANCH_USE}, std::string{(*current_db_.db_acc_)->name()});
+      }
+      // Under USING BRANCH the query's target decides (below).
+      if (branch_target == nullptr) ThrowIfRefusedOnBranch(branch_policy, parsed_query.using_schema_assert);
+      if (branch_policy == BranchPolicy::kRunsOnMain) {
+        query_execution->notifications.emplace_back(
+            SeverityLevel::INFO,
+            NotificationCode::RAN_ON_MAIN_FROM_BRANCH,
+            fmt::format("This statement ran on main, not on branch '{}'.", *current_db_.CurrentVersion()),
+            "Snapshots, memory and the data directory belong to the whole database (main), not to the "
+            "branch; the global isolation level also applies to branch transactions started after it.");
+      }
     }
-    // A procedure's caller holds an accessor, and CREATE BRANCH would wait for storage access of its own.
-    if (nested_ && utils::Downcast<VersioningQuery>(parsed_query.query)) [[unlikely]] {
-      throw QueryRuntimeException("Branch statements cannot run inside a procedure.");
+    // A procedure's caller holds an accessor: CREATE BRANCH would wait for storage access of its own, and a USING
+    // BRANCH target cannot be attached under it.
+    if (nested_ && (branch_target != nullptr || utils::Downcast<VersioningQuery>(parsed_query.query))) [[unlikely]] {
+      throw QueryRuntimeException("{} cannot run inside a procedure.",
+                                  branch_target != nullptr ? "USING BRANCH" : "Branch statements");
     }
+    if (branch_target != nullptr) [[unlikely]] {
+      using_branch = ResolveUsingBranch(
+          branch_target, parsed_query, interpreter_context_, current_db_, *this, in_explicit_transaction_);
+    }
+#else
+    if (branch_target != nullptr) throw EnterpriseOnlyException();
 #endif
     memgraph::logging::EmitSessionTraceEvent("Query parsing time: {}", parse_info.parsing_time);
 
@@ -11362,7 +11603,8 @@ Interpreter::PrepareResult Interpreter::Prepare(ParseRes parse_res, UserParamete
           SetNextTransactionIsolationLevel(*transaction_requirements.isolation_override);
         }
         SetupDatabaseTransaction(transaction_requirements.could_commit,
-                                 ToStorageAccessType(*transaction_requirements.access));
+                                 ToStorageAccessType(*transaction_requirements.access),
+                                 std::move(using_branch));
 
         // SET STORAGE MODE can land between the unlocked read of `storage_mode` and the accessor
         // taking its hold, leaving the access type chosen for a mode no longer in force: an index
@@ -11855,8 +12097,9 @@ void Interpreter::CheckBranchAuthorized(std::vector<AuthQuery::Privilege> const 
 }
 #endif
 
-void Interpreter::SetupDatabaseTransaction(bool couldCommit, storage::StorageAccessType acc_type) {
-  current_db_.SetupDatabaseTransaction(GetIsolationLevelOverride(), couldCommit, acc_type);
+void Interpreter::SetupDatabaseTransaction(bool couldCommit, storage::StorageAccessType acc_type,
+                                           BranchOverride target) {
+  current_db_.SetupDatabaseTransaction(GetIsolationLevelOverride(), couldCommit, acc_type, std::move(target));
 }
 
 void Interpreter::SetupInterpreterTransaction(const QueryExtras &extras) {
@@ -12453,6 +12696,13 @@ void Interpreter::Commit() {
   if (!is_main && !curr_txn->deltas.empty()) {
     throw QueryException("Cannot commit because instance is not main anymore.");
   }
+#ifdef MG_ENTERPRISE
+  // Writes on a branch dropped meanwhile would be discarded with it; best effort, a drop right after still discards.
+  if (curr_txn->branch_ctx && curr_txn->branch_ctx->branch()->dropped() && !curr_txn->deltas.empty()) {
+    throw QueryException("Branch '{}' was dropped; the transaction cannot be committed.",
+                         curr_txn->branch_ctx->branch()->name());
+  }
+#endif
   auto maybe_commit_error =
       current_db_.db_transactional_accessor_->PrepareForCommitPhase(make_commit_arg(is_main, *current_db_.db_acc_));
   // Proactively unlock repl_state

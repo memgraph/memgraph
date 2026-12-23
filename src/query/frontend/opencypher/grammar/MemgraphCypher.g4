@@ -419,9 +419,11 @@ foreach :  FOREACH '(' variable IN expression '|' updateClause+  ')' ;
 
 preQueryDirectives: USING preQueryDirective ( ',' preQueryDirective )* ;
 
-preQueryDirective: hopsLimit | indexHints  | periodicCommit  | parallelExecution ;
+preQueryDirective: hopsLimit | indexHints  | periodicCommit  | parallelExecution | branchDirective ;
 
 hopsLimit: HOPS LIMIT literal ;
+
+branchDirective : BRANCH branchName ;
 
 indexHints: INDEX indexHint ( ',' indexHint )* ;
 
@@ -862,6 +864,7 @@ resumeDatabase : RESUME DATABASE databaseName ;
 
 versioningQuery : createBranch
                 | dropBranch
+                | useBranch
                 | showBranch
                 | showBranches
                 ;
@@ -873,6 +876,8 @@ branchName : symbolicName
 createBranch : CREATE BRANCH branchName ;
 
 dropBranch : DROP BRANCH branchName ;
+
+useBranch : USE BRANCH branchName ;
 
 showBranch : SHOW BRANCH ( branchName )? ;
 

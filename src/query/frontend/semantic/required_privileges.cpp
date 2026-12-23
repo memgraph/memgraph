@@ -99,6 +99,9 @@ class PrivilegeExtractor : public QueryVisitor<void>, public HierarchicalTreeVis
     if (query.pre_query_directives_.parallel_execution_) {
       AddPrivilege(AuthQuery::Privilege::PARALLEL_EXECUTION);
     }
+    if (query.pre_query_directives_.branch_target_ != nullptr) {
+      AddPrivilege(AuthQuery::Privilege::BRANCH_USE);
+    }
     query.single_query_->Accept(*this);
     for (auto *cypher_union : query.cypher_unions_) {
       cypher_union->Accept(*this);
@@ -180,6 +183,7 @@ class PrivilegeExtractor : public QueryVisitor<void>, public HierarchicalTreeVis
       case VersioningQuery::Action::DROP_BRANCH:
         AddPrivilege(AuthQuery::Privilege::BRANCH_EDIT);
         break;
+      case VersioningQuery::Action::USE_BRANCH:
       case VersioningQuery::Action::SHOW_BRANCH:
       case VersioningQuery::Action::SHOW_BRANCHES:
         AddPrivilege(AuthQuery::Privilege::BRANCH_USE);

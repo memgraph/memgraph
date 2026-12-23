@@ -342,18 +342,29 @@ TEST(QueryStorageAccess, EveryQueryStatesWhatItNeeds) {
   Declares<DumpQuery>(FixedAccess{.access = kRead}, true);
   Declares<ReplicationQuery>(NoAccess{}, false);
   Declares<ReplicationInfoQuery>(NoAccess{}, false);
-  Declares<LockPathQuery>(NoAccess{}, false);
-  Declares<FreeMemoryQuery>(NoAccess{}, false);
+  Declares<LockPathQuery>(NoAccess{}, false, BranchPolicy::kRunsOnMain);
+  Declares<FreeMemoryQuery>(NoAccess{}, false, BranchPolicy::kRunsOnMain);
   DeclaresWithAction<TriggerQuery>(
       TriggerQuery::Action::CREATE_TRIGGER, FixedAccess{.access = kRead}, true, BranchPolicy::kRefusedOnBranch);
   DeclaresWithAction<TriggerQuery>(
       TriggerQuery::Action::DROP_TRIGGER, NoAccess{}, true, BranchPolicy::kRefusedOnBranch);
   DeclaresWithAction<TriggerQuery>(TriggerQuery::Action::SHOW_TRIGGERS, NoAccess{}, true);
-  Declares<IsolationLevelQuery>(NoAccess{}, true);
-  Declares<CreateSnapshotQuery>(NoAccess{}, true);
+  for (auto const scope : {IsolationLevelQuery::IsolationLevelScope::GLOBAL,
+                           IsolationLevelQuery::IsolationLevelScope::SESSION,
+                           IsolationLevelQuery::IsolationLevelScope::NEXT}) {
+    AstStorage storage;
+    auto *query = storage.Create<IsolationLevelQuery>();
+    query->isolation_level_scope_ = scope;
+    Check(
+        NoAccess{},
+        true,
+        scope == IsolationLevelQuery::IsolationLevelScope::GLOBAL ? BranchPolicy::kRunsOnMain : BranchPolicy::kAllowed,
+        *query);
+  }
+  Declares<CreateSnapshotQuery>(NoAccess{}, true, BranchPolicy::kRunsOnMain);
   Declares<RecoverSnapshotQuery>(FixedAccess{.access = kUnique}, true, BranchPolicy::kReplacesBranchData);
-  Declares<ShowSnapshotsQuery>(NoAccess{}, true);
-  Declares<ShowNextSnapshotQuery>(NoAccess{}, true);
+  Declares<ShowSnapshotsQuery>(NoAccess{}, true, BranchPolicy::kRunsOnMain);
+  Declares<ShowNextSnapshotQuery>(NoAccess{}, true, BranchPolicy::kRunsOnMain);
   DeclaresWithAction<StreamQuery>(StreamQuery::Action::CREATE_STREAM, NoAccess{}, true, BranchPolicy::kRefusedOnBranch);
   DeclaresWithAction<StreamQuery>(StreamQuery::Action::SHOW_STREAMS, NoAccess{}, true);
   Declares<SettingQuery>(NoAccess{}, false);
@@ -398,7 +409,8 @@ TEST(QueryStorageAccess, EveryQueryStatesWhatItNeeds) {
   for (auto const action : {VersioningQuery::Action::SHOW_BRANCH,
                             VersioningQuery::Action::SHOW_BRANCHES,
                             VersioningQuery::Action::CREATE_BRANCH,
-                            VersioningQuery::Action::DROP_BRANCH}) {
+                            VersioningQuery::Action::DROP_BRANCH,
+                            VersioningQuery::Action::USE_BRANCH}) {
     DeclaresWithAction<VersioningQuery>(action, NoAccess{}, action == VersioningQuery::Action::CREATE_BRANCH);
   }
 

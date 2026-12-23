@@ -933,7 +933,14 @@ TEST_F(InterpreterTest, UserWithAMemoryQuotaStillSkipsTheTransaction) {
 #ifndef MG_ENTERPRISE
 // Graph Versioning is enterprise-only: community parses the branch statements and refuses to run them.
 TEST_F(InterpreterTest, BranchQueriesAreEnterpriseOnly) {
-  for (auto const *query : {"CREATE BRANCH feature", "DROP BRANCH feature", "SHOW BRANCH"}) {
+  for (auto const *query : {"CREATE BRANCH feature",
+                            "DROP BRANCH feature",
+                            "SHOW BRANCH",
+                            "USE BRANCH feature",
+                            "USE BRANCH main",
+                            "USING BRANCH feature MATCH (n) RETURN n",
+                            "EXPLAIN USING BRANCH main RETURN 1",
+                            "PROFILE USING BRANCH 'feature' CREATE ()"}) {
     SCOPED_TRACE(query);
     EXPECT_THROW(Interpret(query), memgraph::query::EnterpriseOnlyException);
   }

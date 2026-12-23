@@ -46,6 +46,14 @@ using CoreFactory =
 
 enum class DropResult : uint8_t { kDropped, kNotFound };
 
+// What DropBranch did; `id` is the dropped branch's, since the name can be re-created under a new id at once.
+struct Dropped {
+  DropResult result;
+  uint64_t id{0};
+
+  friend bool operator==(Dropped const &dropped, DropResult result) { return dropped.result == result; }
+};
+
 // A registered branch and the resources it owns: fork pin, directory and core. Shared by the VersionStore and every
 // holder (Checkout); the last owner destroys it, tearing down the core, releasing the pin and, if the branch was
 // dropped, removing its directory.
@@ -190,7 +198,7 @@ class VersionStore {
   // Drops `name` at once, whoever holds it, and releases its fork pin. Transactions already open on it keep working
   // (each holds its own pin reference); the directory goes with the last holder. A ledger write failure drops nothing;
   // a crash before directory removal leaves it behind, its id never reused.
-  std::expected<DropResult, std::string> DropBranch(std::string_view name);
+  std::expected<Dropped, std::string> DropBranch(std::string_view name);
 
   std::optional<Listing> Get(std::string_view name) const;
 
