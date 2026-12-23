@@ -883,15 +883,17 @@ BranchContext::DetachDelete(std::vector<storage::VertexAccessor *> nodes, std::v
     std::vector<storage::EdgeAccessor> claimed;
     auto overlay = PrepareBaseVertexDelete(node, detach, explicit_edges, claimed);
     if (!overlay) return std::unexpected{overlay.error()};
-    for (auto &edge : claimed) base_edges.emplace(edge.Gid(), std::move(edge));
+    for (auto &edge : claimed) base_edges.emplace(edge.Gid(), edge);
     deleted_base_vertices.push_back(node.Gid());
-    node = std::move(*overlay);
+    node = *overlay;
   }
   // Only once no node is refused, and before the stock delete marks anything (the filter comes first).
   for (auto const gid : deleted_base_vertices) core().change_filters().RecordVertexDeleted(gid);
 
   std::vector<storage::VertexAccessor *> node_ptrs;
   std::vector<storage::EdgeAccessor *> edge_ptrs;
+  node_ptrs.reserve(local_nodes.size());
+  edge_ptrs.reserve(local_edges.size());
   for (auto &node : local_nodes) node_ptrs.push_back(&node);
   for (auto &edge : local_edges) edge_ptrs.push_back(&edge);
   auto stock = InMemoryAccessor::DetachDelete(std::move(node_ptrs), std::move(edge_ptrs), detach);
