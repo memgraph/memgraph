@@ -1629,6 +1629,46 @@ TEST_F(VersioningOpenScanTest, FullScanUnderReadCommittedDropsRowsAnotherSession
       true);
 }
 
+// A keyed scan of a branch that has written nothing starts without opening the branch side; a write of the scan's own
+// transaction after it opened (a key moving into its range, a created row) is found like main finds it.
+TEST_F(VersioningOpenScanTest, KeyedScanOfAnUntouchedBranchFindsWhatItsTransactionWritesAfterItOpened) {
+  CreateIndexes();
+  auto const move_in = [](std::string const &rest) {
+    return "MATCH (n) WHERE " + rest + " AND n.id < 46 AND n.k = 3 SET n.k = 1";
+  };
+  auto const create = [](std::string const &) { return "CREATE (:L:C {id: 100, k: 1, a: 1, b: 1, g: 100})"; };
+  for (auto const &[write, moved_rows] :
+       {std::pair<std::function<std::string(std::string const &)>, size_t>{move_in, 12}, {create, 1}}) {
+    ExpectSameAsMain(
+        {},
+        [&](InterpreterFaker &reader, InterpreterFaker &writer) {
+          return RunOpenScan(reader, writer, {.scan = "MATCH (n:L) WHERE n.k >= 0 RETURN id(n)", .write = write});
+        },
+        false,
+        moved_rows);
+  }
+}
+
+// A vertex the branch created is found by a keyed scan of it, which never looks at an untouched branch's index.
+TEST_F(VersioningIndexTest, KeyedScanFindsABranchCreatedVertexAndNothingOnAnUntouchedBranch) {
+  faker.Interpret("CREATE INDEX ON :L(p)");
+  faker.Interpret("UNWIND range(1, 4) AS i CREATE (:L {id: i, p: i})");
+  Fork("writer");
+  auto created = db->version_store()->CreateBranch("idle");
+  ASSERT_TRUE(created) << created.error();
+  auto idle_sessions = SessionsOnBranch(1, "idle");
+  auto &idle = *idle_sessions[0];
+
+  auto const keyed = "MATCH (n:L) WHERE n.p >= 0 RETURN n.id ORDER BY n.p";
+  ExpectPlanUses(idle, keyed, "ScanAllByLabelProperties");
+  EXPECT_EQ(IntRows(idle, keyed), (Rows{{1}, {2}, {3}, {4}}));
+  faker.Interpret("CREATE (:L {id: 5, p: 0})");
+  EXPECT_EQ(IntRows(faker, keyed), (Rows{{5}, {1}, {2}, {3}, {4}}));
+  EXPECT_EQ(IntRows(faker, "MATCH (n:L {p: 0}) RETURN n.id"), (Rows{{5}}));
+  EXPECT_EQ(IntRows(idle, keyed), (Rows{{1}, {2}, {3}, {4}}));
+  EXPECT_EQ(IntRows(idle, "MATCH (n:L {p: 0}) RETURN n.id"), (Rows{}));
+}
+
 // An edge index main drops after the fork is not visible at it: the planner still picks the mirrored index and the
 // branch answers, in order, from a scan.
 TEST_F(VersioningIndexTest, BranchOrderedEdgePropertyScanSurvivesMainDroppingIndex) {

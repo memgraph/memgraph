@@ -226,13 +226,16 @@ class IndexStream final : public RowStream<Row> {
   using Iterable = RowTraits<Row>::Iterable;
 
   // The branch side is built now, so it holds the rows created before the scan opened and no later ones, as main's
-  // iterators do; it is begun when needed.
+  // iterators do; it is begun when needed. A keyed scan on a branch whose index epoch is 0 starts as if it had opened
+  // the side and found it empty: every write that adds a keyed entry bumps the epoch, so the first one re-opens it.
   IndexStream(Spec spec, Iterable base)
       : spec_(std::move(spec)),
         base_(std::move(base)),
         branch_side_(spec_.open_branch_side()),
         base_it_(base_.begin()),
-        base_end_(base_.end()) {}
+        base_end_(base_.end()) {
+    if (spec_.keyed && RowTraits<Row>::IndexEpoch(*spec_.core) == 0) seen_epoch_ = 0;
+  }
 
   bool Next(std::optional<Row> &slot) override {
     // The scan's inline base rows left `last_` to us: `slot` is the last of them.
@@ -278,7 +281,8 @@ class IndexStream final : public RowStream<Row> {
   };
 
   // Whether PullBranch would return without a head: a keyless branch side starts after the base side, a keyed one is
-  // exhausted and no index write has happened since it was opened.
+  // exhausted and no index write has happened since it was opened (or, for epoch 0 at construction, since the scan
+  // began).
   bool BranchSideIdle() const {
     if (base_done_) return false;
     if (!spec_.keyed) return true;
