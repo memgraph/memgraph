@@ -614,13 +614,10 @@ TEST_F(TestPlanner, MatchReturnSum) {
   auto sum = SUM(PROPERTY_LOOKUP(dba, "n", prop1), false);
   auto n_prop2 = PROPERTY_LOOKUP(dba, "n", prop2);
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), RETURN(sum, AS("sum"), n_prop2, AS("group"))));
-  // Both properties ride one read, so the grouping key reads that slot. This says what kind of
-  // expression the key is rather than which one; the answer itself is pinned by the execution tests.
-  auto reads_the_pass = IDENT("read_by_the_pass");
-  auto aggr = ExpectAggregate({sum}, {reads_the_pass});
+  auto aggr = ExpectAggregate({sum}, {n_prop2});
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
   auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
-  CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectPrefetchProperties("n", 2), aggr, ExpectProduce());
+  CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), aggr, ExpectProduce());
 }
 
 TEST_F(TestPlanner, CreateWithSum) {
@@ -663,13 +660,10 @@ TEST_F(TestPlanner, MatchReturnSumWithDistinct) {
   auto sum = SUM(PROPERTY_LOOKUP(dba, "n", prop1), true);
   auto n_prop2 = PROPERTY_LOOKUP(dba, "n", prop2);
   auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), RETURN(sum, AS("sum"), n_prop2, AS("group"))));
-  // Both properties ride one read, so the grouping key reads that slot. This says what kind of
-  // expression the key is rather than which one; the answer itself is pinned by the execution tests.
-  auto reads_the_pass = IDENT("read_by_the_pass");
-  auto aggr = ExpectAggregate({sum}, {reads_the_pass});
+  auto aggr = ExpectAggregate({sum}, {n_prop2});
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
   auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
-  CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectPrefetchProperties("n", 2), aggr, ExpectProduce());
+  CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), aggr, ExpectProduce());
 }
 
 TEST_F(TestPlanner, CreateWithSumWithDistinct) {
@@ -4051,8 +4045,7 @@ TEST_F(TestPlanner, SubqueryScopedImportSelfReferentialFilterNoIndex) {
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
   auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
-  std::list<BaseOpChecker *> branch{
-      new ExpectScanAllByLabel(), new ExpectPrefetchProperties("n", 2), new ExpectFilter(), new ExpectProduce()};
+  std::list<BaseOpChecker *> branch{new ExpectScanAllByLabel(), new ExpectFilter(), new ExpectProduce()};
   CheckPlan(planner.plan(), symbol_table, ExpectProduce(), ExpectApply(branch), ExpectProduce());
   DeleteListContent(&branch);
 }
@@ -9243,6 +9236,11 @@ struct Reads {
   size_t on_every_row;
 };
 
+/// What the operator the pass would serve does with the values, which is the other half of what
+/// decides whether a pass pays. Named here so a call site says which it means.
+constexpr auto kKeepsTheValue = true;
+constexpr auto kDiscardsTheValue = false;
+
 auto GatheredFor(memgraph::query::Symbol::Type type, std::vector<Reads> const &per_property) -> Rewriter::Gathered {
   auto gathered = Rewriter::Gathered{.symbol = memgraph::query::Symbol{"n", 0, true, type}, .properties = {}};
   for (auto property = size_t{0}; property < per_property.size(); ++property) {
@@ -9269,36 +9267,48 @@ auto GatheredWith(std::vector<Reads> const &per_property) -> Rewriter::Gathered 
 
 TEST(PrefetchPropertiesDecision, ARepeatedPropertyPaysWhateverTheOperatorKeeps) {
   // One property two lookups name, both of which every row reaches: a pass reads it once and
-  // removes the second read.
-  EXPECT_TRUE(GatheredWith({{2, 2}}).PropertiesWorthOnePass().has_value());
-  EXPECT_TRUE(GatheredWith({{2, 2}}).PropertiesWorthOnePass().has_value());
+  // removes the second read. That read is gone whether the operator returns the value or consumes
+  // it, so this is the one saving neither has to weigh a slot against.
+  EXPECT_TRUE(GatheredWith({{2, 2}}).PropertiesWorthOnePass(kKeepsTheValue).has_value());
+  EXPECT_TRUE(GatheredWith({{2, 2}}).PropertiesWorthOnePass(kDiscardsTheValue).has_value());
 }
 
 TEST(PrefetchPropertiesDecision, OneLookupPaysNeither) {
-  EXPECT_FALSE(GatheredWith({{1, 1}}).PropertiesWorthOnePass().has_value());
-  EXPECT_FALSE(GatheredWith({{1, 1}}).PropertiesWorthOnePass().has_value());
-}
-
-TEST(PrefetchPropertiesDecision, TwoPropertiesReadOnceEachShareOneRead) {
-  // Two reads of the record without a pass and one with it. The saving is that read, and the slots
-  // the values go to cost none of their own.
-  EXPECT_TRUE(GatheredWith({{1, 1}, {1, 1}}).PropertiesWorthOnePass().has_value());
+  EXPECT_FALSE(GatheredWith({{1, 1}}).PropertiesWorthOnePass(kKeepsTheValue).has_value());
+  EXPECT_FALSE(GatheredWith({{1, 1}}).PropertiesWorthOnePass(kDiscardsTheValue).has_value());
 }
 
 TEST(PrefetchPropertiesDecision, APropertyReadOnEveryRowCarriesTheRestIntoItsRead) {
   // The record is read on every row for the first property, so the second joins that read rather
-  // than making one of its own. That holds however rarely a row asks for the second, and whatever
-  // the operator does with the values: one read is saved and a slot costs no read.
-  EXPECT_TRUE(GatheredWith({{1, 1}, {1, 0}}).PropertiesWorthOnePass().has_value());
-  EXPECT_TRUE(GatheredWith({{1, 1}, {1, 0}}).PropertiesWorthOnePass().has_value());
-
-  // Both properties are in the pass, since reading the one the rows may miss is what the saving is.
-  auto const pass = GatheredWith({{1, 1}, {1, 0}}).PropertiesWorthOnePass();
+  // than making one of its own. That holds however rarely a row asks for the second, and the pass
+  // carries both: reading the one the rows may miss is what the saving is.
+  auto const pass = GatheredWith({{1, 1}, {1, 0}}).PropertiesWorthOnePass(kKeepsTheValue);
   ASSERT_TRUE(pass.has_value());
   EXPECT_EQ(pass->properties.size(), 2U);
 
+  // Neither lookup is removed, so what the pass saves is the second read of the record and what it
+  // costs is two slots. An operator that was going to write those slots anyway takes the trade and
+  // one that was not does not.
+  EXPECT_FALSE(GatheredWith({{1, 1}, {1, 0}}).PropertiesWorthOnePass(kDiscardsTheValue).has_value());
+
   // One property on its own has no second to share with and no read to remove.
-  EXPECT_FALSE(GatheredWith({{1, 1}}).PropertiesWorthOnePass().has_value());
+  EXPECT_FALSE(GatheredWith({{1, 1}}).PropertiesWorthOnePass(kKeepsTheValue).has_value());
+}
+
+TEST(PrefetchPropertiesDecision, AnOperatorThatDiscardsTheValuePaysOnlyForAReadItRemoves) {
+  // Two properties read once each: one pass reads the record once where two lookups read it twice.
+  // A projection was going to put both values in frame slots whatever happened, so that saving is
+  // the whole story and it pays. A predicate and an aggregation put neither there, so the pass buys
+  // one read with two slot writes and two slot reads, and that trade loses.
+  auto const two_read_once_each = std::vector<Reads>{{1, 1}, {1, 1}};
+  EXPECT_TRUE(GatheredWith(two_read_once_each).PropertiesWorthOnePass(kKeepsTheValue).has_value());
+  EXPECT_FALSE(GatheredWith(two_read_once_each).PropertiesWorthOnePass(kDiscardsTheValue).has_value());
+
+  // A lookup the pass removes is a read of the record either way, so it pays whatever the operator
+  // goes on to do with the value.
+  auto const one_read_twice = std::vector<Reads>{{2, 2}};
+  EXPECT_TRUE(GatheredWith(one_read_twice).PropertiesWorthOnePass(kKeepsTheValue).has_value());
+  EXPECT_TRUE(GatheredWith(one_read_twice).PropertiesWorthOnePass(kDiscardsTheValue).has_value());
 }
 
 TEST(PrefetchPropertiesDecision, ARelationshipTakesOnlyThePropertiesEveryRowReads) {
@@ -9309,29 +9319,34 @@ TEST(PrefetchPropertiesDecision, ARelationshipTakesOnlyThePropertiesEveryRowRead
   auto const unconditional_and_conditional = std::vector<Reads>{{2, 2}, {2, 0}};
   using Type = memgraph::query::Symbol::Type;
 
-  auto const on_a_node = GatheredFor(Type::VERTEX, unconditional_and_conditional).PropertiesWorthOnePass();
+  auto const on_a_node =
+      GatheredFor(Type::VERTEX, unconditional_and_conditional).PropertiesWorthOnePass(kKeepsTheValue);
   ASSERT_TRUE(on_a_node.has_value());
   EXPECT_EQ(on_a_node->properties.size(), 2U) << "a node's pass reads labels first, so it may carry both";
 
-  auto const on_a_relationship = GatheredFor(Type::EDGE, unconditional_and_conditional).PropertiesWorthOnePass();
+  auto const on_a_relationship =
+      GatheredFor(Type::EDGE, unconditional_and_conditional).PropertiesWorthOnePass(kKeepsTheValue);
   ASSERT_TRUE(on_a_relationship.has_value());
   EXPECT_EQ(on_a_relationship->properties.size(), 1U) << "the property behind a condition was read ahead anyway";
 
   // With nothing left once the conditional one is dropped, the remaining read pays for nothing.
-  EXPECT_FALSE(GatheredFor(Type::EDGE, {{1, 1}, {2, 0}}).PropertiesWorthOnePass().has_value());
+  EXPECT_FALSE(GatheredFor(Type::EDGE, {{1, 1}, {2, 0}}).PropertiesWorthOnePass(kKeepsTheValue).has_value());
 }
 
 TEST(PrefetchPropertiesDecision, NoLookupEveryRowMakesPaysNothing) {
   // Nothing here says the record is touched at all, so reading ahead could reach one the query
   // never asked about. Two lookups of one property behind a condition still answer no, however
   // much a pass would save on the rows that do reach them.
-  EXPECT_FALSE(GatheredWith({{2, 0}}).PropertiesWorthOnePass().has_value());
-  EXPECT_FALSE(GatheredWith({{1, 0}}).PropertiesWorthOnePass().has_value());
-  EXPECT_FALSE(GatheredWith({{3, 0}, {2, 0}}).PropertiesWorthOnePass().has_value());
+  // Asked of the operator with the most to gain, since one that discards the value can only want a
+  // pass less.
+  EXPECT_FALSE(GatheredWith({{2, 0}}).PropertiesWorthOnePass(kKeepsTheValue).has_value());
+  EXPECT_FALSE(GatheredWith({{1, 0}}).PropertiesWorthOnePass(kKeepsTheValue).has_value());
+  EXPECT_FALSE(GatheredWith({{3, 0}, {2, 0}}).PropertiesWorthOnePass(kKeepsTheValue).has_value());
 }
 
 TEST(PrefetchPropertiesDecision, NothingGatheredPaysNeither) {
-  EXPECT_FALSE(GatheredWith({}).PropertiesWorthOnePass().has_value());
+  EXPECT_FALSE(GatheredWith({}).PropertiesWorthOnePass(kKeepsTheValue).has_value());
+  EXPECT_FALSE(GatheredWith({}).PropertiesWorthOnePass(kDiscardsTheValue).has_value());
 }
 
 // Every shape of up to three properties, each read up to three times with every number of those
@@ -9342,10 +9357,11 @@ TEST(PrefetchPropertiesDecision, NothingGatheredPaysNeither) {
 //
 // Counting a row that makes every lookup it could: without a pass that row reads the record once
 // per lookup, and with one it reads it once for the pass plus once per lookup of a property the
-// pass left behind. So a pass pays exactly where the properties it carries hold two lookups or
-// more between them. That saving is only available to spend where some lookup reads the record on
-// every row, since otherwise there are rows that read nothing and a pass would reach a record the
-// query never asked about.
+// pass left behind. A repeated lookup is one the pass deletes outright, and two properties sharing
+// the one read turn two reads of the record into one. Both remove a read, and only the second
+// charges a frame slot the lookups did not need, which is what the operator's own answer decides.
+// Either saving is available only where some lookup reads the record on every row, since otherwise
+// there are rows that read nothing and a pass would reach a record the query never asked about.
 TEST(PrefetchPropertiesDecision, PaysWhereTheReadsItCarriesOutnumberTheOneItMakes) {
   auto variants = std::vector<Reads>{};
   for (auto lookups = size_t{1}; lookups <= 3; ++lookups) {
@@ -9378,31 +9394,34 @@ TEST(PrefetchPropertiesDecision, PaysWhereTheReadsItCarriesOutnumberTheOneItMake
     // gathered.
     auto const carried = [type](Reads const &reads) { return type != Type::EDGE || reads.on_every_row > 0; };
 
-    for (auto const &shape : shapes) {
-      auto read_anyway = false;
-      auto lookups_carried = size_t{0};
-      auto expected = std::vector<size_t>{};
-      for (auto property = size_t{0}; property < shape.size(); ++property) {
-        if (shape[property].on_every_row > 0) read_anyway = true;
-        if (!carried(shape[property])) continue;
-        lookups_carried += shape[property].lookups;
-        expected.push_back(property);
-      }
+    for (auto const keeps_the_value : {kKeepsTheValue, kDiscardsTheValue}) {
+      for (auto const &shape : shapes) {
+        auto read_anyway = false;
+        auto repeats_a_lookup = false;
+        auto expected = std::vector<size_t>{};
+        for (auto property = size_t{0}; property < shape.size(); ++property) {
+          if (shape[property].on_every_row > 0) read_anyway = true;
+          if (!carried(shape[property])) continue;
+          if (shape[property].lookups > 1) repeats_a_lookup = true;
+          expected.push_back(property);
+        }
+        auto const shares_a_read = expected.size() >= 2;
 
-      auto const pass = GatheredFor(type, shape).PropertiesWorthOnePass();
-      EXPECT_EQ(pass.has_value(), read_anyway && lookups_carried >= 2)
-          << "a pass pays where the lookups it carries outnumber the one read it makes";
+        auto const pass = GatheredFor(type, shape).PropertiesWorthOnePass(keeps_the_value);
+        EXPECT_EQ(pass.has_value(), read_anyway && (repeats_a_lookup || (keeps_the_value && shares_a_read)))
+            << "a pass pays where it removes a read it is not charged a new slot for";
 
-      if (!pass) continue;
-      auto read_ahead = std::vector<size_t>{};
-      for (auto const &property : pass->properties) read_ahead.push_back(property.Position());
-      EXPECT_EQ(read_ahead, expected);
+        if (!pass) continue;
+        auto read_ahead = std::vector<size_t>{};
+        for (auto const &property : pass->properties) read_ahead.push_back(property.Position());
+        EXPECT_EQ(read_ahead, expected);
 
-      // The soundness the counting above rests on, asserted rather than inferred: nothing a pass
-      // reads ahead on a relationship may be a property the rows can miss.
-      if (type != Type::EDGE) continue;
-      for (auto const position : read_ahead) {
-        EXPECT_GT(shape[position].on_every_row, 0U) << "a relationship was read ahead for a lookup the rows may miss";
+        // The soundness the counting above rests on, asserted rather than inferred: nothing a pass
+        // reads ahead on a relationship may be a property the rows can miss.
+        if (type != Type::EDGE) continue;
+        for (auto const position : read_ahead) {
+          EXPECT_GT(shape[position].on_every_row, 0U) << "a relationship was read ahead for a lookup the rows may miss";
+        }
       }
     }
   }
@@ -9683,7 +9702,9 @@ TEST_F(TestPlanner, PrefetchPropertiesAnAggregationReadingOnePropertySeveralTime
   }
 }
 
-TEST_F(TestPlanner, PrefetchPropertiesAnAggregationsDistinctPropertiesShareOneRead) {
+// An aggregation consumes each value into an accumulator rather than into a slot, so the same
+// trade loses here as it does for a predicate.
+TEST_F(TestPlanner, PrefetchPropertiesAnAggregationsDistinctPropertiesEarnNoPass) {
   PrefetchPropertiesFlagGuard guard{true};
   FakeDbAccessor dba;
   auto prop_a = dba.Property("a");
@@ -9694,7 +9715,7 @@ TEST_F(TestPlanner, PrefetchPropertiesAnAggregationsDistinctPropertiesShareOneRe
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
   auto aggr = ExpectAggregate({sum, count}, {});
   auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
-  CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectPrefetchProperties("n", 2), aggr, ExpectProduce());
+  CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), aggr, ExpectProduce());
 }
 
 // The property sits in the branches rather than in the condition, which is the part a CASE
@@ -9785,9 +9806,13 @@ TEST_F(TestPlanner, PrefetchPropertiesASlotIsNotOfferedAcrossAPeriodicCommit) {
   auto first = PROPERTY_PAIR(dba, "a");
   auto second = PROPERTY_PAIR(dba, "b");
   auto nexpr_i = NEXPR("i", IDENT("i"));
+  // The predicate names the first property twice so that a pass below the commit is worth planning
+  // at all: a predicate keeps none of what it reads, so only a lookup the pass removes pays for it.
+  // Without that there is no slot below the commit and nothing for this test to be about.
   auto *subquery =
       SINGLE_QUERY(MATCH(PATTERN(NODE("n"))),
-                   WHERE(AND(GREATER(PROPERTY_LOOKUP(dba, "n", first), LITERAL(0)),
+                   WHERE(AND(AND(GREATER(PROPERTY_LOOKUP(dba, "n", first), LITERAL(0)),
+                                 LESS(PROPERTY_LOOKUP(dba, "n", first), LITERAL(10))),
                              GREATER(PROPERTY_LOOKUP(dba, "n", second), LITERAL(0)))),
                    RETURN(PROPERTY_LOOKUP(dba, "n", first), AS("x"), PROPERTY_LOOKUP(dba, "n", second), AS("y")));
   auto *query = QUERY(SINGLE_QUERY(UNWIND(LIST(LITERAL(1), LITERAL(2)), nexpr_i),
@@ -9987,7 +10012,9 @@ TEST_F(TestPlanner, PrefetchPropertiesAProjectionSharesOneReadWithAPropertyBehin
 
 // Two reads of the record without a pass and one with it, so the two properties share that read
 // whether or not the predicate keeps either value.
-TEST_F(TestPlanner, PrefetchPropertiesAFiltersDistinctPropertiesShareOneRead) {
+// A predicate throws the values away once it has tested them, so the two slots a pass would take
+// are two the lookups never needed, and neither lookup is removed.
+TEST_F(TestPlanner, PrefetchPropertiesAFiltersDistinctPropertiesEarnNoPass) {
   PrefetchPropertiesFlagGuard guard{true};
   FakeDbAccessor dba;
   auto first = PROPERTY_PAIR(dba, "a");
@@ -9998,8 +10025,7 @@ TEST_F(TestPlanner, PrefetchPropertiesAFiltersDistinctPropertiesShareOneRead) {
                                    RETURN("n")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
   auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
-  CheckPlan(
-      planner.plan(), symbol_table, ExpectScanAll(), ExpectPrefetchProperties("n", 2), ExpectFilter(), ExpectProduce());
+  CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), ExpectFilter(), ExpectProduce());
 }
 
 // Both lookups of the repeated property sit in the second operand of the disjunction, which a row
