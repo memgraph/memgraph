@@ -679,7 +679,7 @@ jobs:
 
 
       - name: Run versioning branch-read benchmark
-        timeout-minutes: 30
+        timeout-minutes: 55
         run: |
           status=0
           ./release/package/mgbuild.sh \

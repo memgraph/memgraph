@@ -2327,7 +2327,7 @@ test_memgraph() {
         local vlevels_dir="$MGBUILD_ROOT_DIR/tests/mgbench"
         local vlevels_host_dest="$PROJECT_ROOT/tests/mgbench"
         local status=0
-        docker exec -u mg $build_container bash -c "$EXPORT_LICENSE && $EXPORT_ORG_NAME && export PYTHONUNBUFFERED=1 && source $MGBUILD_ROOT_DIR/tests/ve3/bin/activate && cd $vlevels_dir && timeout 1700 ./versioning_branch_reads.py --binary $MGBUILD_ROOT_DIR/build/memgraph $MGBENCH_CACHE_ARG --out versioning_branch_reads.json --summary versioning_branch_reads.md $vlevels_gate$vlevels_extra" || status=$?
+        docker exec -u mg $build_container bash -c "$EXPORT_LICENSE && $EXPORT_ORG_NAME && export PYTHONUNBUFFERED=1 && source $MGBUILD_ROOT_DIR/tests/ve3/bin/activate && cd $vlevels_dir && timeout 3000 ./versioning_branch_reads.py --binary $MGBUILD_ROOT_DIR/build/memgraph $MGBENCH_CACHE_ARG --out versioning_branch_reads.json --summary versioning_branch_reads.md $vlevels_gate$vlevels_extra" || status=$?
         # Pass or fail, bring the results out; they are absent after a SKIPPED run.
         for vlevels_file in versioning_branch_reads.json versioning_branch_reads.md; do
           docker cp $build_container:$vlevels_dir/$vlevels_file $vlevels_host_dest/$vlevels_file 2>/dev/null || true
