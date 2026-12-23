@@ -215,7 +215,7 @@ class IndexStream final : public VertexStream {
     // The scan's inline base rows left `last_` to us: `slot` is the last of them.
     if (std::exchange(lane_.yielded, false) && spec_.keyed) {
       floor_gids_.clear();
-      last_.emplace(Head{*slot, *slot, std::nullopt});
+      last_.emplace(Head{.item = *slot, .base = slot, .key = std::nullopt});
     }
     bool const more = NextRow(slot);
     // The lane is open while the fast loop below would run: no head queued, branch side idle. Only this stream changes
@@ -238,7 +238,7 @@ class IndexStream final : public VertexStream {
         slot = raw;
         if (spec_.keyed) {
           floor_gids_.clear();
-          last_.emplace(Head{raw, raw, std::nullopt});
+          last_.emplace(Head{.item = raw, .base = raw, .key = std::nullopt});
         }
         return true;
       }
@@ -302,17 +302,17 @@ class IndexStream final : public VertexStream {
     last_ = std::move(head);
   }
 
-  std::optional<Head> BranchHit(VertexAccessor const &raw) {
+  std::optional<Head> BranchHit(VertexAccessor const &raw) const {
     if (!spec_.is_base_candidate(raw.Gid())) {
       auto key = spec_.branch_key(raw);
       if (!key) return std::nullopt;
-      return Head{raw, std::nullopt, std::move(key)};
+      return Head{.item = raw, .base = std::nullopt, .key = std::move(key)};
     }
     auto const base = spec_.base_identity(raw);
     auto key = spec_.branch_key(base);
     if (!key) return std::nullopt;
     if (auto const base_key = spec_.base_key(base); base_key && *base_key == *key) return std::nullopt;
-    return Head{base, std::nullopt, std::move(key)};
+    return Head{.item = base, .base = std::nullopt, .key = std::move(key)};
   }
 
   void PullBase() {
@@ -320,7 +320,7 @@ class IndexStream final : public VertexStream {
       VertexAccessor const raw = *base_it_;
       ++base_it_;
       if (!BaseRowOwned(raw)) continue;
-      base_head_.emplace(Head{raw, raw, std::nullopt});
+      base_head_.emplace(Head{.item = raw, .base = raw, .key = std::nullopt});
       return;
     }
     base_done_ = true;
@@ -569,7 +569,7 @@ VertexScan::Iterator VertexScan::begin() {
     started_ = true;
     Advance();
   }
-  return Iterator(this, false);
+  return {this, false};
 }
 
 VertexScanResult ScanBranchVertices(BranchContext &ctx, storage::View view) { return FullScan(ctx, view); }
