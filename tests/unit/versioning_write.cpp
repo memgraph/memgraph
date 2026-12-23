@@ -22,6 +22,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include "memory/db_arena.hpp"
 #include "query/db_accessor.hpp"
 #include "query/exceptions.hpp"
 #include "query/vertex_accessor.hpp"
@@ -43,6 +44,9 @@ namespace mv = memgraph::versioning;
 
 class VersioningWriteTest : public VersioningGatedTest {
  protected:
+  // Branch commit and scan teardown run on the test thread; give it the pool scope Interpreter::Commit gives it.
+  const memgraph::memory::DbArenaScope arena_scope_{&db->Arena()};
+
   void UseMain(InterpreterFaker &session) { session.interpreter.current_db_.SetBranch(nullptr); }
 
   void UseMain() { UseMain(faker); }
