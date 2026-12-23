@@ -2067,10 +2067,13 @@ antlrcpp::Any CypherMainVisitor::visitSingleQuery(MemgraphCypher::SingleQueryCon
   bool has_load_jsonl{false};
   bool subquery_has_update{false};
 
-  auto check_write_procedure = [&calls_write_procedure](const std::string_view clause) {
-    if (calls_write_procedure) {
+  // The WITH family, RETURN and CALL { ... } may follow a write procedure call; the other clauses may not.
+  auto check_write_procedure = [&calls_write_procedure, &has_return](const std::string_view clause) {
+    if (calls_write_procedure && !has_return) {
       throw SemanticException(
-          "{} can't be put after calling a writeable procedure, only RETURN clause can be put after.", clause);
+          "{} can't follow a write procedure call. To continue the query after it, put the procedure call in CALL {{ "
+          "... RETURN ... }} and add a WITH after it.",
+          clause);
     }
   };
 
@@ -2122,11 +2125,11 @@ antlrcpp::Any CypherMainVisitor::visitSingleQuery(MemgraphCypher::SingleQueryCon
       has_load_parquet |= is_load_parquet;
       has_load_jsonl |= is_load_jsonl;
 
-    } else if (utils::IsSubtype(clause_type, Match::kType)) {
+    } else if (const auto *match = utils::Downcast<Match>(clause); match != nullptr) {
+      check_write_procedure(match->optional_ ? "OPTIONAL MATCH" : "MATCH");
       if (has_update || has_return) {
         throw SemanticException("MATCH can't be put after RETURN clause or after an update.");
       }
-      check_write_procedure("MATCH");
     } else if (utils::IsSubtype(clause_type, Create::kType) || utils::IsSubtype(clause_type, Delete::kType) ||
                utils::IsSubtype(clause_type, SetProperty::kType) ||
                utils::IsSubtype(clause_type, SetProperties::kType) || utils::IsSubtype(clause_type, SetLabels::kType) ||
@@ -2136,7 +2139,6 @@ antlrcpp::Any CypherMainVisitor::visitSingleQuery(MemgraphCypher::SingleQueryCon
       if (has_return) {
         throw SemanticException("Update clause can't be used after RETURN.");
       }
-      check_write_procedure("Update clause");
       has_update = true;
       has_any_update = true;
     } else if (utils::IsSubtype(clause_type, Return::kType)) {
@@ -2150,7 +2152,6 @@ antlrcpp::Any CypherMainVisitor::visitSingleQuery(MemgraphCypher::SingleQueryCon
         throw SemanticException(is_order_skip_limit ? "RETURN takes ORDER BY, SKIP and LIMIT once each, in that order."
                                                     : "RETURN can't be put before WITH.");
       }
-      check_write_procedure(is_order_skip_limit ? "ORDER BY, SKIP and LIMIT" : "WITH");
       has_update = has_return = false;
     } else {
       DLOG_FATAL("Can't happen");

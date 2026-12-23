@@ -29,6 +29,7 @@
 #include <variant>
 #include <vector>
 
+#include <fmt/format.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
@@ -37,8 +38,11 @@
 #include "prefetch_properties_flag_guard.hpp"
 #include "query/exceptions.hpp"
 #include "query/frontend/ast/ast.hpp"
+#include "query/frontend/ast/cypher_main_visitor.hpp"
+#include "query/frontend/opencypher/parser.hpp"
 #include "query/frontend/semantic/symbol_generator.hpp"
 #include "query/frontend/semantic/symbol_table.hpp"
+#include "query/parameters.hpp"
 #include "query/plan/operator.hpp"
 
 #include "query/plan/planner.hpp"
@@ -3004,6 +3008,100 @@ TEST_F(TestPlanner, CallProcedureBeforeScanAll) {
             ExpectScanAll(),
             ExpectFilter(),
             ExpectProduce());
+}
+
+// Marks each `CALL mg.procedures()` as a write call after parsing, so the test needs no write procedure module.
+class WriteCallMarker final : public memgraph::query::HierarchicalTreeVisitor {
+ public:
+  using HierarchicalTreeVisitor::PostVisit;
+  using HierarchicalTreeVisitor::PreVisit;
+  using HierarchicalTreeVisitor::Visit;
+
+  bool PreVisit(memgraph::query::CallProcedure &call) override {
+    if (call.procedure_name_ == "mg.procedures") call.graph_access_ = memgraph::query::GraphAccess::Write;
+    return true;
+  }
+
+  bool Visit(memgraph::query::Identifier & /*unused*/) override { return true; }
+
+  bool Visit(memgraph::query::PrimitiveLiteral & /*unused*/) override { return true; }
+
+  bool Visit(memgraph::query::ParameterLookup & /*unused*/) override { return true; }
+
+  bool Visit(memgraph::query::EnumValueAccess & /*unused*/) override { return true; }
+};
+
+struct AccumulateCollector final : public HierarchicalLogicalOperatorVisitor {
+  using HierarchicalLogicalOperatorVisitor::PostVisit;
+  using HierarchicalLogicalOperatorVisitor::PreVisit;
+  using HierarchicalLogicalOperatorVisitor::Visit;
+
+  bool PreVisit(Accumulate &accumulate) override {
+    advances.push_back(accumulate.advance_command_);
+    return true;
+  }
+
+  bool Visit(Once & /*unused*/) override { return true; }
+
+  std::vector<bool> advances;
+};
+
+// The `advance_command_` of each Accumulate in the plan of `query_string`, in visit order.
+std::vector<bool> AccumulatesAfterWriteCall(AstStorage &storage, std::string_view query_string) {
+  memgraph::query::frontend::opencypher::Parser parser{std::string{query_string}};
+  memgraph::query::Parameters parameters;
+  memgraph::query::frontend::ParsingContext context{.is_query_cached = false};
+  memgraph::query::frontend::CypherMainVisitor visitor{context, &storage, &parameters};
+  visitor.visit(parser.tree());
+  auto *query = memgraph::utils::Downcast<memgraph::query::CypherQuery>(visitor.query());
+  WriteCallMarker marker;
+  query->Accept(marker);
+  auto symbol_table = memgraph::query::MakeSymbolTable(query);
+  FakeDbAccessor dba;
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
+  AccumulateCollector collector;
+  planner.plan().Accept(collector);
+  return collector.advances;
+}
+
+// `kW` is a write procedure call yielding `v`; `kU` is an UNWIND to put before it.
+constexpr std::string_view kW{"CALL mg.procedures() YIELD name AS v"};
+constexpr std::string_view kU{"UNWIND [1, 2, 3] AS i"};
+
+TEST_F(TestPlanner, WriteCallThenWithAccumulatesAndAdvancesAsAfterCreate) {
+  for (auto const &query : {
+           fmt::format("{} WITH v RETURN v", kW),
+           fmt::format("{} {} WITH i, v WHERE i > 1 RETURN i", kU, kW),
+           fmt::format("{} WITH v AS o, count(v) AS e RETURN count(o) AS rows, COUNT {{ MATCH (n) }} AS total", kW),
+           fmt::format("{} ORDER BY v RETURN v", kW),
+           fmt::format("{} SKIP 1 RETURN v", kW),
+           fmt::format("{} {} LIMIT 1 RETURN i", kU, kW),
+           fmt::format("{} WITH v WITH v RETURN v", kW),
+           fmt::format("{} WITH v RETURN v LIMIT 1", kW),
+       }) {
+    SCOPED_TRACE(query);
+    EXPECT_EQ(AccumulatesAfterWriteCall(storage, query), std::vector<bool>{true});
+  }
+}
+
+TEST_F(TestPlanner, AWriteDoesNotReachTheNextUnionLeg) {
+  EXPECT_EQ(
+      AccumulatesAfterWriteCall(storage, fmt::format("{} RETURN v UNION ALL UNWIND [7] AS v WITH v RETURN v", kW)),
+      std::vector<bool>{});
+}
+
+TEST_F(TestPlanner, NoAccumulateWithoutAWriteCallBeforeWith) {
+  for (auto const &query : {
+           fmt::format("{} RETURN v", kW),
+           fmt::format("{} RETURN v LIMIT 1", kW),
+           fmt::format("{} {} RETURN i ORDER BY i", kU, kW),
+           fmt::format("{} {} RETURN i, COUNT {{ MATCH (n) }} AS c", kU, kW),
+           fmt::format("{} RETURN count(v) AS c", kW),
+           std::string{"CALL mg.functions() YIELD name AS v WITH v RETURN v"},
+       }) {
+    SCOPED_TRACE(query);
+    EXPECT_EQ(AccumulatesAfterWriteCall(storage, query), std::vector<bool>{});
+  }
 }
 
 TEST_F(TestPlanner, ScanAllById) {

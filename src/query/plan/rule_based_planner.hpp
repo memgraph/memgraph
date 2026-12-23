@@ -365,6 +365,8 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
 
       // Whether this UNION part wrote since its last WITH.
       bool wrote_since_with = false;
+      // A write procedure call since the last WITH: the next WITH plans as after a write clause. RETURN does not.
+      bool write_call_since_with = false;
       for (const auto &single_query_part : query_part.single_query_parts) {
         // Installed before HandleMatching, which plans MATCH-clause comprehensions through the same member.
         auto const restore_symbols = utils::OnScopeExit{
@@ -519,15 +521,16 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
             input_op = impl::GenWith(*with,
                                      std::move(input_op),
                                      *context.symbol_table,
-                                     wrote_since_with,
+                                     wrote_since_with || write_call_since_with,
                                      context.bound_symbols,
                                      *context.ast_storage,
                                      subquery_ctx,
                                      nullptr,
                                      context.in_subquery_body,
                                      context.scoped_call_imports);
-            // WITH clause advances the command, so reset the flag.
+            // WITH clause advances the command, so reset the flags.
             wrote_since_with = false;
+            write_call_since_with = false;
           } else if (IsWriteClause(clause)) {
             wrote_since_with = true;
             write_occurred = true;
@@ -555,9 +558,7 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
             for (const auto &sym : result_symbols) {
               context.bound_symbols.insert(sym);
             }
-            // TODO: When we add support for write and eager procedures, we will
-            // need to plan this operator with Accumulate and pass in
-            // storage::View::NEW.
+            write_call_since_with = write_call_since_with || call_proc->graph_access_ == GraphAccess::Write;
             input_op = std::make_unique<plan::CallProcedure>(std::move(input_op),
                                                              call_proc->procedure_name_,
                                                              call_proc->arguments_,
