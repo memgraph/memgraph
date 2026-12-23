@@ -284,13 +284,23 @@ StrippedQuery::StrippedQuery(std::string query) : original_(std::move(query)) {
             std::ranges::none_of(kOperandExpectingKeywords, [&](auto kw) { return utils::IEquals(prev, kw); })) {
           return true;
         }
-        // The operator-like keyword is itself a name when it follows `.` or `:` (`n.in`, `n:With`).
+        // P is an operator-like keyword. It is a name after `.` or `:` (`n.in`, `n:With`); otherwise S is its operand
+        // name, except where P cannot be an operator: first in the item, after an operator, or `when` after `case`.
+        const bool has_before = last_non_space != it;
         auto before = last_non_space;
         while (before != it) {
           --before;
           if (before->first != Token::SPACE) break;
         }
-        return before != last_non_space && (before->second == "." || before->second == ":");
+        if (has_before && (before->second == "." || before->second == ":")) return true;
+        if (utils::IEquals(prev, "not") || utils::IEquals(prev, "case")) return false;
+        if (!has_before) return true;
+        if (before->first == Token::SPECIAL)
+          return before->second != ")" && before->second != "]" && before->second != "}";
+        return before->first == Token::KEYWORD &&
+               std::ranges::any_of(kOperandExpectingKeywords,
+                                   [&](auto kw) { return utils::IEquals(before->second, kw); }) &&
+               !(utils::IEquals(prev, "when") && utils::IEquals(before->second, "case"));
       };
       for (;
            jt != tokens.end() && (jt->second != "," || num_open_braces || num_open_parantheses || num_open_brackets) &&

@@ -488,10 +488,24 @@ TEST(QueryStripper, KeywordNamesDoNotEndReturnItem) {
   EXPECT_THAT(headers("MATCH (n) RETURN n.in, n:With ORDER BY n.in"),
               UnorderedElementsAre(Pair(5, "n.in"), Pair(9, "n:With")));
   EXPECT_THAT(headers("MATCH (n) RETURN n.in ORDER BY n.in"), UnorderedElementsAre(Pair(5, "n.in")));
+  EXPECT_THAT(headers("MATCH (n) RETURN n.not ORDER BY n.not"), UnorderedElementsAre(Pair(5, "n.not")));
   EXPECT_THAT(headers("CALL { WITH 1 AS x RETURN x } RETURN x + 1, 2 + 3"),
               UnorderedElementsAre(Pair(7, "x"), Pair(10, "x + 1"), Pair(14, "2 + 3")));
   EXPECT_THAT(headers("RETURN COLLECT { MATCH (n) RETURN n.x ORDER BY n.x LIMIT 1 }, n.a"),
               UnorderedElementsAre(Pair(1, "COLLECT { MATCH (n) RETURN n.x ORDER BY n.x LIMIT 1 }"), Pair(20, "n.a")));
+  EXPECT_THAT(headers("WITH 1 AS then RETURN then LIMIT 1"), UnorderedElementsAre(Pair(5, "then")));
+  EXPECT_THAT(headers("WITH 1 AS then RETURN 1 + then LIMIT 1"), UnorderedElementsAre(Pair(5, "1 + then")));
+  EXPECT_THAT(headers("WITH 1 AS then RETURN true AND then LIMIT 1"), UnorderedElementsAre(Pair(5, "true AND then")));
+  EXPECT_THAT(headers("CALL { WITH 1 AS then RETURN then ORDER BY then } RETURN *"),
+              UnorderedElementsAre(Pair(7, "then"), Pair(13, "*")));
+  EXPECT_THAT(headers("WITH true AS limit RETURN true AND NOT limit"),
+              UnorderedElementsAre(Pair(5, "true AND NOT limit")));
+  EXPECT_THAT(headers("WITH 1 AS limit RETURN CASE WHEN limit THEN 1 END"),
+              UnorderedElementsAre(Pair(5, "CASE WHEN limit THEN 1 END")));
+  EXPECT_THAT(headers("WITH 1 AS limit RETURN CASE limit WHEN 1 THEN 2 END"),
+              UnorderedElementsAre(Pair(5, "CASE limit WHEN 1 THEN 2 END")));
+  EXPECT_THAT(headers("WITH 1 AS limit RETURN size([1]) AND limit"),
+              UnorderedElementsAre(Pair(5, "size([1]) AND limit")));
 }
 
 TEST(QueryStripper, ReturnListsAndFunctionCalls) {
