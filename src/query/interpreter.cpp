@@ -4731,38 +4731,46 @@ PreparedQuery PrepareDumpQuery(ParsedQuery parsed_query, CurrentDB &current_db,
 
 }  // namespace
 
+namespace {
+
+// Restricts the index set ANALYZE works on to the labels it names. A label list is a request for every name in it,
+// so a name that neither index list carries would otherwise be filtered away and leave no trace: report it instead.
+storage::IndicesInfo SelectIndicesForLabels(std::span<std::string> const labels, DbAccessor *execution_db_accessor) {
+  auto index_info = execution_db_accessor->ListAllIndices();
+  if (labels[0] == kAsterisk) {
+    return index_info;
+  }
+
+  std::erase_if(index_info.label, [&](auto label_id) {
+    return !std::ranges::contains(labels, execution_db_accessor->LabelToName(label_id));
+  });
+  std::erase_if(index_info.label_properties, [&](auto const &entry) {
+    return !std::ranges::contains(labels, execution_db_accessor->LabelToName(entry.label));
+  });
+
+  std::unordered_set<std::string> indexed_labels;
+  for (auto label_id : index_info.label) indexed_labels.insert(execution_db_accessor->LabelToName(label_id));
+  for (auto const &entry : index_info.label_properties) {
+    indexed_labels.insert(execution_db_accessor->LabelToName(entry.label));
+  }
+
+  std::vector<std::string> unmatched;
+  for (auto const &name : labels) {
+    if (indexed_labels.contains(name)) continue;
+    unmatched.push_back(name);
+  }
+  if (!unmatched.empty()) {
+    throw QueryRuntimeException("ANALYZE GRAPH: no statistics available for {}.", utils::Join(unmatched, ", "));
+  }
+  return index_info;
+}
+
+}  // namespace
+
 std::vector<std::vector<TypedValue>> AnalyzeGraphQueryHandler::AnalyzeGraphCreateStatistics(
     const std::span<std::string> labels, DbAccessor *execution_db_accessor) {
   using LPIndex = storage::LabelPropertyIndexEntry;
   auto view = storage::View::OLD;
-
-  auto erase_not_specified_label_indices = [&labels, execution_db_accessor](auto &index_info) {
-    if (labels[0] == kAsterisk) {
-      return;
-    }
-
-    for (auto it = index_info.cbegin(); it != index_info.cend();) {
-      if (!std::ranges::contains(labels, execution_db_accessor->LabelToName(*it))) {
-        it = index_info.erase(it);
-      } else {
-        ++it;
-      }
-    }
-  };
-
-  auto erase_not_specified_label_property_indices = [&labels, execution_db_accessor](auto &index_info) {
-    if (labels[0] == kAsterisk) {
-      return;
-    }
-
-    for (auto it = index_info.cbegin(); it != index_info.cend();) {
-      if (!std::ranges::contains(labels, execution_db_accessor->LabelToName(it->label))) {
-        it = index_info.erase(it);
-      } else {
-        ++it;
-      }
-    }
-  };
 
   auto populate_label_stats = [execution_db_accessor, view](auto index_info) {
     std::vector<std::pair<storage::LabelId, storage::LabelIndexStats>> label_stats;
@@ -4918,14 +4926,11 @@ std::vector<std::vector<TypedValue>> AnalyzeGraphQueryHandler::AnalyzeGraphCreat
     return label_property_stats;
   };
 
-  auto index_info = execution_db_accessor->ListAllIndices();
+  auto index_info = SelectIndicesForLabels(labels, execution_db_accessor);
 
-  std::vector<storage::LabelId> label_indices_info = index_info.label;
-  erase_not_specified_label_indices(label_indices_info);
-  auto label_stats = populate_label_stats(label_indices_info);
+  auto label_stats = populate_label_stats(index_info.label);
 
-  std::vector<LPIndex> label_property_indices_info = index_info.label_properties;
-  erase_not_specified_label_property_indices(label_property_indices_info);
+  auto label_property_indices_info = std::move(index_info.label_properties);
   // Stats are keyed by (label, properties) only; `IndexOrder` does not affect
   // count/chi-squared/avg_degree. Collapse entries that differ only in order
   // so we don't perform a redundant full vertex scan when both ASC and DESC
@@ -4977,34 +4982,6 @@ std::vector<std::vector<TypedValue>> AnalyzeGraphQueryHandler::AnalyzeGraphCreat
 // TODO: these TypedValue should be using the query allocator
 std::vector<std::vector<TypedValue>> AnalyzeGraphQueryHandler::AnalyzeGraphDeleteStatistics(
     const std::span<std::string> labels, DbAccessor *execution_db_accessor) {
-  auto erase_not_specified_label_indices = [&labels, execution_db_accessor](auto &index_info) {
-    if (labels[0] == kAsterisk) {
-      return;
-    }
-
-    for (auto it = index_info.cbegin(); it != index_info.cend();) {
-      if (!std::ranges::contains(labels, execution_db_accessor->LabelToName(*it))) {
-        it = index_info.erase(it);
-      } else {
-        ++it;
-      }
-    }
-  };
-
-  auto erase_not_specified_label_property_indices = [&labels, execution_db_accessor](auto &index_info) {
-    if (labels[0] == kAsterisk) {
-      return;
-    }
-
-    for (auto it = index_info.cbegin(); it != index_info.cend();) {
-      if (!std::ranges::contains(labels, execution_db_accessor->LabelToName(it->label))) {
-        it = index_info.erase(it);
-      } else {
-        ++it;
-      }
-    }
-  };
-
   auto populate_label_results = [execution_db_accessor](auto const &index_info) {
     std::vector<storage::LabelId> label_results;
     label_results.reserve(index_info.size());
@@ -5032,14 +5009,11 @@ std::vector<std::vector<TypedValue>> AnalyzeGraphQueryHandler::AnalyzeGraphDelet
     return label_property_results;
   };
 
-  auto index_info = execution_db_accessor->ListAllIndices();
+  auto index_info = SelectIndicesForLabels(labels, execution_db_accessor);
 
-  auto label_indices_info = index_info.label;
-  erase_not_specified_label_indices(label_indices_info);
-  auto label_results = populate_label_results(label_indices_info);
+  auto label_results = populate_label_results(index_info.label);
 
-  auto label_property_indices_info = index_info.label_properties;
-  erase_not_specified_label_property_indices(label_property_indices_info);
+  auto label_property_indices_info = std::move(index_info.label_properties);
   // `DeleteLabelPropertyIndexStats` is keyed by label and wipes every
   // (label, properties) entry in one call; collapse to unique labels so
   // repeated entries (different property combos, or ASC/DESC pairs) don't
