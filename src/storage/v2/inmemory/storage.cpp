@@ -45,6 +45,7 @@
 #include "storage/v2/disk_migration/importer.hpp"
 #include "storage/v2/durability/durability.hpp"
 #include "storage/v2/durability/paths.hpp"
+#include "storage/v2/durability/retention_floor.hpp"
 #include "storage/v2/durability/snapshot.hpp"
 #include "storage/v2/edge_direction.hpp"
 #include "storage/v2/id_types.hpp"
@@ -360,7 +361,8 @@ InMemoryStorage::InMemoryStorage(Config config, std::optional<free_mem_fn> free_
                                  PlanInvalidatorPtr invalidator, metrics::DatabaseMetricHandles metric_handles,
                                  std::function<storage::DatabaseProtectorPtr()> database_protector_factory,
                                  memgraph::memory::ArenaPool *db_arena,
-                                 utils::MemoryTracker *db_embedding_memory_tracker)
+                                 utils::MemoryTracker *db_embedding_memory_tracker,
+                                 durability::HistoryFloor history_floor)
     : Storage(config, config.salient.storage_mode, std::move(invalidator), metric_handles, db_arena,
               db_embedding_memory_tracker, std::move(database_protector_factory)),
       db_arena_(db_arena),
@@ -377,6 +379,9 @@ InMemoryStorage::InMemoryStorage(Config config, std::optional<free_mem_fn> free_
   MG_ASSERT(!config_.salient.items.storage_light_edge || config_.salient.items.properties_on_edges,
             "Light edges require properties on edges (--storage-light-edge implies "
             "--storage-properties-on-edges=true).");
+#ifdef MG_ENTERPRISE
+  SetRetentionFloor(history_floor.floor);
+#endif
   if (config_.durability.snapshot_wal_mode != Config::Durability::SnapshotWalMode::DISABLED ||
       config_.durability.snapshot_on_exit || config_.durability.recover_on_startup) {
     // Create the directory initially to crash the database in case of
@@ -427,6 +432,9 @@ InMemoryStorage::InMemoryStorage(Config config, std::optional<free_mem_fn> free_
     // Destroy is noexcept; deleted_edges_/graveyard are empty at recovery time
     // because the WAL edge-delete replay arm calls LightEdgePool::Destroy
     // directly without queuing).
+    durability::RecoveryTail recovery_tail;
+    auto const recovery_floor =
+        history_floor.recover_only_to_floor ? history_floor.floor : durability::kNoRetentionFloor;
     auto info = std::invoke([&] -> std::optional<durability::RecoveryInfo> {
       try {
         return recovery_.RecoverData(
@@ -447,7 +455,9 @@ InMemoryStorage::InMemoryStorage(Config config, std::optional<free_mem_fn> free_
             [this](Gid edge_gid) { return FindEdge(edge_gid); },
             name(),
             &ttl_,
-            &description_store_);
+            &description_store_,
+            recovery_floor,
+            &recovery_tail);
       } catch (...) {
         // --storage-allow-recovery-failure: instead of crashing the process, bring this
         // database up empty and broken. RecoverData only reads durability files, so the
@@ -479,6 +489,9 @@ InMemoryStorage::InMemoryStorage(Config config, std::optional<free_mem_fn> free_
     metric_handles_.snapshot_recovery_latency_seconds.Observe(
         std::chrono::duration<double>(recovery_timer.Elapsed()).count());
     if (info) {
+#ifdef MG_ENTERPRISE
+      recovery_tail_ = std::move(recovery_tail);
+#endif
       vertex_id_.store(info->next_vertex_id, std::memory_order_release);
       edge_id_.store(info->next_edge_id, std::memory_order_release);
       SetTimestampQuiescent(std::max(timestamp_, info->next_timestamp));
@@ -1222,8 +1235,8 @@ std::expected<void, StorageManipulationError> InMemoryStorage::InMemoryAccessor:
     if (narrowing) engine_guard.unlock();
   };
 
-  // Specific case in which durability mode is != PERIODIC_SNAPSHOT_WITH_WAL
-  if (!mem_storage->InitializeWalFile(epoch_id)) {
+  // No WAL append: durability mode without WAL, or the commit replays an existing WAL (without_wal).
+  if (!commit_args.wal_allowed() || !mem_storage->InitializeWalFile(epoch_id)) {
     with_engine_lock([&] { FinalizeCommitPhase(durability_commit_timestamp, engine_guard); });
     // No WAL file, hence no need to finalize it
     return {};
@@ -3118,7 +3131,9 @@ Transaction InMemoryStorage::CreateTransaction(IsolationLevel isolation_level, S
 }
 
 #ifdef MG_ENTERPRISE
-uint64_t InMemoryStorage::RegisterForkPin() {
+uint64_t InMemoryStorage::RegisterForkPin() { return RegisterForkPinImpl(false); }
+
+uint64_t InMemoryStorage::RegisterForkPinImpl(bool lower_retention_floor) {
   uint64_t fork_ts = 0;
   {
     // Under narrowing a committer holds commit_mutex_ from minting its commit ts to publishing it, so with it held
@@ -3128,19 +3143,26 @@ uint64_t InMemoryStorage::RegisterForkPin() {
     // A start timestamp like a transaction begin's; it stays unfinished in the commit log until the last
     // ReleaseForkPin, so OldestActive (unlink horizon, fast discard) never passes it.
     fork_ts = timestamp_++;
+    if (lower_retention_floor) {
+      // CAS-min in the mint's engine_lock_ hold: a snapshot whose transaction starts after this fork reads the lowered
+      // floor and keeps an older base; one that started before it has durable ts <= fork_ts - 1, a valid base itself.
+      atomic_fetch_min_explicit(&retention_floor_, durability::RecoverableBelow(fork_ts));
+    }
   }
   // No one else knows fork_ts yet, so taking the reference needs only the pin lock.
   try {
     auto const pin_guard = std::scoped_lock{version_fork_pin_lock_};
     version_fork_pins_.insert(fork_ts);
   } catch (...) {
-    // Unreferenced, the unfinished id would hold GC back forever.
+    // Unreferenced, the unfinished id would hold GC back forever. A lowered floor stays: it only retains more files.
     utils::MemoryTracker::OutOfMemoryExceptionBlocker const oom_blocker;
     commit_log_->MarkFinished(fork_ts);
     throw;
   }
   return fork_ts;
 }
+
+uint64_t InMemoryStorage::RegisterBranchForkPin() { return RegisterForkPinImpl(true); }
 
 std::vector<uint64_t> InMemoryStorage::LiveForkPinsAscending() {
   std::vector<uint64_t> pins;
@@ -5267,6 +5289,21 @@ void InMemoryStorage::FreeMemory(utils::ResourceLockGuard main_guard, bool perio
 }
 
 uint64_t InMemoryStorage::GetCommitTimestamp() { return timestamp_++; }
+
+#ifdef MG_ENTERPRISE
+void InMemoryStorage::BumpClockPastDurable(uint64_t min_next) {
+  auto const commit_guard = LockCommitMutexIfNarrowing();
+  auto guard = std::scoped_lock{engine_lock_};
+  auto const ldt = repl_storage_state_.commit_ts_info_.load(std::memory_order_acquire).ldt_;
+  auto const target = std::max(ldt + 1, min_next);
+  if (timestamp_ >= target) return;
+  // Ids in [timestamp_, target) were never handed out, so no transaction can hold them: mark them finished or the
+  // oldest-active id would stall at the gap and block GC.
+  auto const first_skipped = timestamp_;
+  SetTimestampQuiescent(target);
+  commit_log_->MarkFinishedInRange(first_skipped, target - 1);
+}
+#endif
 
 void InMemoryStorage::PrepareForNewEpoch() {
   // Committer lock order: keeps this WAL reset from racing a committer's WAL append.

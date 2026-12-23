@@ -42,6 +42,8 @@
 #include "storage/v2/inmemory/light_edge_guard.hpp"
 #include "storage/v2/inmemory/replication/recovery.hpp"
 #include "storage/v2/inmemory/snapshot_info.hpp"
+#include "storage/v2/inmemory/storagefwd.hpp"
+#include "storage/v2/inmemory/wal_apply.hpp"
 #include "storage/v2/replication/replication_client.hpp"
 #include "storage/v2/replication/replication_transaction.hpp"
 #include "storage/v2/schema_info.hpp"
@@ -169,7 +171,8 @@ class InMemoryStorage final : public Storage {
                            metrics::DatabaseMetricHandles metric_handles = {},
                            std::function<storage::DatabaseProtectorPtr()> database_protector_factory = nullptr,
                            memgraph::memory::ArenaPool *db_arena = nullptr,
-                           utils::MemoryTracker *db_embedding_memory_tracker = nullptr);
+                           utils::MemoryTracker *db_embedding_memory_tracker = nullptr,
+                           durability::HistoryFloor history_floor = {});
 
   InMemoryStorage(const InMemoryStorage &) = delete;
   InMemoryStorage(InMemoryStorage &&) = delete;
@@ -876,6 +879,10 @@ class InMemoryStorage final : public Storage {
   // Takes commit_mutex_ (narrowing) then engine_lock_ to mint: never call with either held.
   uint64_t RegisterForkPin();
 
+  // RegisterForkPin that also lowers the retention floor to `fork_ts - 1` in the mint's engine_lock_ hold; a
+  // snapshot's retention pass reads it after its transaction starts.
+  uint64_t RegisterBranchForkPin();
+
   // Call exactly once per reference (a RegisterForkPin, or a historical reader's, released when its transaction
   // ends); an unregistered fork_ts MG_ASSERTs. Removes one multiset entry; the last release of a fork_ts finishes it.
   void ReleaseForkPin(uint64_t fork_ts);
@@ -979,6 +986,55 @@ class InMemoryStorage final : public Storage {
 
   [[nodiscard]] uint64_t VertexStoreSize() const { return vertices_.size(); }
 
+#ifdef MG_ENTERPRISE
+  /// Files left out of the recovered state by `HistoryFloor::recover_only_to_floor`. Moves them out: the second call,
+  /// and any call without the flag, returns an empty tail.
+  [[nodiscard]] durability::RecoveryTail TakeRecoveryTail() { return std::exchange(recovery_tail_, {}); }
+#endif
+
+#ifdef MG_ENTERPRISE
+  /// While alive, no snapshot runs: new periodic ticks are paused and an in-flight snapshot is asked to abort and
+  /// waited out (unbounded), since holding `snapshot_lock_` also blocks any that is about to start. A snapshot taken
+  /// mid-replay would capture a half-replayed state. Restores the runner to the state it had at construction (it may
+  /// already be paused, e.g. analytical mode, and Scheduler's pause is a flag, not a counter, so this is not nestable).
+  class PauseSnapshotsScope {
+   public:
+    explicit PauseSnapshotsScope(InMemoryStorage &storage)
+        : storage_{storage}, was_paused_{storage.snapshot_runner_.IsPaused()} {
+      storage_.snapshot_runner_.Pause();
+      snapshot_guard_ = std::unique_lock{storage_.snapshot_lock_, std::try_to_lock};
+      if (!snapshot_guard_.owns_lock()) {
+        // One-shot flag: set only on contention, or it would abort the next snapshot.
+        storage_.abort_snapshot_.store(true, std::memory_order_release);
+        snapshot_guard_.lock();
+        // The holder may not have been a snapshot, or finished before seeing the flag; do not leak it past the scope.
+        storage_.abort_snapshot_.store(false, std::memory_order_release);
+      }
+    }
+
+    ~PauseSnapshotsScope() {
+      snapshot_guard_.unlock();
+      if (!was_paused_) storage_.snapshot_runner_.Resume();
+    }
+
+    PauseSnapshotsScope(PauseSnapshotsScope const &) = delete;
+    PauseSnapshotsScope &operator=(PauseSnapshotsScope const &) = delete;
+    PauseSnapshotsScope(PauseSnapshotsScope &&) = delete;
+    PauseSnapshotsScope &operator=(PauseSnapshotsScope &&) = delete;
+
+   private:
+    InMemoryStorage &storage_;
+    std::unique_lock<utils::ResourceLock> snapshot_guard_;
+    bool was_paused_;
+  };
+
+  /// Moves the transaction clock to at least max(last durable timestamp + 1, `min_next`); replayed commits take local
+  /// MVCC ids but record main's durable timestamps, so the clock can trail them. Requires no transaction in flight.
+  /// Mirrors the clock move on promotion in replication_handler.cpp (MarkFinishedInRange +
+  /// SetTimestampQuiescent(ldt + 1)).
+  void BumpClockPastDurable(uint64_t min_next = 0);
+#endif
+
   // The highest fully-published commit timestamp; under the experiment this is what a snapshot
   // isolation reader freezes as its own boundary at BEGIN.
   [[nodiscard]] uint64_t LastCommittedMvccTimestamp() const {
@@ -990,6 +1046,11 @@ class InMemoryStorage final : public Storage {
     if (!config_.experimental_commit_lock_narrowing) return std::nullopt;
     return std::unique_lock{commit_mutex_};
   }
+
+  // Applies one transaction's deltas read from `decoder` (a stream or WAL file, see WalApplyOptions::mode); the
+  // consumed count includes skipped ones. Returns nullopt if a delta failed; throws BasicException on a bad delta.
+  std::optional<SingleTxnDeltasProcessingResult> ApplyWalTransaction(durability::BaseDecoder *decoder, uint64_t version,
+                                                                     const WalApplyOptions &options);
 
  private:
   /// @throw std::system_error
@@ -1145,6 +1206,10 @@ class InMemoryStorage final : public Storage {
   memory::ArenaAwareUniquePtr<durability::WalFile> wal_file_;
   uint64_t wal_unsynced_transactions_{0};
 
+#ifdef MG_ENTERPRISE
+  durability::RecoveryTail recovery_tail_;
+#endif
+
   utils::FileRetainer file_retainer_;
 
   // Global locker that is used for clients file locking
@@ -1294,6 +1359,8 @@ class InMemoryStorage final : public Storage {
   void ProcessPendingSchemaUpdates(uint64_t up_to_commit_ts);
 
 #ifdef MG_ENTERPRISE
+  uint64_t RegisterForkPinImpl(bool lower_retention_floor);
+
   // A historical reader's own commit-log id, minted at open and finished when its transaction ends. Pin ids are not
   // readers to GC's free horizon; this id is what holds freeing back for as long as the reader may walk a chain.
   uint64_t MintHistoricalReaderId();
