@@ -487,8 +487,11 @@ TEST(QueryStripper, KeywordNamesDoNotEndReturnItem) {
               UnorderedElementsAre(Pair(5, "'abc' STARTS WITH skip")));
   EXPECT_THAT(headers("MATCH (n) RETURN n.in, n:With ORDER BY n.in"),
               UnorderedElementsAre(Pair(5, "n.in"), Pair(9, "n:With")));
+  EXPECT_THAT(headers("MATCH (n) RETURN n.in ORDER BY n.in"), UnorderedElementsAre(Pair(5, "n.in")));
   EXPECT_THAT(headers("CALL { WITH 1 AS x RETURN x } RETURN x + 1, 2 + 3"),
               UnorderedElementsAre(Pair(7, "x"), Pair(10, "x + 1"), Pair(14, "2 + 3")));
+  EXPECT_THAT(headers("RETURN COLLECT { MATCH (n) RETURN n.x ORDER BY n.x LIMIT 1 }, n.a"),
+              UnorderedElementsAre(Pair(1, "COLLECT { MATCH (n) RETURN n.x ORDER BY n.x LIMIT 1 }"), Pair(20, "n.a")));
 }
 
 TEST(QueryStripper, ReturnListsAndFunctionCalls) {
