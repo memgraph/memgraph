@@ -331,6 +331,13 @@ TEST_F(TestPrivilegeExtractor, BranchQueriesNeedTheirBranchPrivilege) {
   }
 }
 
+TEST_F(TestPrivilegeExtractor, UsingBranchNeedsBranchUse) {
+  auto *query = QUERY(SINGLE_QUERY(CREATE(PATTERN(NODE("n")))));
+  query->pre_query_directives_.branch_target_ = LITERAL("feature");
+  EXPECT_THAT(GetRequiredPrivileges(query),
+              UnorderedElementsAre(AuthQuery::Privilege::CREATE, AuthQuery::Privilege::BRANCH_USE));
+}
+
 // The coordinator auth-query gate permits exactly CREATE/DROP/SHOW ROLE, GRANT/REVOKE of the coordinator READ/WRITE
 // privileges on a role, and SHOW PRIVILEGES FOR a role; every other auth query (and any grant of a non-coordinator
 // privilege or against a USER) is rejected on a coordinator. This exercises the predicate the interpreter gate uses.

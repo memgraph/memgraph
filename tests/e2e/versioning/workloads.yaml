@@ -8,9 +8,36 @@ versioning_cluster: &versioning_cluster
       setup_queries: []
       validation_queries: []
 
+# Versioning not enabled: nothing it added may be visible.
+versioning_off_cluster: &versioning_off_cluster
+  cluster:
+    main:
+      args: ["--bolt-port", "7687", "--log-level=TRACE"]
+      log_file: "versioning-off-e2e.log"
+      setup_queries: []
+      validation_queries: []
+
 workloads:
+  - name: "Versioning Bolt db=database@branch test"
+    binary: "tests/e2e/pytest_runner.sh"
+    proc: "query_modules/"
+    args: ["versioning/versioning_bolt_db_test.py"]
+    <<: *versioning_cluster
+
   - name: "Versioning DBMS lifecycle with branch sessions"
     binary: "tests/e2e/pytest_runner.sh"
     proc: "query_modules/"
     args: ["versioning/versioning_dbms_lifecycle_test.py"]
     <<: *versioning_cluster
+
+  - name: "Versioning query modules on a branch"
+    binary: "tests/e2e/pytest_runner.sh"
+    proc: "tests/e2e/versioning/query_modules/"
+    args: ["versioning/versioning_mgp_test.py"]
+    <<: *versioning_cluster
+
+  - name: "Versioning off behaves as before"
+    binary: "tests/e2e/pytest_runner.sh"
+    proc: "query_modules/"
+    args: ["versioning/versioning_flag_off_test.py"]
+    <<: *versioning_off_cluster

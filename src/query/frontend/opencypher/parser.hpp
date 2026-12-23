@@ -95,7 +95,7 @@ class Parser {
           word, expected, [](unsigned char a, unsigned char b) { return std::toupper(a) == std::toupper(b); });
     };
     auto const verb = next_word();
-    if (!std::ranges::any_of(std::array<std::string_view, 4>{"CREATE", "DROP", "USE", "SHOW"},
+    if (!std::ranges::any_of(std::array<std::string_view, 5>{"CREATE", "DROP", "USE", "SHOW", "USING"},
                              [&](std::string_view v) { return equals_ignoring_case(verb, v); })) {
       return {};
     }

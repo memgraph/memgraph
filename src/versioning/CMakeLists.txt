@@ -14,6 +14,7 @@ target_sources(mg-versioning
         branch_listing.hpp
         branch_ledger.hpp
         branch_recovery.hpp
+        branch_stats.hpp
         deleted_base_edges.hpp
         edge_overlay_index.hpp
         gate.hpp
@@ -34,6 +35,7 @@ target_sources(mg-versioning
         branch_listing.cpp
         branch_ledger.cpp
         branch_recovery.cpp
+        branch_stats.cpp
         gate.cpp
         history_replay.cpp
         startup.cpp
