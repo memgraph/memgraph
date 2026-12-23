@@ -63,9 +63,13 @@ class VersioningBranchCoreTest : public testing::Test {
   // Runs on main just before the fork pin, for a test that must change main after its initial setup.
   virtual void BeforeFork() {}
 
+  // A branch is always durable, so main has a WAL, in a per-test directory removed in TearDown.
   virtual ms::Config MainConfig() const {
     ms::Config config;
     config.gc = {.type = ms::Config::Gc::Type::NONE};
+    config.durability.storage_directory = main_dir_;
+    config.durability.root_data_directory = main_dir_;
+    config.durability.snapshot_wal_mode = ms::Config::Durability::SnapshotWalMode::PERIODIC_SNAPSHOT_WITH_WAL;
     return config;
   }
 
@@ -95,7 +99,7 @@ class VersioningBranchCoreTest : public testing::Test {
     fork_ts_ = storage_->RegisterForkPin();
     fork_.vertex_gid_floor = storage_->vertex_id_.load(std::memory_order_acquire);
     fork_.edge_gid_floor = storage_->edge_id_.load(std::memory_order_acquire);
-    auto built = mv::BranchCore::Build(*storage_, fork_, fork_ts_);
+    auto built = mv::BranchCore::Build(*storage_, fork_, fork_ts_, /*branch_id=*/0);
     ASSERT_TRUE(built.has_value());
     core_ = std::move(*built);
   }
@@ -106,10 +110,14 @@ class VersioningBranchCoreTest : public testing::Test {
     storage_.reset();
     scope_.reset();
     pool_.reset();
+    std::error_code ec;
+    std::filesystem::remove_all(main_dir_, ec);
   }
 
   ms::InMemoryStorage &BranchStorage() { return core_->branch_storage(); }
 
+  std::filesystem::path main_dir_{std::filesystem::temp_directory_path() /
+                                  ("versioning_branch_core_" + memgraph::utils::GenerateUUID())};
   prometheus::Gauge delta_gauge_;
   memgraph::utils::MemoryTracker db_tracker_;
   std::unique_ptr<memgraph::memory::ArenaPool> pool_;
@@ -124,7 +132,7 @@ class VersioningBranchCoreTest : public testing::Test {
 class VersioningBranchCoreConfigTest : public VersioningBranchCoreTest {
  protected:
   ms::Config MainConfig() const override {
-    ms::Config config;
+    auto config = VersioningBranchCoreTest::MainConfig();
     config.gc = {.type = ms::Config::Gc::Type::PERIODIC, .interval = std::chrono::milliseconds(20)};
     config.experimental_commit_lock_narrowing = true;
     config.salient.items.enable_label_index_auto_creation = true;
@@ -134,31 +142,6 @@ class VersioningBranchCoreConfigTest : public VersioningBranchCoreTest {
     config.salient.items.storage_light_edge = true;
     return config;
   }
-};
-
-// Main is durable, so a branch storage that inherited main's durability settings would leave files on disk.
-class VersioningBranchCoreDurableMainTest : public VersioningBranchCoreTest {
- protected:
-  VersioningBranchCoreDurableMainTest()
-      : main_dir_(std::filesystem::temp_directory_path() /
-                  ("versioning_branch_core_" + memgraph::utils::GenerateUUID())) {}
-
-  ms::Config MainConfig() const override {
-    auto config = VersioningBranchCoreTest::MainConfig();
-    config.durability.storage_directory = main_dir_;
-    config.durability.root_data_directory = main_dir_;
-    config.durability.snapshot_wal_mode = ms::Config::Durability::SnapshotWalMode::PERIODIC_SNAPSHOT_WITH_WAL;
-    config.durability.snapshot_on_exit = true;
-    return config;
-  }
-
-  void TearDown() override {
-    VersioningBranchCoreTest::TearDown();
-    std::error_code ec;
-    std::filesystem::remove_all(main_dir_, ec);
-  }
-
-  std::filesystem::path main_dir_;
 };
 
 // Main started in analytical mode and was switched to transactional before the fork, so its startup config says
@@ -365,7 +348,8 @@ TEST_F(VersioningBranchCoreTest, GidFloorsComeFromTheForkPointAndSeedTheBranchSt
   }
   EXPECT_EQ(core_->overlay_index().Floor(), 2U) << "main's later creates must not move the floor";
 
-  auto other = mv::BranchCore::Build(*storage_, {.vertex_gid_floor = 7, .edge_gid_floor = 5}, fork_ts_);
+  auto other =
+      mv::BranchCore::Build(*storage_, {.vertex_gid_floor = 7, .edge_gid_floor = 5}, fork_ts_, /*branch_id=*/1);
   ASSERT_TRUE(other.has_value());
   EXPECT_EQ((*other)->overlay_index().Floor(), 7U);
   EXPECT_EQ((*other)->edge_overlay_index().Floor(), 5U);
@@ -373,17 +357,15 @@ TEST_F(VersioningBranchCoreTest, GidFloorsComeFromTheForkPointAndSeedTheBranchSt
   EXPECT_EQ((*other)->branch_storage().edge_id_.load(), 5U);
 }
 
-TEST_F(VersioningBranchCoreDurableMainTest, BranchStorageWritesNothingToDiskWhenMainIsDurable) {
-  ASSERT_EQ(storage_->config_.durability.snapshot_wal_mode,
-            ms::Config::Durability::SnapshotWalMode::PERIODIC_SNAPSHOT_WITH_WAL);
+TEST_F(VersioningBranchCoreTest, BranchStorageWritesItsWalUnderMainsBranchesDirectoryOnly) {
   {
     auto acc = BranchStorage().Access(ms::WRITE);
     auto v = acc->CreateVertex();
     ASSERT_TRUE(v.AddLabel(storage_->NameToLabel("Durable")).has_value());
-    ASSERT_TRUE(v.SetProperty(storage_->NameToProperty("p"), ms::PropertyValue{1}).has_value());
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
   core_.reset();
+  EXPECT_TRUE(std::filesystem::exists(main_dir_ / mv::kBranchesDirectory / "0" / "wal"));
   EXPECT_FALSE(std::filesystem::exists(main_dir_ / "versioning_branch_storage"));
 }
 
@@ -415,7 +397,7 @@ TEST_F(VersioningBranchCoreTest, ChangeFiltersAreTheCoresOwn) {
 
 TEST_F(VersioningBranchCoreTest, BuildRejectsAnUnpinnedForkTimestamp) {
   const uint64_t never_pinned_ts = fork_ts_ + 1000;
-  auto result = mv::BranchCore::Build(*storage_, fork_, never_pinned_ts);
+  auto result = mv::BranchCore::Build(*storage_, fork_, never_pinned_ts, /*branch_id=*/0);
   ASSERT_FALSE(result.has_value());
   EXPECT_NE(result.error().message.find(std::to_string(never_pinned_ts)), std::string::npos) << result.error().message;
   EXPECT_FALSE(storage_->HistoricalAccess(never_pinned_ts).has_value()) << "a failed build must leak no pin";
@@ -540,6 +522,9 @@ class VersioningBranchEngineTest : public testing::Test {
     config.gc = {.type = ms::Config::Gc::Type::NONE};
     config.salient.items.storage_light_edge = LightEdge();
     config.salient.items.properties_on_edges = PropertiesOnEdges();
+    config.durability.storage_directory = main_dir_;
+    config.durability.root_data_directory = main_dir_;
+    config.durability.snapshot_wal_mode = ms::Config::Durability::SnapshotWalMode::PERIODIC_SNAPSHOT_WITH_WAL;
     storage_ = std::make_unique<ms::InMemoryStorage>(config);
   }
 
@@ -548,7 +533,12 @@ class VersioningBranchEngineTest : public testing::Test {
     branch_.reset();
     if (fork_ts_.has_value()) storage_->ReleaseForkPin(*fork_ts_);
     storage_.reset();
+    std::error_code ec;
+    std::filesystem::remove_all(main_dir_, ec);
   }
+
+  std::filesystem::path main_dir_{std::filesystem::temp_directory_path() /
+                                  ("versioning_branch_engine_" + memgraph::utils::GenerateUUID())};
 
   uint64_t ForkNow() {
     fork_ts_ = storage_->RegisterForkPin();
@@ -556,7 +546,7 @@ class VersioningBranchEngineTest : public testing::Test {
   }
 
   void Fork() {
-    auto result = memgraph::tests::versioning_core::BranchFromFork(*storage_, ForkNow());
+    auto result = memgraph::tests::versioning_core::BranchFromFork(*storage_, ForkNow(), /*branch_id=*/0);
     ASSERT_TRUE(result.has_value());
     branch_ = std::move(*result);
   }
@@ -1637,7 +1627,7 @@ TEST_F(VersioningBranchEngineTest, PostForkPreBuildMainObjectsAreBaseCandidatesB
   inflight.reset();
 
   // Lazy first build, after all of the above.
-  auto built = memgraph::tests::versioning_core::BranchFromFork(storage, *fork_ts_);
+  auto built = memgraph::tests::versioning_core::BranchFromFork(storage, *fork_ts_, /*branch_id=*/0);
   ASSERT_TRUE(built.has_value());
   branch_ = std::move(*built);
   auto const vertex_floor = Core().overlay_index().Floor();

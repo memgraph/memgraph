@@ -11,7 +11,7 @@
 
 #ifdef MG_ENTERPRISE
 
-#include "dbms/inmemory/history_replay.hpp"
+#include "versioning/history_replay.hpp"
 
 #include <algorithm>
 #include <exception>
@@ -29,12 +29,9 @@
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/transaction_constants.hpp"
 
-namespace memgraph::dbms {
+namespace memgraph::versioning {
 
 namespace {
-uint64_t LastDurableTimestamp(storage::InMemoryStorage const &storage) {
-  return storage.repl_storage_state_.commit_ts_info_.load(std::memory_order_acquire).ldt_;
-}
 
 // Applies the transactions of `wal_path` newer than the last durable timestamp as commits that do not append to the
 // WAL, calling `on_txn_begin` with each one's durable timestamp before its first delta.
@@ -85,9 +82,9 @@ std::expected<std::vector<uint64_t>, std::string> ReplayHistoryTail(storage::InM
   try {
     for (const auto &file : tail.wal_files) {
       const auto info = storage::durability::ReadWalContents(file);
-      const auto ldt_before = LastDurableTimestamp(storage);
+      const auto ldt_before = storage.LastDurableTimestamp();
       ReplayWalFile(storage, file, info, pin_due);
-      if (const auto ldt_after = LastDurableTimestamp(storage); ldt_after != ldt_before) {
+      if (const auto ldt_after = storage.LastDurableTimestamp(); ldt_after != ldt_before) {
         storage.repl_storage_state_.RecordWalEpoch(info.epoch_id, ldt_after);
       }
     }
@@ -101,5 +98,5 @@ std::expected<std::vector<uint64_t>, std::string> ReplayHistoryTail(storage::InM
   return pins;
 }
 
-}  // namespace memgraph::dbms
+}  // namespace memgraph::versioning
 #endif
