@@ -1002,7 +1002,8 @@ class InMemoryStorage final : public Storage {
  public:
   // `under_unique_access` runs once the UNIQUE hold is taken, before anything changes; it may throw to refuse.
   void SetStorageMode(StorageMode storage_mode, const std::function<void()> &under_unique_access = {});
-#else
+#endif
+#ifndef MG_ENTERPRISE
   void SetStorageMode(StorageMode storage_mode);
 #endif
 
