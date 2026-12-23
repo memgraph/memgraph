@@ -36,6 +36,31 @@ using namespace memgraph::storage;
 constexpr auto testSuite = "storage_v2_schema_info";
 const std::filesystem::path storage_directory{std::filesystem::temp_directory_path() / testSuite};
 
+// Reads a vertex back by gid, failing the test if it is gone. The accessor's optional is returned as it is, so a
+// caller can look the same vertex up again later; a miss throws rather than asserts so that the result is always
+// safe to dereference, and googletest reports the throw as a test failure.
+auto FindVertex(const auto &acc, Gid gid, View view = View::NEW) {
+  auto vertex = acc->FindVertex(gid, view);
+  if (!vertex) {
+    throw std::runtime_error("vertex " + std::to_string(gid.AsUint()) + " not found");
+  }
+  return vertex;
+}
+
+// Reads two vertices back by gid, failing the test if either is gone.
+auto FindVertices(const auto &acc, Gid first, Gid second, View view = View::NEW) {
+  return std::pair{FindVertex(acc, first, view), FindVertex(acc, second, view)};
+}
+
+// One entry of a schema info "properties" array: the key, the single type its values have, how many objects carry it,
+// and the share of the objects in the group that do.
+nlohmann::json PropertyJson(std::string_view key, std::string_view type, int count = 1, double filling_factor = 100.0) {
+  return nlohmann::json::object({{"count", count},
+                                 {"filling_factor", filling_factor},
+                                 {"key", std::string{key}},
+                                 {"types", nlohmann::json::array({{{"count", count}, {"type", std::string{type}}}})}});
+}
+
 struct InMemTransactional {};
 
 struct InMemAnalytical {};
@@ -737,8 +762,7 @@ TYPED_TEST(SchemaInfoTest, MultipleVertices) {
   // change property type
   {
     auto acc = in_memory->Access(memgraph::storage::WRITE);
-    auto v = acc->FindVertex(tmp_gid, memgraph::storage::View::NEW);
-    ASSERT_TRUE(v);
+    auto v = FindVertex(acc, tmp_gid);
     ASSERT_TRUE(v->SetProperty(p2, memgraph::storage::PropertyValue{"String"}).has_value());
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
@@ -820,12 +844,9 @@ TYPED_TEST(SchemaInfoTest, MultipleVertices) {
         const auto prop1 = nlohmann::json::object({{"type", "Boolean"}, {"count", 1}});
         const auto prop2 = nlohmann::json::object({{"type", "Integer"}, {"count", 1}});
         const auto prop3 = nlohmann::json::object({{"type", "String"}, {"count", 2}});
-        EXPECT_TRUE(
-            std::any_of(json_p2_types.begin(), json_p2_types.end(), [&](const auto &in) { return in == prop1; }));
-        EXPECT_TRUE(
-            std::any_of(json_p2_types.begin(), json_p2_types.end(), [&](const auto &in) { return in == prop2; }));
-        EXPECT_TRUE(
-            std::any_of(json_p2_types.begin(), json_p2_types.end(), [&](const auto &in) { return in == prop3; }));
+        EXPECT_THAT(json_p2_types, testing::Contains(prop1));
+        EXPECT_THAT(json_p2_types, testing::Contains(prop2));
+        EXPECT_THAT(json_p2_types, testing::Contains(prop3));
 
         const auto json_p3 =
             std::find_if(json_prop.begin(), json_prop.end(), [&](const auto &in) { return in["key"] == "p3"; });
@@ -859,8 +880,7 @@ TYPED_TEST(SchemaInfoTest, MultipleVertices) {
   // change label
   {
     auto acc = in_memory->Access(memgraph::storage::WRITE);
-    auto v = acc->FindVertex(tmp_gid, memgraph::storage::View::NEW);
-    ASSERT_TRUE(v);
+    auto v = FindVertex(acc, tmp_gid);
     ASSERT_TRUE(v->AddLabel(l).has_value());
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
@@ -880,12 +900,9 @@ TYPED_TEST(SchemaInfoTest, MultipleVertices) {
         const auto prop1 = nlohmann::json::object({{"type", "Boolean"}, {"count", 1}});
         const auto prop2 = nlohmann::json::object({{"type", "Integer"}, {"count", 1}});
         const auto prop3 = nlohmann::json::object({{"type", "String"}, {"count", 1}});
-        EXPECT_TRUE(
-            std::any_of(json_prop_types.begin(), json_prop_types.end(), [&](const auto &in) { return in == prop1; }));
-        EXPECT_TRUE(
-            std::any_of(json_prop_types.begin(), json_prop_types.end(), [&](const auto &in) { return in == prop2; }));
-        EXPECT_TRUE(
-            std::any_of(json_prop_types.begin(), json_prop_types.end(), [&](const auto &in) { return in == prop3; }));
+        EXPECT_THAT(json_prop_types, testing::Contains(prop1));
+        EXPECT_THAT(json_prop_types, testing::Contains(prop2));
+        EXPECT_THAT(json_prop_types, testing::Contains(prop3));
       } else if (json_node["labels"] == nlohmann::json::array({"L1"})) {
         EXPECT_EQ(json_node["count"], 2);
         const auto &json_prop = json_node["properties"];
@@ -926,8 +943,7 @@ TYPED_TEST(SchemaInfoTest, MultipleVertices) {
   // remove vertex with properties
   {
     auto acc = in_memory->Access(memgraph::storage::WRITE);
-    auto v = acc->FindVertex(tmp_gid, memgraph::storage::View::NEW);
-    ASSERT_TRUE(v);
+    auto v = FindVertex(acc, tmp_gid);
     ASSERT_TRUE(acc->DeleteVertex(&*v).has_value());
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
@@ -947,12 +963,9 @@ TYPED_TEST(SchemaInfoTest, MultipleVertices) {
         const auto prop1 = nlohmann::json::object({{"type", "Boolean"}, {"count", 1}});
         const auto prop2 = nlohmann::json::object({{"type", "Integer"}, {"count", 1}});
         const auto prop3 = nlohmann::json::object({{"type", "String"}, {"count", 1}});
-        EXPECT_TRUE(
-            std::any_of(json_prop_types.begin(), json_prop_types.end(), [&](const auto &in) { return in == prop1; }));
-        EXPECT_TRUE(
-            std::any_of(json_prop_types.begin(), json_prop_types.end(), [&](const auto &in) { return in == prop2; }));
-        EXPECT_TRUE(
-            std::any_of(json_prop_types.begin(), json_prop_types.end(), [&](const auto &in) { return in == prop3; }));
+        EXPECT_THAT(json_prop_types, testing::Contains(prop1));
+        EXPECT_THAT(json_prop_types, testing::Contains(prop2));
+        EXPECT_THAT(json_prop_types, testing::Contains(prop3));
       } else if (json_node["labels"] == nlohmann::json::array({"L1"})) {
         EXPECT_EQ(json_node["count"], 1);
         const auto &json_prop = json_node["properties"];
@@ -1021,10 +1034,7 @@ TYPED_TEST(SchemaInfoTest, SingleEdge) {
   // delete edge
   {
     auto acc = in_memory->Access(memgraph::storage::WRITE);
-    auto v1 = acc->FindVertex(v1_gid, memgraph::storage::View::NEW);
-    auto v2 = acc->FindVertex(v2_gid, memgraph::storage::View::NEW);
-    ASSERT_TRUE(v1);
-    ASSERT_TRUE(v2);
+    auto [v1, v2] = FindVertices(acc, v1_gid, v2_gid);
     auto edge_acc = acc->FindEdge(edge_gid, memgraph::storage::View::NEW, e, &*v1, &*v2);
     ASSERT_TRUE(edge_acc);
     ASSERT_TRUE(acc->DeleteEdge(&*edge_acc).has_value());
@@ -1038,17 +1048,13 @@ TYPED_TEST(SchemaInfoTest, SingleEdge) {
   // change from label
   {
     auto acc = in_memory->Access(memgraph::storage::WRITE);
-    auto v1 = acc->FindVertex(v1_gid, memgraph::storage::View::NEW);
-    auto v2 = acc->FindVertex(v2_gid, memgraph::storage::View::NEW);
-    ASSERT_TRUE(v1);
-    ASSERT_TRUE(v2);
+    auto [v1, v2] = FindVertices(acc, v1_gid, v2_gid);
     auto edge = acc->CreateEdge(&*v1, &*v2, e2);
     ASSERT_TRUE(edge.has_value());
     edge_gid = edge->Gid();
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
     acc = in_memory->Access(memgraph::storage::WRITE);
-    v1 = acc->FindVertex(v1_gid, memgraph::storage::View::NEW);
-    ASSERT_TRUE(v1);
+    v1 = FindVertex(acc, v1_gid);
     ASSERT_TRUE(v1->AddLabel(l).has_value());
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
@@ -1064,10 +1070,7 @@ TYPED_TEST(SchemaInfoTest, SingleEdge) {
   // delete edge - rollback
   if (in_memory->storage_mode_ == memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL) {
     auto acc = in_memory->Access(memgraph::storage::WRITE);
-    auto v1 = acc->FindVertex(v1_gid, memgraph::storage::View::NEW);
-    auto v2 = acc->FindVertex(v2_gid, memgraph::storage::View::NEW);
-    ASSERT_TRUE(v1);
-    ASSERT_TRUE(v2);
+    auto [v1, v2] = FindVertices(acc, v1_gid, v2_gid);
     auto edge_acc = acc->FindEdge(edge_gid, memgraph::storage::View::NEW, e2, &*v1, &*v2);
     ASSERT_TRUE(edge_acc);
     ASSERT_TRUE(acc->DeleteEdge(&*edge_acc).has_value());
@@ -1085,8 +1088,7 @@ TYPED_TEST(SchemaInfoTest, SingleEdge) {
   // change to label
   {
     auto acc = in_memory->Access(memgraph::storage::WRITE);
-    auto v2 = acc->FindVertex(v2_gid, memgraph::storage::View::NEW);
-    ASSERT_TRUE(v2);
+    auto v2 = FindVertex(acc, v2_gid);
     ASSERT_TRUE(v2->AddLabel(l2).has_value());
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
@@ -1122,10 +1124,7 @@ TYPED_TEST(SchemaInfoTest, SingleEdge) {
   // create delete commit
   {
     auto acc = in_memory->Access(memgraph::storage::WRITE);
-    auto v1 = acc->FindVertex(v1_gid, memgraph::storage::View::NEW);
-    auto v2 = acc->FindVertex(v2_gid, memgraph::storage::View::NEW);
-    ASSERT_TRUE(v1);
-    ASSERT_TRUE(v2);
+    auto [v1, v2] = FindVertices(acc, v1_gid, v2_gid);
     auto edge = acc->CreateEdge(&*v1, &*v2, e3);
     ASSERT_TRUE(edge.has_value());
     ASSERT_TRUE(acc->DeleteEdge(&edge.value()).has_value());
@@ -1143,10 +1142,7 @@ TYPED_TEST(SchemaInfoTest, SingleEdge) {
   // delete change labels commit
   {
     auto acc = in_memory->Access(memgraph::storage::WRITE);
-    auto v1 = acc->FindVertex(v1_gid, memgraph::storage::View::NEW);
-    auto v2 = acc->FindVertex(v2_gid, memgraph::storage::View::NEW);
-    ASSERT_TRUE(v1);
-    ASSERT_TRUE(v2);
+    auto [v1, v2] = FindVertices(acc, v1_gid, v2_gid);
     auto edge_acc = acc->FindEdge(edge_gid, memgraph::storage::View::NEW, e2, &*v1, &*v2);
     ASSERT_TRUE(edge_acc);
     ASSERT_TRUE(acc->DeleteEdge(&*edge_acc).has_value());
@@ -1251,18 +1247,15 @@ TYPED_TEST(SchemaInfoTest, MultipleEdges) {
                                             {"properties", nlohmann::json::array({/* empty */})}});
 
     ASSERT_EQ(json_edges.size(), 3);
-    ASSERT_TRUE(std::any_of(json_edges.begin(), json_edges.end(), [&](const auto &in) { return in == e1; }));
-    ASSERT_TRUE(std::any_of(json_edges.begin(), json_edges.end(), [&](const auto &in) { return in == e2; }));
-    ASSERT_TRUE(std::any_of(json_edges.begin(), json_edges.end(), [&](const auto &in) { return in == e3; }));
+    ASSERT_THAT(json_edges, testing::Contains(e1));
+    ASSERT_THAT(json_edges, testing::Contains(e2));
+    ASSERT_THAT(json_edges, testing::Contains(e3));
   }
 
   // delete edge
   {
     auto acc = in_memory->Access(memgraph::storage::WRITE);
-    auto v1 = acc->FindVertex(v1_gid, memgraph::storage::View::NEW);
-    auto v2 = acc->FindVertex(v2_gid, memgraph::storage::View::NEW);
-    ASSERT_TRUE(v1);
-    ASSERT_TRUE(v2);
+    auto [v1, v2] = FindVertices(acc, v1_gid, v2_gid);
     auto edge_acc = acc->FindEdge(e1_gid, memgraph::storage::View::NEW, e, &*v1, &*v2);
     ASSERT_TRUE(edge_acc);
     ASSERT_TRUE(acc->DeleteEdge(&*edge_acc).has_value());
@@ -1284,15 +1277,14 @@ TYPED_TEST(SchemaInfoTest, MultipleEdges) {
                                             {"properties", nlohmann::json::array({/* empty */})}});
 
     ASSERT_EQ(json_edges.size(), 2);
-    ASSERT_TRUE(std::any_of(json_edges.begin(), json_edges.end(), [&](const auto &in) { return in == e2; }));
-    ASSERT_TRUE(std::any_of(json_edges.begin(), json_edges.end(), [&](const auto &in) { return in == e3; }));
+    ASSERT_THAT(json_edges, testing::Contains(e2));
+    ASSERT_THAT(json_edges, testing::Contains(e3));
   }
 
   // change vertex label
   {
     auto acc = in_memory->Access(memgraph::storage::WRITE);
-    auto v1 = acc->FindVertex(v1_gid, memgraph::storage::View::NEW);
-    ASSERT_TRUE(v1);
+    auto v1 = FindVertex(acc, v1_gid);
     ASSERT_TRUE(v1->AddLabel(l).has_value());
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
@@ -1313,17 +1305,14 @@ TYPED_TEST(SchemaInfoTest, MultipleEdges) {
                                             {"properties", nlohmann::json::array({/* empty */})}});
 
     ASSERT_EQ(json_edges.size(), 2);
-    ASSERT_TRUE(std::any_of(json_edges.begin(), json_edges.end(), [&](const auto &in) { return in == e2; }));
-    ASSERT_TRUE(std::any_of(json_edges.begin(), json_edges.end(), [&](const auto &in) { return in == e3; }));
+    ASSERT_THAT(json_edges, testing::Contains(e2));
+    ASSERT_THAT(json_edges, testing::Contains(e3));
   }
 
   // delete edge - rollback
   if (in_memory->storage_mode_ == memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL) {
     auto acc = in_memory->Access(memgraph::storage::WRITE);
-    auto v1 = acc->FindVertex(v1_gid, memgraph::storage::View::NEW);
-    auto v2 = acc->FindVertex(v2_gid, memgraph::storage::View::NEW);
-    ASSERT_TRUE(v1);
-    ASSERT_TRUE(v2);
+    auto [v1, v2] = FindVertices(acc, v1_gid, v2_gid);
     auto edge_acc = acc->FindEdge(e2_gid, memgraph::storage::View::NEW, e2, &*v2, &*v1);
     ASSERT_TRUE(edge_acc);
     ASSERT_TRUE(acc->DeleteEdge(&*edge_acc).has_value());
@@ -1346,8 +1335,8 @@ TYPED_TEST(SchemaInfoTest, MultipleEdges) {
                                             {"properties", nlohmann::json::array({/* empty */})}});
 
     ASSERT_EQ(json_edges.size(), 2);
-    ASSERT_TRUE(std::any_of(json_edges.begin(), json_edges.end(), [&](const auto &in) { return in == e2; }));
-    ASSERT_TRUE(std::any_of(json_edges.begin(), json_edges.end(), [&](const auto &in) { return in == e3; }));
+    ASSERT_THAT(json_edges, testing::Contains(e2));
+    ASSERT_THAT(json_edges, testing::Contains(e3));
   }
 
   // create multiple edges
@@ -1395,11 +1384,11 @@ TYPED_TEST(SchemaInfoTest, MultipleEdges) {
                                                 {"properties", nlohmann::json::array({/* empty */})}});
 
     ASSERT_EQ(json_edges.size(), 5);
-    ASSERT_TRUE(std::any_of(json_edges.begin(), json_edges.end(), [&](const auto &in) { return in == e2; }));
-    ASSERT_TRUE(std::any_of(json_edges.begin(), json_edges.end(), [&](const auto &in) { return in == e3; }));
-    ASSERT_TRUE(std::any_of(json_edges.begin(), json_edges.end(), [&](const auto &in) { return in == e_new; }));
-    ASSERT_TRUE(std::any_of(json_edges.begin(), json_edges.end(), [&](const auto &in) { return in == e2_new; }));
-    ASSERT_TRUE(std::any_of(json_edges.begin(), json_edges.end(), [&](const auto &in) { return in == e3_new; }));
+    ASSERT_THAT(json_edges, testing::Contains(e2));
+    ASSERT_THAT(json_edges, testing::Contains(e3));
+    ASSERT_THAT(json_edges, testing::Contains(e_new));
+    ASSERT_THAT(json_edges, testing::Contains(e2_new));
+    ASSERT_THAT(json_edges, testing::Contains(e3_new));
   }
 
   // delete vertices
@@ -1460,10 +1449,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, SingleEdge) {
   // add edge properties
   {
     auto acc = in_memory->Access(memgraph::storage::WRITE);
-    auto v1 = acc->FindVertex(v1_gid, memgraph::storage::View::NEW);
-    auto v2 = acc->FindVertex(v2_gid, memgraph::storage::View::NEW);
-    ASSERT_TRUE(v1);
-    ASSERT_TRUE(v2);
+    auto [v1, v2] = FindVertices(acc, v1_gid, v2_gid);
     auto edge_acc = acc->FindEdge(edge_gid, memgraph::storage::View::NEW, e, &*v1, &*v2);
     ASSERT_TRUE(edge_acc);
     ASSERT_TRUE(edge_acc->SetProperty(p2, PropertyValue{"a"}).has_value());
@@ -1480,27 +1466,18 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, SingleEdge) {
     ASSERT_EQ(json["edges"][0]["count"], 1);
     const auto &json_edges_properties = json["edges"][0]["properties"];
 
-    const auto p1 = nlohmann::json::object({{"filling_factor", 100.0},
-                                            {"key", "p1"},
-                                            {"count", 1},
-                                            {"types", nlohmann::json::array({{{"type", "Integer"}, {"count", 1}}})}});
-    const auto p2 = nlohmann::json::object({{"filling_factor", 100.0},
-                                            {"key", "p2"},
-                                            {"count", 1},
-                                            {"types", nlohmann::json::array({{{"type", "String"}, {"count", 1}}})}});
+    const auto p1 = PropertyJson("p1", "Integer");
+    const auto p2 = PropertyJson("p2", "String");
 
     ASSERT_EQ(json_edges_properties.size(), 2);
-    ASSERT_TRUE(std::any_of(
-        json_edges_properties.begin(), json_edges_properties.end(), [&](const auto &in) { return in == p1; }));
-    ASSERT_TRUE(std::any_of(
-        json_edges_properties.begin(), json_edges_properties.end(), [&](const auto &in) { return in == p2; }));
+    ASSERT_THAT(json_edges_properties, testing::Contains(p1));
+    ASSERT_THAT(json_edges_properties, testing::Contains(p2));
   }
 
   // change from label
   {
     auto acc = in_memory->Access(memgraph::storage::WRITE);
-    auto v1 = acc->FindVertex(v1_gid, memgraph::storage::View::NEW);
-    ASSERT_TRUE(v1);
+    auto v1 = FindVertex(acc, v1_gid);
     ASSERT_TRUE(v1->AddLabel(l).has_value());
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
@@ -1513,29 +1490,18 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, SingleEdge) {
     ASSERT_EQ(json["edges"][0]["count"], 1);
     const auto &json_edges_properties = json["edges"][0]["properties"];
 
-    const auto p1 = nlohmann::json::object({{"filling_factor", 100.0},
-                                            {"key", "p1"},
-                                            {"count", 1},
-                                            {"types", nlohmann::json::array({{{"type", "Integer"}, {"count", 1}}})}});
-    const auto p2 = nlohmann::json::object({{"filling_factor", 100.0},
-                                            {"key", "p2"},
-                                            {"count", 1},
-                                            {"types", nlohmann::json::array({{{"type", "String"}, {"count", 1}}})}});
+    const auto p1 = PropertyJson("p1", "Integer");
+    const auto p2 = PropertyJson("p2", "String");
 
     ASSERT_EQ(json_edges_properties.size(), 2);
-    ASSERT_TRUE(std::any_of(
-        json_edges_properties.begin(), json_edges_properties.end(), [&](const auto &in) { return in == p1; }));
-    ASSERT_TRUE(std::any_of(
-        json_edges_properties.begin(), json_edges_properties.end(), [&](const auto &in) { return in == p2; }));
+    ASSERT_THAT(json_edges_properties, testing::Contains(p1));
+    ASSERT_THAT(json_edges_properties, testing::Contains(p2));
   }
 
   // delete edge - rollback
   if (in_memory->storage_mode_ == memgraph::storage::StorageMode::IN_MEMORY_TRANSACTIONAL) {
     auto acc = in_memory->Access(memgraph::storage::WRITE);
-    auto v1 = acc->FindVertex(v1_gid, memgraph::storage::View::NEW);
-    auto v2 = acc->FindVertex(v2_gid, memgraph::storage::View::NEW);
-    ASSERT_TRUE(v1);
-    ASSERT_TRUE(v2);
+    auto [v1, v2] = FindVertices(acc, v1_gid, v2_gid);
     auto edge_acc = acc->FindEdge(edge_gid, memgraph::storage::View::NEW, e, &*v1, &*v2);
     ASSERT_TRUE(edge_acc);
     ASSERT_TRUE(acc->DeleteEdge(&*edge_acc).has_value());
@@ -1550,27 +1516,18 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, SingleEdge) {
     ASSERT_EQ(json["edges"][0]["count"], 1);
     const auto &json_edges_properties = json["edges"][0]["properties"];
 
-    const auto p1 = nlohmann::json::object({{"filling_factor", 100.0},
-                                            {"key", "p1"},
-                                            {"count", 1},
-                                            {"types", nlohmann::json::array({{{"type", "Integer"}, {"count", 1}}})}});
-    const auto p2 = nlohmann::json::object({{"filling_factor", 100.0},
-                                            {"key", "p2"},
-                                            {"count", 1},
-                                            {"types", nlohmann::json::array({{{"type", "String"}, {"count", 1}}})}});
+    const auto p1 = PropertyJson("p1", "Integer");
+    const auto p2 = PropertyJson("p2", "String");
 
     ASSERT_EQ(json_edges_properties.size(), 2);
-    ASSERT_TRUE(std::any_of(
-        json_edges_properties.begin(), json_edges_properties.end(), [&](const auto &in) { return in == p1; }));
-    ASSERT_TRUE(std::any_of(
-        json_edges_properties.begin(), json_edges_properties.end(), [&](const auto &in) { return in == p2; }));
+    ASSERT_THAT(json_edges_properties, testing::Contains(p1));
+    ASSERT_THAT(json_edges_properties, testing::Contains(p2));
   }
 
   // change to label
   {
     auto acc = in_memory->Access(memgraph::storage::WRITE);
-    auto v2 = acc->FindVertex(v2_gid, memgraph::storage::View::NEW);
-    ASSERT_TRUE(v2);
+    auto v2 = FindVertex(acc, v2_gid);
     ASSERT_TRUE(v2->AddLabel(l2).has_value());
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
     const auto json = schema_info.ToJson(*in_memory->name_id_mapper_, in_memory->enum_store_);
@@ -1583,20 +1540,12 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, SingleEdge) {
     ASSERT_EQ(json["edges"][0]["count"], 1);
     const auto &json_edges_properties = json["edges"][0]["properties"];
 
-    const auto p1 = nlohmann::json::object({{"filling_factor", 100.0},
-                                            {"key", "p1"},
-                                            {"count", 1},
-                                            {"types", nlohmann::json::array({{{"type", "Integer"}, {"count", 1}}})}});
-    const auto p2 = nlohmann::json::object({{"filling_factor", 100.0},
-                                            {"key", "p2"},
-                                            {"count", 1},
-                                            {"types", nlohmann::json::array({{{"type", "String"}, {"count", 1}}})}});
+    const auto p1 = PropertyJson("p1", "Integer");
+    const auto p2 = PropertyJson("p2", "String");
 
     ASSERT_EQ(json_edges_properties.size(), 2);
-    ASSERT_TRUE(std::any_of(
-        json_edges_properties.begin(), json_edges_properties.end(), [&](const auto &in) { return in == p1; }));
-    ASSERT_TRUE(std::any_of(
-        json_edges_properties.begin(), json_edges_properties.end(), [&](const auto &in) { return in == p2; }));
+    ASSERT_THAT(json_edges_properties, testing::Contains(p1));
+    ASSERT_THAT(json_edges_properties, testing::Contains(p2));
   }
 
   // change to and from label->edges
@@ -1619,27 +1568,18 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, SingleEdge) {
     ASSERT_EQ(json["edges"][0]["count"], 1);
     const auto &json_edges_properties = json["edges"][0]["properties"];
 
-    const auto p1 = nlohmann::json::object({{"filling_factor", 100.0},
-                                            {"key", "p1"},
-                                            {"count", 1},
-                                            {"types", nlohmann::json::array({{{"type", "Integer"}, {"count", 1}}})}});
-    const auto p2 = nlohmann::json::object({{"filling_factor", 100.0},
-                                            {"key", "p2"},
-                                            {"count", 1},
-                                            {"types", nlohmann::json::array({{{"type", "String"}, {"count", 1}}})}});
+    const auto p1 = PropertyJson("p1", "Integer");
+    const auto p2 = PropertyJson("p2", "String");
 
     ASSERT_EQ(json_edges_properties.size(), 2);
-    ASSERT_TRUE(std::any_of(
-        json_edges_properties.begin(), json_edges_properties.end(), [&](const auto &in) { return in == p1; }));
-    ASSERT_TRUE(std::any_of(
-        json_edges_properties.begin(), json_edges_properties.end(), [&](const auto &in) { return in == p2; }));
+    ASSERT_THAT(json_edges_properties, testing::Contains(p1));
+    ASSERT_THAT(json_edges_properties, testing::Contains(p2));
   }
 
   // delete edge property
   {
     auto acc = in_memory->Access(memgraph::storage::WRITE);
-    auto v1 = acc->FindVertex(v1_gid, memgraph::storage::View::NEW);
-    ASSERT_TRUE(v1);
+    auto v1 = FindVertex(acc, v1_gid);
     auto edges = v1->OutEdges(memgraph::storage::View::NEW);
     ASSERT_EQ(edges->edges.size(), 1);
     ASSERT_TRUE(edges->edges[0].SetProperty(p2, PropertyValue{}).has_value());
@@ -1654,14 +1594,10 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, SingleEdge) {
     ASSERT_EQ(json["edges"][0]["count"], 1);
     const auto &json_edges_properties = json["edges"][0]["properties"];
 
-    const auto p1 = nlohmann::json::object({{"filling_factor", 100.0},
-                                            {"key", "p1"},
-                                            {"count", 1},
-                                            {"types", nlohmann::json::array({{{"type", "Integer"}, {"count", 1}}})}});
+    const auto p1 = PropertyJson("p1", "Integer");
 
     ASSERT_EQ(json_edges_properties.size(), 1);
-    ASSERT_TRUE(std::any_of(
-        json_edges_properties.begin(), json_edges_properties.end(), [&](const auto &in) { return in == p1; }));
+    ASSERT_THAT(json_edges_properties, testing::Contains(p1));
   }
 
   // delete edge
@@ -1686,10 +1622,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, SingleEdge) {
     }
 
     auto acc = in_memory->Access(memgraph::storage::WRITE);
-    auto v1 = acc->FindVertex(v1_gid, memgraph::storage::View::NEW);
-    auto v2 = acc->FindVertex(v2_gid, memgraph::storage::View::NEW);
-    ASSERT_TRUE(v1);
-    ASSERT_TRUE(v2);
+    auto [v1, v2] = FindVertices(acc, v1_gid, v2_gid);
     auto edge_acc = acc->FindEdge(edge_gid, memgraph::storage::View::NEW, e, &*v1, &*v2);
     ASSERT_TRUE(edge_acc);
     ASSERT_TRUE(acc->DeleteEdge(&*edge_acc).has_value());
@@ -1704,10 +1637,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, SingleEdge) {
     ASSERT_EQ(json["edges"][0]["count"], 1);
     const auto &json_edges_properties = json["edges"][0]["properties"];
 
-    const auto p1 = nlohmann::json::object({{"filling_factor", 100.0},
-                                            {"key", "p1"},
-                                            {"count", 1},
-                                            {"types", nlohmann::json::array({{{"type", "Integer"}, {"count", 1}}})}});
+    const auto p1 = PropertyJson("p1", "Integer");
 
     ASSERT_EQ(json_edges_properties.size(), 1);
     EXPECT_EQ(json_edges_properties[0], p1);
@@ -1738,10 +1668,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, SingleEdge) {
     }
 
     auto acc = in_memory->Access(memgraph::storage::WRITE);
-    auto v1 = acc->FindVertex(v1_gid, memgraph::storage::View::NEW);
-    auto v2 = acc->FindVertex(v2_gid, memgraph::storage::View::NEW);
-    ASSERT_TRUE(v1);
-    ASSERT_TRUE(v2);
+    auto [v1, v2] = FindVertices(acc, v1_gid, v2_gid);
     auto edge_acc = acc->FindEdge(edge_gid, memgraph::storage::View::NEW, e, &*v1, &*v2);
     ASSERT_TRUE(edge_acc);
     ASSERT_TRUE(edge_acc->SetProperty(p, PropertyValue{123}).has_value());
@@ -1758,11 +1685,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, SingleEdge) {
         ASSERT_EQ(edge["end_node_labels"], nlohmann::json::array({"L2", "L3"}));
         ASSERT_EQ(edge["count"], 1);
         const auto &json_edges_properties = edge["properties"];
-        const auto p1 =
-            nlohmann::json::object({{"filling_factor", 100.0},
-                                    {"key", "p1"},
-                                    {"count", 1},
-                                    {"types", nlohmann::json::array({{{"type", "Integer"}, {"count", 1}}})}});
+        const auto p1 = PropertyJson("p1", "Integer");
         ASSERT_EQ(json_edges_properties.size(), 1);
         EXPECT_EQ(json_edges_properties[0], p1);
       } else {
@@ -1772,16 +1695,8 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, SingleEdge) {
         ASSERT_EQ(edge["count"], 1);
         const auto &json_edges_properties = edge["properties"];
         ASSERT_EQ(json_edges_properties.size(), 2);
-        const auto p1 =
-            nlohmann::json::object({{"filling_factor", 100.0},
-                                    {"key", "p1"},
-                                    {"count", 1},
-                                    {"types", nlohmann::json::array({{{"type", "Boolean"}, {"count", 1}}})}});
-        const auto p2 =
-            nlohmann::json::object({{"filling_factor", 100.0},
-                                    {"key", "p2"},
-                                    {"count", 1},
-                                    {"types", nlohmann::json::array({{{"type", "String"}, {"count", 1}}})}});
+        const auto p1 = PropertyJson("p1", "Boolean");
+        const auto p2 = PropertyJson("p2", "String");
         EXPECT_TRUE(json_edges_properties[0] == p1 || json_edges_properties[1] == p1);
         EXPECT_TRUE(json_edges_properties[0] == p2 || json_edges_properties[1] == p2);
       }
@@ -1984,10 +1899,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, ConcurrentEdges) {
     auto v1 = tx2->FindVertex(v1_gid, memgraph::storage::View::NEW);
     ASSERT_TRUE(v1->AddLabel(l3).has_value());
 
-    auto tx1_v1 = tx1->FindVertex(v1_gid, memgraph::storage::View::NEW);
-    auto tx1_v2 = tx1->FindVertex(v2_gid, memgraph::storage::View::NEW);
-    ASSERT_TRUE(tx1_v1);
-    ASSERT_TRUE(tx1_v2);
+    auto [tx1_v1, tx1_v2] = FindVertices(tx1, v1_gid, v2_gid);
     auto edge_acc = tx1->FindEdge(e_gid, memgraph::storage::View::NEW, e, &*tx1_v1, &*tx1_v2);
     ASSERT_TRUE(edge_acc);
     ASSERT_TRUE(edge_acc->SetProperty(p, PropertyValue{""}).has_value());
@@ -2148,10 +2060,7 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, ConcurrentEdges) {
     auto v1 = tx1->FindVertex(v1_gid, memgraph::storage::View::NEW);
     ASSERT_TRUE(v1->AddLabel(l3).has_value());
 
-    auto tx2_v1 = tx2->FindVertex(v1_gid, memgraph::storage::View::NEW);
-    auto tx2_v2 = tx2->FindVertex(v2_gid, memgraph::storage::View::NEW);
-    ASSERT_TRUE(tx2_v1);
-    ASSERT_TRUE(tx2_v2);
+    auto [tx2_v1, tx2_v2] = FindVertices(tx2, v1_gid, v2_gid);
     auto edge_acc = tx2->FindEdge(e_gid, memgraph::storage::View::NEW, e, &*tx2_v1, &*tx2_v2);
     ASSERT_TRUE(edge_acc);
     ASSERT_TRUE(edge_acc->SetProperty(p, PropertyValue{""}).has_value());
@@ -2737,122 +2646,21 @@ TYPED_TEST(SchemaInfoTest, AllPropertyTypes) {
     const auto &prop_json = node_json[0]["properties"];
     ASSERT_EQ(prop_json.size(), 15);
 
-    {
-      const auto prop =
-          nlohmann::json::object({{"count", 1},
-                                  {"filling_factor", 100.0},
-                                  {"key", "p2"},
-                                  {"types", nlohmann::json::array({{{"count", 1}, {"type", "Boolean"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop =
-          nlohmann::json::object({{"count", 1},
-                                  {"filling_factor", 100.0},
-                                  {"key", "p3"},
-                                  {"types", nlohmann::json::array({{{"count", 1}, {"type", "Integer"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop = nlohmann::json::object({{"count", 1},
-                                                {"filling_factor", 100.0},
-                                                {"key", "p4"},
-                                                {"types", nlohmann::json::array({{{"count", 1}, {"type", "Float"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop =
-          nlohmann::json::object({{"count", 1},
-                                  {"filling_factor", 100.0},
-                                  {"key", "p5"},
-                                  {"types", nlohmann::json::array({{{"count", 1}, {"type", "String"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop = nlohmann::json::object({{"count", 1},
-                                                {"filling_factor", 100.0},
-                                                {"key", "p6"},
-                                                {"types", nlohmann::json::array({{{"count", 1}, {"type", "List"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop = nlohmann::json::object({{"count", 1},
-                                                {"filling_factor", 100.0},
-                                                {"key", "p7"},
-                                                {"types", nlohmann::json::array({{{"count", 1}, {"type", "Map"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop = nlohmann::json::object({{"count", 1},
-                                                {"filling_factor", 100.0},
-                                                {"key", "p8"},
-                                                {"types", nlohmann::json::array({{{"count", 1}, {"type", "Date"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop =
-          nlohmann::json::object({{"count", 1},
-                                  {"filling_factor", 100.0},
-                                  {"key", "p9"},
-                                  {"types", nlohmann::json::array({{{"count", 1}, {"type", "Duration"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop =
-          nlohmann::json::object({{"count", 1},
-                                  {"filling_factor", 100.0},
-                                  {"key", "p10"},
-                                  {"types", nlohmann::json::array({{{"count", 1}, {"type", "LocalTime"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop =
-          nlohmann::json::object({{"count", 1},
-                                  {"filling_factor", 100.0},
-                                  {"key", "p11"},
-                                  {"types", nlohmann::json::array({{{"count", 1}, {"type", "LocalDateTime"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop =
-          nlohmann::json::object({{"count", 1},
-                                  {"filling_factor", 100.0},
-                                  {"key", "p12"},
-                                  {"types", nlohmann::json::array({{{"count", 1}, {"type", "ZonedDateTime"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop =
-          nlohmann::json::object({{"count", 1},
-                                  {"filling_factor", 100.0},
-                                  {"key", "p13"},
-                                  {"types", nlohmann::json::array({{{"count", 1}, {"type", "Enum::enum1"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop =
-          nlohmann::json::object({{"count", 1},
-                                  {"filling_factor", 100.0},
-                                  {"key", "p14"},
-                                  {"types", nlohmann::json::array({{{"count", 1}, {"type", "Enum::enum2"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop =
-          nlohmann::json::object({{"count", 1},
-                                  {"filling_factor", 100.0},
-                                  {"key", "p15"},
-                                  {"types", nlohmann::json::array({{{"count", 1}, {"type", "Point2D"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop =
-          nlohmann::json::object({{"count", 1},
-                                  {"filling_factor", 100.0},
-                                  {"key", "p16"},
-                                  {"types", nlohmann::json::array({{{"count", 1}, {"type", "Point3D"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p2", "Boolean")));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p3", "Integer")));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p4", "Float")));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p5", "String")));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p6", "List")));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p7", "Map")));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p8", "Date")));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p9", "Duration")));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p10", "LocalTime")));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p11", "LocalDateTime")));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p12", "ZonedDateTime")));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p13", "Enum::enum1")));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p14", "Enum::enum2")));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p15", "Point2D")));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p16", "Point3D")));
   }
 }
 
@@ -2912,122 +2720,21 @@ TYPED_TEST(SchemaInfoTestWEdgeProp, AllPropertyTypes) {
     const auto &prop_json = json[0]["properties"];
     ASSERT_EQ(prop_json.size(), 15);
 
-    {
-      const auto prop =
-          nlohmann::json::object({{"count", 1},
-                                  {"filling_factor", fill_factor},
-                                  {"key", "p2"},
-                                  {"types", nlohmann::json::array({{{"count", 1}, {"type", "Boolean"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop =
-          nlohmann::json::object({{"count", 1},
-                                  {"filling_factor", fill_factor},
-                                  {"key", "p3"},
-                                  {"types", nlohmann::json::array({{{"count", 1}, {"type", "Integer"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop = nlohmann::json::object({{"count", 1},
-                                                {"filling_factor", fill_factor},
-                                                {"key", "p4"},
-                                                {"types", nlohmann::json::array({{{"count", 1}, {"type", "Float"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop =
-          nlohmann::json::object({{"count", 1},
-                                  {"filling_factor", fill_factor},
-                                  {"key", "p5"},
-                                  {"types", nlohmann::json::array({{{"count", 1}, {"type", "String"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop = nlohmann::json::object({{"count", 1},
-                                                {"filling_factor", fill_factor},
-                                                {"key", "p6"},
-                                                {"types", nlohmann::json::array({{{"count", 1}, {"type", "List"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop = nlohmann::json::object({{"count", 1},
-                                                {"filling_factor", fill_factor},
-                                                {"key", "p7"},
-                                                {"types", nlohmann::json::array({{{"count", 1}, {"type", "Map"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop = nlohmann::json::object({{"count", 1},
-                                                {"filling_factor", fill_factor},
-                                                {"key", "p8"},
-                                                {"types", nlohmann::json::array({{{"count", 1}, {"type", "Date"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop =
-          nlohmann::json::object({{"count", 1},
-                                  {"filling_factor", fill_factor},
-                                  {"key", "p9"},
-                                  {"types", nlohmann::json::array({{{"count", 1}, {"type", "Duration"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop =
-          nlohmann::json::object({{"count", 1},
-                                  {"filling_factor", fill_factor},
-                                  {"key", "p10"},
-                                  {"types", nlohmann::json::array({{{"count", 1}, {"type", "LocalTime"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop =
-          nlohmann::json::object({{"count", 1},
-                                  {"filling_factor", fill_factor},
-                                  {"key", "p11"},
-                                  {"types", nlohmann::json::array({{{"count", 1}, {"type", "LocalDateTime"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop =
-          nlohmann::json::object({{"count", 1},
-                                  {"filling_factor", fill_factor},
-                                  {"key", "p12"},
-                                  {"types", nlohmann::json::array({{{"count", 1}, {"type", "ZonedDateTime"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop =
-          nlohmann::json::object({{"count", 1},
-                                  {"filling_factor", fill_factor},
-                                  {"key", "p13"},
-                                  {"types", nlohmann::json::array({{{"count", 1}, {"type", "Enum::enum1"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop =
-          nlohmann::json::object({{"count", 1},
-                                  {"filling_factor", fill_factor},
-                                  {"key", "p14"},
-                                  {"types", nlohmann::json::array({{{"count", 1}, {"type", "Enum::enum2"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop =
-          nlohmann::json::object({{"count", 1},
-                                  {"filling_factor", fill_factor},
-                                  {"key", "p15"},
-                                  {"types", nlohmann::json::array({{{"count", 1}, {"type", "Point2D"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
-    {
-      const auto prop =
-          nlohmann::json::object({{"count", 1},
-                                  {"filling_factor", fill_factor},
-                                  {"key", "p16"},
-                                  {"types", nlohmann::json::array({{{"count", 1}, {"type", "Point3D"}}})}});
-      EXPECT_TRUE(std::any_of(prop_json.begin(), prop_json.end(), [&](const auto &in) { return in == prop; }));
-    }
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p2", "Boolean", 1, fill_factor)));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p3", "Integer", 1, fill_factor)));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p4", "Float", 1, fill_factor)));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p5", "String", 1, fill_factor)));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p6", "List", 1, fill_factor)));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p7", "Map", 1, fill_factor)));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p8", "Date", 1, fill_factor)));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p9", "Duration", 1, fill_factor)));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p10", "LocalTime", 1, fill_factor)));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p11", "LocalDateTime", 1, fill_factor)));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p12", "ZonedDateTime", 1, fill_factor)));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p13", "Enum::enum1", 1, fill_factor)));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p14", "Enum::enum2", 1, fill_factor)));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p15", "Point2D", 1, fill_factor)));
+    EXPECT_THAT(prop_json, testing::Contains(PropertyJson("p16", "Point3D", 1, fill_factor)));
   };
 
   // Empty
