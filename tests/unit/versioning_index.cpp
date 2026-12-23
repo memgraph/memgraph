@@ -1522,6 +1522,30 @@ TEST_F(VersioningOpenScanTest, LabelScanOfAnUntouchedBranchDropsRowsWhoseLabelWa
   }
 }
 
+// A branch that added :Other to half the rows (never touching :L), and optionally took :L off some, answers :L scans as
+// main does: a row whose :L was never touched stays on the base lane, one whose :L went away before or during the scan
+// does not. Unfed gate on RemoveLabel: the `before` row stays. Gate read once at open: the mid-scan rows stay. Gate
+// keyed by the wrong label: both.
+TEST_F(VersioningOpenScanTest, LabelScansOfABranchThatNeverTouchedTheLabelMatchMain) {
+  CreateIndexes();
+  auto const add_other = "MATCH (n) WHERE n.id % 2 = 0 AND n.id < 46 SET n:Other";
+  auto const remove_some = "MATCH (n) WHERE n.id % 5 = 0 AND n.id < 46 REMOVE n:L:C";
+  auto const no_write = [](std::string const &rest) { return "MATCH (n) WHERE " + rest + " AND id(n) < 0 RETURN 1"; };
+  for (auto const *scan : {"MATCH (n:L) RETURN id(n)", "MATCH (n:L) WHERE n.k >= 0 RETURN id(n)"}) {
+    for (auto const &pre : {std::vector<std::string>{add_other}, std::vector<std::string>{add_other, remove_some}}) {
+      for (auto const &write : {std::function<std::string(std::string const &)>{no_write},
+                                std::function<std::string(std::string const &)>{kRemoveLabels}}) {
+        for (auto const *isolation : {"SNAPSHOT ISOLATION", "READ COMMITTED"}) {
+          SCOPED_TRACE(std::string{scan} + " pre=" + std::to_string(pre.size()) + " " + isolation);
+          ExpectSameAsMain(pre, [&](InterpreterFaker &reader, InterpreterFaker &writer) {
+            return RunOpenScan(reader, writer, {.scan = scan, .write = write, .isolation = isolation});
+          });
+        }
+      }
+    }
+  }
+}
+
 // Repro 2: a full scan of an untouched branch (the raw base stream) and of a branch with a native vertex (the union)
 // leaves out the rows the transaction deleted after the scan opened, and the native vertex it deleted too.
 TEST_F(VersioningOpenScanTest, FullScanDropsRowsDeletedAfterItOpenedLikeMain) {

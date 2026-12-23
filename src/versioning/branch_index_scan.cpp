@@ -44,11 +44,12 @@ bool HasLabel(BranchContext &ctx, VertexAccessor const &vertex, storage::View vi
   return has_label.has_value() && *has_label;
 }
 
-// Whether the branch may have deleted base vertex `gid`, changed its labels (if a label is in the key) or written a key
-// property. A filter probe: false is exact, true is not.
-bool MayHaveKeyChange(BranchChangeFilters const &filters, storage::Gid gid, bool label_in_key,
+// Whether the branch may have deleted base vertex `gid`, changed its labels (if a label is in the key, and the branch
+// ever changed that label) or written a key property. A filter probe: false is exact, true is not.
+bool MayHaveKeyChange(BranchChangeFilters const &filters, storage::Gid gid, std::optional<storage::LabelId> key_label,
                       std::span<storage::PropertyId const> key_properties) {
-  return filters.MayHaveVertexDeleted(gid) || (label_in_key && filters.MayHaveLabelChange(gid)) ||
+  return filters.MayHaveVertexDeleted(gid) ||
+         (key_label && filters.MayHaveLabelTouched(*key_label) && filters.MayHaveLabelChange(gid)) ||
          std::ranges::any_of(key_properties, [&](auto key) { return filters.MayHavePropertyFieldChange(gid, key); });
 }
 
@@ -422,9 +423,10 @@ class IndexStream final : public RowStream<Row> {
   bool on_taken_head_{false};      // the branch iterator rests on the entry of a head already pulled
 };
 
-// `label_in_key`: a label's membership is part of the key; `key_properties`: the root properties of its parts.
-// `open_branch_side` outlives the call, so it owns what it uses.
-IndexSpec<VertexAccessor> VertexStreamSpec(BranchContext &ctx, bool keyed, storage::IndexOrder order, bool label_in_key,
+// `key_label`: the label whose membership is part of the key, if any; `key_properties`: the root properties of its
+// parts. `open_branch_side` outlives the call, so it owns what it uses.
+IndexSpec<VertexAccessor> VertexStreamSpec(BranchContext &ctx, bool keyed, storage::IndexOrder order,
+                                           std::optional<storage::LabelId> key_label,
                                            std::vector<storage::PropertyId> key_properties,
                                            std::function<std::optional<BranchKey>(VertexAccessor const &)> branch_key,
                                            std::function<std::optional<BranchKey>(VertexAccessor const &)> base_key,
@@ -435,9 +437,9 @@ IndexSpec<VertexAccessor> VertexStreamSpec(BranchContext &ctx, bool keyed, stora
           .branch_key = std::move(branch_key),
           .base_key = std::move(base_key),
           .may_have_changed =
-              [filters, label_in_key, key_properties = std::move(key_properties)](VertexAccessor const &raw) {
+              [filters, key_label, key_properties = std::move(key_properties)](VertexAccessor const &raw) {
                 return RowTraits<VertexAccessor>::MaybeBranched(raw) &&
-                       MayHaveKeyChange(*filters, raw.Gid(), label_in_key, key_properties);
+                       MayHaveKeyChange(*filters, raw.Gid(), key_label, key_properties);
               },
           .is_base_candidate = [&ctx](storage::Gid gid) { return ctx.IsBaseVertexGid(gid); },
           .base_identity = [&ctx](VertexAccessor const &raw) { return std::optional{ctx.BaseIdentity(raw)}; },
@@ -472,7 +474,7 @@ ScanOut<VertexAccessor> BranchPropertyScan(BranchContext &ctx, storage::View vie
   auto spec = VertexStreamSpec(ctx,
                                true,
                                storage::IndexOrder::ASC,
-                               false,
+                               std::nullopt,
                                {property},
                                std::move(read_key),
                                std::move(base_key),
@@ -489,7 +491,7 @@ ScanOut<VertexAccessor> FullScan(BranchContext &ctx, storage::View view) {
   };
   auto base_live = [](VertexAccessor const &) -> std::optional<BranchKey> { return BranchKey{}; };
   auto spec = VertexStreamSpec(
-      ctx, false, storage::IndexOrder::ASC, false, {}, std::move(live), std::move(base_live), [&ctx, view] {
+      ctx, false, storage::IndexOrder::ASC, std::nullopt, {}, std::move(live), std::move(base_live), [&ctx, view] {
         return ctx.Vertices(view);
       });
   return StreamScan(std::move(spec), ctx.historical().Vertices(storage::View::OLD));
@@ -512,7 +514,7 @@ ScanOut<VertexAccessor> LabelScan(BranchContext &ctx, storage::View view, storag
   auto spec = VertexStreamSpec(ctx,
                                false,
                                storage::IndexOrder::ASC,
-                               true,
+                               label,
                                {},
                                std::move(has_label),
                                std::move(base_has_label),
@@ -586,7 +588,7 @@ ScanOut<VertexAccessor> LabelPropertyScan(BranchContext &ctx, storage::View view
       ctx,
       true,
       order,
-      true,
+      label,
       std::move(key_properties),
       LookupMatch{.ctx = &ctx, .view = view, .label = label, .key = key},
       LookupBaseKey{.label = label, .key = key},
