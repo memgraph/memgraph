@@ -417,6 +417,16 @@ TEST_F(VersioningGatedTest, ShowAndUseBranchNameAMissingBranchUse) {
   }
 }
 
+// The privilege is checked before the gate's storage-mode row.
+TEST_F(VersioningGatedTest, UseBranchChecksBranchUseBeforeTheStorageMode) {
+  faker.Interpret("STORAGE MODE IN_MEMORY_ANALYTICAL");
+  auto user = std::make_shared<ScopedDatabaseUser>(std::set<std::string, std::less<>>{"memgraph"});
+  user->denied_ = {memgraph::query::AuthQuery::Privilege::BRANCH_USE};
+  faker.interpreter.SetUser(user);
+  EXPECT_THAT(ThrownMessage([&] { faker.Interpret("USE BRANCH b"); }),
+              ::testing::HasSubstr("Missing privilege: BRANCH_USE."));
+}
+
 // Without the database there is no branch privilege to name, so the denial stays the generic one.
 TEST_F(VersioningGatedTest, ShowWithoutTheDatabaseDoesNotNameAPrivilege) {
   faker.interpreter.SetUser(std::make_shared<ScopedDatabaseUser>(std::set<std::string, std::less<>>{}));
