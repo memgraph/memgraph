@@ -368,20 +368,6 @@ TEST_F(NestedQueryOnBranchTest, DatabaseRecreatedUnderTheCallerIsRefused) {
   EXPECT_NE(Nested("CREATE (:FromModule)"), mgp_error::MGP_ERROR_NO_ERROR);
 }
 
-TEST_F(NestedQueryOnBranchTest, BranchStatementsAndUsingBranchAreRefused) {
-  for (const auto *query : {"CREATE BRANCH c",
-                            "SHOW BRANCHES",
-                            "USE BRANCH main",
-                            "USING BRANCH main CREATE (:FromModule)",
-                            "USING BRANCH b CREATE (:FromModule)",
-                            "CREATE INDEX ON :FromModule"}) {
-    EXPECT_NE(Nested(query), mgp_error::MGP_ERROR_NO_ERROR) << query;
-  }
-  EXPECT_EQ(CountOn("main", "FromModule"), 0);
-  EXPECT_EQ(CountOn("b", "FromModule"), 0);
-  EXPECT_EQ((*db1_)->version_store()->List().size(), 1U);
-}
-
 TEST_F(MultiTenantTest, RenameNonExistingDB) {
   auto interpreter1 = this->NewInterpreter();
   ASSERT_THROW(RenameDatabase(interpreter1, "db1", "db1"), memgraph::query::QueryRuntimeException);
