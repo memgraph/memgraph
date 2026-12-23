@@ -28,6 +28,8 @@
 #include "storage/v2/inmemory/storage.hpp"
 #include "utils/exceptions.hpp"
 #include "utils/logging.hpp"
+#include "versioning/branch_info.hpp"
+#include "versioning/branch_recovery.hpp"
 #include "versioning/history_replay.hpp"
 
 namespace memgraph::versioning {
@@ -179,9 +181,11 @@ OpenedMain OpenMainWithBranches(const storage::Config &config, BranchLedger ledg
                                                         [&main](uint64_t fork_ts) { main.ReleaseForkPin(fork_ts); },
                                                         [&main](uint64_t floor) { main.SetRetentionFloor(floor); },
                                                         std::move(ledger),
-                                                        config.durability.storage_directory / "branches",
+                                                        config.durability.storage_directory / kBranchesDirectory,
                                                         read->next_branch_id,
                                                         restored);
+  // Main's id counters must pass the branches' gids before main's first write.
+  RecoverBranches(*opened.version_store, main);
   return opened;
 }
 
