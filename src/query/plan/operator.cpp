@@ -7696,6 +7696,8 @@ class AccumulateCursor : public Cursor {
     SCOPED_PROFILE_OP("Accumulate");
 
     auto &dba = *context.db_accessor;
+    // Decided here and not in the plan: a cached plan runs in every storage mode and isolation level.
+    if (self_.stream_on_snapshot_ && dba.IsSnapshotStable()) return input_cursor_->Pull(frame, context);
     // cache all the input
     if (!pulled_all_input_) {
       while (input_cursor_->Pull(frame, context)) {

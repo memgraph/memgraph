@@ -1376,26 +1376,80 @@ Symbol GetSymbol(NodeAtom *atom, const SymbolTable &symbol_table) { return symbo
 
 Symbol GetSymbol(EdgeAtom *atom, const SymbolTable &symbol_table) { return symbol_table.at(*atom->identifier_); }
 
-std::unordered_set<const Clause *> ClausesBeforeAWrite(const QueryPart &part) {
-  std::vector<std::pair<const Clause *, bool>> clause_writes;
+ClausesBeforeWrites FindClausesBeforeWrites(const QueryPart &part) {
+  struct ClauseWrites {
+    const Clause *clause;
+    bool writes;
+    bool is_writing_call;
+  };
+
+  std::vector<ClauseWrites> clause_writes;
   for (const auto &single_part : part.single_query_parts) {
     size_t subquery_id = 0;
     for (const auto *clause : single_part.remaining_clauses) {
-      bool writes = IsWritingClause(*clause);
       if (const auto *call = utils::Downcast<const CallSubquery>(clause)) {
-        writes = single_part.subqueries[subquery_id++]->writes &&
-                 call->cypher_query_->pre_query_directives_.commit_frequency_ == nullptr;
+        bool const body_writes = single_part.subqueries[subquery_id++]->writes;
+        bool const periodic = call->cypher_query_->pre_query_directives_.commit_frequency_ != nullptr;
+        clause_writes.emplace_back(clause, body_writes && !periodic, body_writes);
+      } else {
+        clause_writes.emplace_back(clause, IsWritingClause(*clause), false);
       }
-      clause_writes.emplace_back(clause, writes);
     }
   }
-  std::unordered_set<const Clause *> before_write;
+  ClausesBeforeWrites result;
   bool write_follows = false;
-  for (const auto &[clause, writes] : clause_writes | std::views::reverse) {
-    if (write_follows) before_write.insert(clause);
+  bool writing_call_follows = false;
+  for (const auto &[clause, writes, is_writing_call] : clause_writes | std::views::reverse) {
+    if (write_follows) result.before_write.insert(clause);
+    if (writing_call_follows) result.before_writing_call.insert(clause);
     write_follows = write_follows || writes;
+    writing_call_follows = writing_call_follows || is_writing_call;
   }
-  return before_write;
+  return result;
+}
+
+namespace {
+
+/// Finds the topmost projection, and whether the tree holds a branch: its Produce or Aggregate reads at NEW.
+class ProjectionFinder final : public HierarchicalLogicalOperatorVisitor {
+ public:
+  using HierarchicalLogicalOperatorVisitor::PostVisit;
+  using HierarchicalLogicalOperatorVisitor::PreVisit;
+  using HierarchicalLogicalOperatorVisitor::Visit;
+
+  bool Visit(Once & /*unused*/) override { return true; }
+
+  bool PreVisit(Produce &op) override {
+    if (!projection_) projection_ = &op;
+    return true;
+  }
+
+  bool PreVisit(RollUpApply & /*unused*/) override { return FoundBranch(); }
+
+  bool PreVisit(EvaluatePatternFilter & /*unused*/) override { return FoundBranch(); }
+
+  bool PreVisit(Apply & /*unused*/) override { return FoundBranch(); }
+
+  bool PreVisit(PeriodicSubquery & /*unused*/) override { return FoundBranch(); }
+
+  Produce *projection_{nullptr};
+  bool has_branch_{false};
+
+ private:
+  bool FoundBranch() {
+    has_branch_ = true;
+    return false;
+  }
+};
+
+}  // namespace
+
+bool TryReadProjectionAtOld(LogicalOperator &root) {
+  ProjectionFinder finder;
+  root.Accept(finder);
+  if (finder.has_branch_ || !finder.projection_) return false;
+  finder.projection_->view_ = storage::View::OLD;
+  return true;
 }
 
 }  // namespace impl

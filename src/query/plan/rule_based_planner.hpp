@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "flags/run_time_configurable.hpp"
+#include "query/frontend/semantic/rw_checker.hpp"
 #include "query/plan/operator.hpp"
 #include "query/plan/preprocess.hpp"
 #include "query/plan/rewrite/general.hpp"
@@ -254,9 +255,20 @@ std::unique_ptr<LogicalOperator> GenWith(With &with, std::unique_ptr<LogicalOper
                                          SubqueryContext &subquery_ctx, Expression *commit_frequency,
                                          bool in_subquery_body, const std::unordered_set<Symbol> &scoped_call_imports);
 
-/// The clauses of @p part that a write follows in the same UNION leg. A write is a writing clause or a writing CALL
-/// body; a `CALL {} IN TRANSACTIONS` body is not, as nothing is buffered around a periodic commit (nor before one).
-std::unordered_set<const Clause *> ClausesBeforeAWrite(const QueryPart &part);
+/// The clauses of one UNION leg, by what follows them.
+struct ClausesBeforeWrites {
+  /// A writing clause or a writing CALL body follows. A `CALL {} IN TRANSACTIONS` body does not count, as nothing is
+  /// buffered around a periodic commit (nor before one).
+  std::unordered_set<const Clause *> before_write;
+  /// A writing CALL body follows, `IN TRANSACTIONS` included: it may advance the command for each outer row.
+  std::unordered_set<const Clause *> before_writing_call;
+};
+
+ClausesBeforeWrites FindClausesBeforeWrites(const QueryPart &part);
+
+/// Makes the topmost projection of @p root read at OLD, which hides a later write of the same command. Changes nothing
+/// and returns false when a branch in the tree may read at NEW for each row.
+bool TryReadProjectionAtOld(LogicalOperator &root);
 
 std::unique_ptr<LogicalOperator> GenUnion(const CypherUnion &cypher_union, std::shared_ptr<LogicalOperator> left_op,
                                           std::shared_ptr<LogicalOperator> right_op, SymbolTable &symbol_table);
@@ -358,6 +370,8 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
 
     // in CALL with scoped variables, we immediately have some bound variables to work with
     auto const initial_bound_symbols = context.bound_symbols;
+    // Whether View::OLD still misses a write of this command. Unlike `wrote_since_with`, it outlives a UNION part.
+    bool write_pending = false;
     for (const auto &query_part : query_parts.query_parts) {
       context.bound_symbols = initial_bound_symbols;
       std::unique_ptr<LogicalOperator> input_op;
@@ -374,8 +388,8 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
       // Whether this UNION part wrote since its last WITH.
       bool wrote_since_with = false;
       // A projection these precede is materialised before the write, so the write cannot change what it reads.
-      auto const before_write =
-          under_periodic_commit_ ? std::unordered_set<const Clause *>{} : impl::ClausesBeforeAWrite(query_part);
+      auto const [before_write, before_writing_call] =
+          under_periodic_commit_ ? impl::ClausesBeforeWrites{} : impl::FindClausesBeforeWrites(query_part);
       for (const auto &single_query_part : query_part.single_query_parts) {
         // Installed before HandleMatching, which plans MATCH-clause comprehensions through the same member.
         auto const restore_symbols = utils::OnScopeExit{
@@ -537,11 +551,19 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
                                      nullptr,
                                      context.in_subquery_body,
                                      context.scoped_call_imports);
+            // The Accumulate below the projection advanced the command.
+            if (wrote_since_with) write_pending = false;
             if (before_write.contains(clause) && ProjectionNeedsBarrier(with->body_)) {
-              input_op = std::make_unique<Accumulate>(
+              // A CALL body runs again after its own write, so only a root query can rely on View::OLD.
+              bool const old_hides_later_writes =
+                  is_root_query && !write_pending && !before_writing_call.contains(clause);
+              bool const stream = old_hides_later_writes && impl::TryReadProjectionAtOld(*input_op);
+              auto barrier = std::make_unique<Accumulate>(
                   std::move(input_op),
                   std::vector<Symbol>(context.bound_symbols.begin(), context.bound_symbols.end()),
                   /*advance_command=*/false);
+              barrier->stream_on_snapshot_ = stream;
+              input_op = std::move(barrier);
             }
             // WITH clause advances the command, so reset the flag.
             wrote_since_with = false;
@@ -672,7 +694,10 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
                                       call_sub->cypher_query_->pre_query_directives_.commit_frequency_,
                                       call_sub->optional_,
                                       scoped_variables);
-            if (subquery->writes) wrote_since_with = true;
+            if (subquery->writes) {
+              wrote_since_with = true;
+              write_pending = true;
+            }
             // Above the Apply, so the barrier also covers a body correlated to the outer row.
             bool const periodic_call = call_sub->cypher_query_->pre_query_directives_.commit_frequency_ != nullptr;
             bool const barrier = !periodic_call && before_write.contains(clause) && subquery->projects_non_bare;
@@ -684,6 +709,7 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
           } else {
             throw utils::NotYetImplemented("clause '{}' conversion to operator(s)", clause->GetTypeInfo().name);
           }
+          if (IsWritingClause(*clause)) write_pending = true;
         }
       }
 
