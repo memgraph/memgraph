@@ -41,29 +41,26 @@ DISABLED = "Graph versioning is disabled. Start Memgraph with --experimental-ena
 
 
 def test_branch_queries_are_disabled_before_the_privilege():
+    # The anonymous connection is opened before any user exists and stays valid, so it also drops the user at the end.
     with GraphDatabase.driver(URI, auth=NO_AUTH) as anonymous, anonymous.session(database="memgraph") as a:
-        a.run("CREATE USER adm IDENTIFIED BY 'pw'").consume()
-        a.run("GRANT ALL PRIVILEGES TO adm").consume()
         a.run("CREATE USER u IDENTIFIED BY 'pw'").consume()
-        a.run("GRANT MATCH TO u").consume()
-    try:
-        # A fresh connection: privileges are read when a session logs in.
-        with GraphDatabase.driver(URI, auth=("u", "pw")) as user, user.session(database="memgraph") as s:
-            for query in (
-                "CREATE BRANCH z",
-                "USE BRANCH z",
-                "SHOW BRANCHES",
-                "DROP BRANCH z",
-                "USING BRANCH z MATCH (n) RETURN n",
-            ):
-                with pytest.raises(ClientError) as error:
-                    s.run(query).consume()
-                assert error.value.message == DISABLED, query
-    finally:
-        # Dropping the last user brings anonymous access back for the other tests in this file.
-        with GraphDatabase.driver(URI, auth=("adm", "pw")) as admin, admin.session(database="memgraph") as a:
+        try:
+            a.run("GRANT MATCH TO u").consume()
+            # A fresh connection: privileges are read when a session logs in.
+            with GraphDatabase.driver(URI, auth=("u", "pw")) as user, user.session(database="memgraph") as s:
+                for query in (
+                    "CREATE BRANCH z",
+                    "USE BRANCH z",
+                    "SHOW BRANCHES",
+                    "DROP BRANCH z",
+                    "USING BRANCH z MATCH (n) RETURN n",
+                ):
+                    with pytest.raises(ClientError) as error:
+                        s.run(query).consume()
+                    assert error.value.message == DISABLED, query
+        finally:
+            # Dropping the last user brings anonymous access back for the other tests in this file.
             a.run("DROP USER u").consume()
-            a.run("DROP USER adm").consume()
 
 
 if __name__ == "__main__":
