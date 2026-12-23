@@ -337,6 +337,19 @@ bool memgraph::query::CurrentDB::UseBranch(versioning::VersionStore &version_sto
   return true;
 }
 
+void memgraph::query::CurrentDB::AttachBranchOf(versioning::BranchContext const &outer) {
+  MG_ASSERT(!branch_, "AttachBranchOf: session is already attached to a branch.");
+  // The nested session's database was looked up by name, which may name another database by now (dropped and created
+  // again while the procedure ran).
+  if (!db_acc_ || (*db_acc_)->storage() != &outer.main()) {
+    throw QueryRuntimeException("Database '{}' changed while the procedure ran.", outer.main().name());
+  }
+  if (outer.branch()->dropped()) {
+    throw QueryRuntimeException("Branch '{}' no longer exists.", outer.branch()->name());
+  }
+  SetBranch(outer.branch());
+}
+
 #endif
 struct QueryLogWrapper {
   std::string_view query;

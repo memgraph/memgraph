@@ -445,6 +445,11 @@ struct CurrentDB {
   // was there: a session whose branch was dropped is never on it, even when the name was reused.
   bool UseBranch(versioning::VersionStore &version_store, std::string const &target);
 
+  // Attaches this fresh nested session (mgp_execute_query) to the branch of `outer`'s transaction. Throws
+  // QueryRuntimeException (nothing held) if the session's database is not the branch's main, or the branch was
+  // dropped.
+  void AttachBranchOf(versioning::BranchContext const &outer);
+
   // nullptr on `main`, and after a dropped branch was released.
   std::shared_ptr<versioning::Branch> const &branch() const { return branch_; }
 
