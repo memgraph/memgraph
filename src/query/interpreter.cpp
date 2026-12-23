@@ -8079,7 +8079,7 @@ auto WithBranchNames(auto main_names, std::shared_ptr<versioning::Branch> branch
     for (auto const &row : rows) names.emplace_back(row[0].ValueString());
     rows.clear();
     for (auto &name : versioning::BranchNames(*branch, labels, std::move(names))) {
-      rows.push_back({TypedValue(std::move(name))});
+      rows.push_back({TypedValue(name)});
     }
     return std::pair{std::move(rows), result};
   };
