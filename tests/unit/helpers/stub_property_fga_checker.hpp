@@ -36,6 +36,8 @@ class StubPropertyFGAChecker final : public query::FineGrainedAuthChecker {
 
   bool Has(std::span<storage::LabelId const>, query::AuthQuery::FineGrainedPrivilege) const override { return true; }
 
+  bool Has(std::span<std::string const>, query::AuthQuery::FineGrainedPrivilege) const override { return true; }
+
   bool Has(storage::EdgeTypeId const &, query::AuthQuery::FineGrainedPrivilege) const override { return true; }
 
   bool HasGlobalPrivilegeOnVertices(query::AuthQuery::FineGrainedPrivilege) const override { return true; }

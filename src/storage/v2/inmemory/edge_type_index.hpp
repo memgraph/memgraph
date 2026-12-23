@@ -33,7 +33,12 @@
 
 namespace memgraph::storage {
 
-class InMemoryEdgeTypeIndex : public storage::EdgeTypeIndex {
+class EdgeTypeIndex {
+ public:
+  using AbortableInfo = EdgeTypeIndexAbortableInfo;
+  using AbortProcessor = EdgeTypeIndexAbortProcessor;
+  using ActiveIndices = EdgeTypeIndexActiveIndices;
+
  private:
   struct Entry {
     Vertex *from_vertex;
@@ -57,7 +62,7 @@ class InMemoryEdgeTypeIndex : public storage::EdgeTypeIndex {
   };
 
  public:
-  explicit InMemoryEdgeTypeIndex(metrics::GaugeHandle gauge = {}) : gauge_{gauge} {}
+  explicit EdgeTypeIndex(metrics::GaugeHandle gauge = {}) : gauge_{gauge} {}
 
   class Iterable {
    public:
@@ -196,36 +201,7 @@ class InMemoryEdgeTypeIndex : public storage::EdgeTypeIndex {
   };
 
  public:
-  struct ActiveIndices : storage::EdgeTypeIndex::ActiveIndices {
-    explicit ActiveIndices(std::shared_ptr<IndicesContainer const> indices = std::make_shared<IndicesContainer>())
-        : index_container_{std::move(indices)} {}
-
-    bool IndexReady(EdgeTypeId edge_type) const override;
-
-    bool IndexExists(EdgeTypeId edge_type) const override;
-
-    auto ListIndices(uint64_t start_timestamp) const -> std::vector<EdgeTypeId> override;
-
-    auto ApproximateEdgeCount(EdgeTypeId edge_type) const -> uint64_t override;
-
-    void UpdateOnEdgeCreation(Vertex *from, Vertex *to, EdgeRef edge_ref, EdgeTypeId edge_type,
-                              const Transaction &tx) override;
-
-    void AbortEntries(AbortableInfo const &info, uint64_t exact_start_timestamp) override;
-    auto GetAbortProcessor() const -> AbortProcessor override;
-
-    Iterable Edges(EdgeTypeId edge_type, utils::SkipListDb<Vertex>::ConstAccessor vertex_acc, View view,
-                   Storage *storage, Transaction *transaction);
-
-    ChunkedIterable ChunkedEdges(EdgeTypeId edge_type, utils::SkipListDb<Vertex>::ConstAccessor vertex_accessor,
-                                 View view, Storage *storage, Transaction *transaction, size_t num_chunks);
-
-   private:
-    std::shared_ptr<IndicesContainer const> index_container_;
-    // Built from index_container_, which never changes here, so concurrent aborts share one build.
-    mutable std::once_flag indexed_built_;
-    mutable std::vector<EdgeTypeId> indexed_;
-  };
+  friend struct EdgeTypeIndexActiveIndices;
 
   /// @throw std::bad_alloc
   bool CreateIndexOnePass(EdgeTypeId edge_type, utils::SkipListDb<Vertex>::Accessor vertices,
@@ -248,11 +224,11 @@ class InMemoryEdgeTypeIndex : public storage::EdgeTypeIndex {
   uint64_t RemoveObsoleteEntries(Storage *storage, uint64_t oldest_active_start_timestamp, std::stop_token token,
                                  IndexArming const &arming);
 
-  void DropGraphClearIndices() override;
+  void DropGraphClearIndices();
 
   void RunGC();
 
-  auto GetActiveIndices() const -> std::shared_ptr<EdgeTypeIndex::ActiveIndices> override;
+  auto GetActiveIndices() const -> std::shared_ptr<EdgeTypeIndexActiveIndices>;
 
  private:
   void CleanupAllIndices();
@@ -267,6 +243,42 @@ class InMemoryEdgeTypeIndex : public storage::EdgeTypeIndex {
   using AllIndicesEntry = std::shared_ptr<IndividualIndex>;
   utils::Synchronized<std::shared_ptr<std::vector<AllIndicesEntry> const>, utils::WritePrioritizedRWLock> all_indices_{
       std::make_shared<std::vector<AllIndicesEntry> const>()};
+};
+
+/// A transaction's view of the edge-type indexes, fixed when it started.
+struct EdgeTypeIndexActiveIndices {
+  using AbortableInfo = EdgeTypeIndexAbortableInfo;
+  using AbortProcessor = EdgeTypeIndexAbortProcessor;
+
+  explicit EdgeTypeIndexActiveIndices(std::shared_ptr<EdgeTypeIndex::IndicesContainer const> indices =
+                                          std::make_shared<EdgeTypeIndex::IndicesContainer>())
+      : index_container_{std::move(indices)} {}
+
+  bool IndexReady(EdgeTypeId edge_type) const;
+
+  bool IndexExists(EdgeTypeId edge_type) const;
+
+  auto ListIndices(uint64_t start_timestamp) const -> std::vector<EdgeTypeId>;
+
+  auto ApproximateEdgeCount(EdgeTypeId edge_type) const -> uint64_t;
+
+  void UpdateOnEdgeCreation(Vertex *from, Vertex *to, EdgeRef edge_ref, EdgeTypeId edge_type, const Transaction &tx);
+
+  void AbortEntries(AbortableInfo const &info, uint64_t exact_start_timestamp);
+  auto GetAbortProcessor() const -> AbortProcessor;
+
+  EdgeTypeIndex::Iterable Edges(EdgeTypeId edge_type, utils::SkipListDb<Vertex>::ConstAccessor vertex_acc, View view,
+                                Storage *storage, Transaction *transaction);
+
+  EdgeTypeIndex::ChunkedIterable ChunkedEdges(EdgeTypeId edge_type,
+                                              utils::SkipListDb<Vertex>::ConstAccessor vertex_accessor, View view,
+                                              Storage *storage, Transaction *transaction, size_t num_chunks);
+
+ private:
+  std::shared_ptr<EdgeTypeIndex::IndicesContainer const> index_container_;
+  // Built from index_container_, which never changes here, so concurrent aborts share one build.
+  mutable std::once_flag indexed_built_;
+  mutable std::vector<EdgeTypeId> indexed_;
 };
 
 }  // namespace memgraph::storage

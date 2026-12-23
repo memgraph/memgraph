@@ -24,6 +24,7 @@
 #include "query/parameters.hpp"
 #include "query/plan/profile.hpp"
 #include "storage/v2/commit_args.hpp"
+#include "storage/v2/name_lookup_cache.hpp"
 #include "storage/v2/storage_error.hpp"
 #include "utils/coarse_clock.hpp"
 #include "utils/counter.hpp"
@@ -117,6 +118,11 @@ struct StoppingContext {
 
 struct ExecutionContext {
   DbAccessor *db_accessor{nullptr};
+  // The names this query has resolved to ids. Bound on first use, because a context
+  // is built before it has an accessor. A parallel branch copies the context, so each
+  // branch gets its own and no two threads share one. Mutable, so the read paths that
+  // take the context by const reference can fill it.
+  mutable std::optional<storage::NameLookupCache> name_cache;
   SymbolTable symbol_table;
   EvaluationContext evaluation_context;
   StoppingContext stopping_context;

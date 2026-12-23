@@ -100,11 +100,11 @@ class MockQueryUser : public memgraph::query::QueryUserOrRole {
 };
 }  // namespace
 
-template <typename StorageType>
 class TriggerContextTest : public ::testing::Test {
  public:
   void SetUp() override {
-    db = std::make_unique<StorageType>(memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}});
+    db = std::make_unique<memgraph::storage::InMemoryStorage>(
+        memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}});
   }
 
   void TearDown() override {
@@ -121,9 +121,6 @@ class TriggerContextTest : public ::testing::Test {
   std::unique_ptr<memgraph::storage::Storage> db;
   std::list<std::unique_ptr<memgraph::storage::Storage::Accessor>> accessors;
 };
-
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
-TYPED_TEST_SUITE(TriggerContextTest, StorageTypes);
 
 namespace {
 void CheckTypedValueSize(const memgraph::query::TriggerContext &trigger_context,
@@ -160,14 +157,14 @@ void CheckLabelList(const memgraph::query::TriggerContext &trigger_context,
 // Ensure that TriggerContext returns only valid objects.
 // Returned TypedValue should always contain only objects
 // that exist (unless its explicitly created for the deleted object)
-TYPED_TEST(TriggerContextTest, ValidObjectsTest) {
+TEST_F(TriggerContextTest, ValidObjectsTest) {
   memgraph::query::TriggerContext trigger_context;
   memgraph::query::TriggerContextCollector trigger_context_collector{kAllEventTypes};
 
   size_t vertex_count = 0;
   size_t edge_count = 0;
   {
-    memgraph::query::DbAccessor dba{this->StartTransaction()};
+    memgraph::query::DbAccessor dba{StartTransaction()};
 
     auto create_vertex = [&] {
       auto created_vertex = dba.InsertVertex();
@@ -221,7 +218,7 @@ TYPED_TEST(TriggerContextTest, ValidObjectsTest) {
   }
 
   {
-    memgraph::query::DbAccessor dba{this->StartTransaction()};
+    memgraph::query::DbAccessor dba{StartTransaction()};
     trigger_context.AdaptForAccessor(&dba);
 
     // Should have one less created object for vertex and edge
@@ -234,7 +231,7 @@ TYPED_TEST(TriggerContextTest, ValidObjectsTest) {
   size_t deleted_vertex_count = 0;
   size_t deleted_edge_count = 0;
   {
-    memgraph::query::DbAccessor dba{this->StartTransaction()};
+    memgraph::query::DbAccessor dba{StartTransaction()};
 
     // register each type of change for each object
     {
@@ -324,7 +321,7 @@ TYPED_TEST(TriggerContextTest, ValidObjectsTest) {
   // for each update event.
   // TypedValue of the deleted objects stay the same as they're bound to the transaction which deleted them.
   {
-    memgraph::query::DbAccessor dba{this->StartTransaction()};
+    memgraph::query::DbAccessor dba{StartTransaction()};
     trigger_context.AdaptForAccessor(&dba);
 
     auto vertices = dba.Vertices(memgraph::storage::View::OLD);
@@ -339,7 +336,7 @@ TYPED_TEST(TriggerContextTest, ValidObjectsTest) {
   }
 
   {
-    memgraph::query::DbAccessor dba{this->StartTransaction()};
+    memgraph::query::DbAccessor dba{StartTransaction()};
     trigger_context.AdaptForAccessor(&dba);
 
     CheckTypedValueSize(
@@ -375,10 +372,10 @@ TYPED_TEST(TriggerContextTest, ValidObjectsTest) {
 // If the trigger context registered a created object, each future event on the same object will be ignored.
 // Binding the trigger context to transaction will mean that creating and updating an object in the same transaction
 // will return only the CREATE event.
-TYPED_TEST(TriggerContextTest, ReturnCreateOnlyEvent) {
+TEST_F(TriggerContextTest, ReturnCreateOnlyEvent) {
   memgraph::query::TriggerContextCollector trigger_context_collector{kAllEventTypes};
 
-  memgraph::query::DbAccessor dba{this->StartTransaction()};
+  memgraph::query::DbAccessor dba{StartTransaction()};
 
   auto create_vertex = [&] {
     auto vertex = dba.InsertVertex();
@@ -441,8 +438,8 @@ void EXPECT_PROP_EQ(const memgraph::query::TypedValue &a, const memgraph::query:
 // During a transaction, same property for the same object can change multiple times. TriggerContext should ensure
 // that only the change on the global value is returned (value before the transaction + latest value after the
 // transaction) everything inbetween should be ignored.
-TYPED_TEST(TriggerContextTest, GlobalPropertyChange) {
-  memgraph::query::DbAccessor dba{this->StartTransaction()};
+TEST_F(TriggerContextTest, GlobalPropertyChange) {
+  memgraph::query::DbAccessor dba{StartTransaction()};
   const std::unordered_set<memgraph::query::TriggerEventType> event_types{
       memgraph::query::TriggerEventType::VERTEX_UPDATE};
 
@@ -648,8 +645,8 @@ TYPED_TEST(TriggerContextTest, GlobalPropertyChange) {
 
 // A property rewritten with the value it already holds has not changed,
 // including when that value is a NaN or holds a Null anywhere within it.
-TYPED_TEST(TriggerContextTest, PropertyChangeIsDecidedByEquivalence) {
-  memgraph::query::DbAccessor dba{this->StartTransaction()};
+TEST_F(TriggerContextTest, PropertyChangeIsDecidedByEquivalence) {
+  memgraph::query::DbAccessor dba{StartTransaction()};
   const std::unordered_set<memgraph::query::TriggerEventType> event_types{
       memgraph::query::TriggerEventType::VERTEX_UPDATE};
 
@@ -742,8 +739,8 @@ TYPED_TEST(TriggerContextTest, PropertyChangeIsDecidedByEquivalence) {
 }
 
 // Same as above, but for label changes
-TYPED_TEST(TriggerContextTest, GlobalLabelChange) {
-  memgraph::query::DbAccessor dba{this->StartTransaction()};
+TEST_F(TriggerContextTest, GlobalLabelChange) {
+  memgraph::query::DbAccessor dba{StartTransaction()};
   const std::unordered_set<memgraph::query::TriggerEventType> event_types{
       memgraph::query::TriggerEventType::VERTEX_UPDATE};
 
@@ -991,7 +988,7 @@ void CheckFilters(const std::unordered_set<memgraph::query::TriggerEventType> &e
 }
 }  // namespace
 
-TYPED_TEST(TriggerContextTest, Filtering) {
+TEST_F(TriggerContextTest, Filtering) {
   using TET = memgraph::query::TriggerEventType;
   // Check all event type individually
   {
@@ -999,70 +996,70 @@ TYPED_TEST(TriggerContextTest, Filtering) {
     CheckFilters({TET::ANY},
                  ShouldRegisterExpectation{true, true, true},
                  ShouldRegisterExpectation{true, true, true},
-                 this->StartTransaction());
+                 StartTransaction());
   }
   {
     SCOPED_TRACE("TET::VERTEX_CREATE");
     CheckFilters({TET::VERTEX_CREATE},
                  ShouldRegisterExpectation{true, false, false},
                  ShouldRegisterExpectation{false, false, false},
-                 this->StartTransaction());
+                 StartTransaction());
   }
   {
     SCOPED_TRACE("TET::EDGE_CREATE");
     CheckFilters({TET::EDGE_CREATE},
                  ShouldRegisterExpectation{false, false, false},
                  ShouldRegisterExpectation{true, false, false},
-                 this->StartTransaction());
+                 StartTransaction());
   }
   {
     SCOPED_TRACE("TET::CREATE");
     CheckFilters({TET::CREATE},
                  ShouldRegisterExpectation{true, false, false},
                  ShouldRegisterExpectation{true, false, false},
-                 this->StartTransaction());
+                 StartTransaction());
   }
   {
     SCOPED_TRACE("TET::VERTEX_DELETE");
     CheckFilters({TET::VERTEX_DELETE},
                  ShouldRegisterExpectation{true, true, false},
                  ShouldRegisterExpectation{false, false, false},
-                 this->StartTransaction());
+                 StartTransaction());
   }
   {
     SCOPED_TRACE("TET::EDGE_DELETE");
     CheckFilters({TET::EDGE_DELETE},
                  ShouldRegisterExpectation{false, false, false},
                  ShouldRegisterExpectation{true, true, false},
-                 this->StartTransaction());
+                 StartTransaction());
   }
   {
     SCOPED_TRACE("TET::DELETE");
     CheckFilters({TET::DELETE},
                  ShouldRegisterExpectation{true, true, false},
                  ShouldRegisterExpectation{true, true, false},
-                 this->StartTransaction());
+                 StartTransaction());
   }
   {
     SCOPED_TRACE("TET::VERTEX_UPDATE");
     CheckFilters({TET::VERTEX_UPDATE},
                  ShouldRegisterExpectation{true, false, true},
                  ShouldRegisterExpectation{false, false, false},
-                 this->StartTransaction());
+                 StartTransaction());
   }
   {
     SCOPED_TRACE("TET::EDGE_UPDATE");
     CheckFilters({TET::EDGE_UPDATE},
                  ShouldRegisterExpectation{false, false, false},
                  ShouldRegisterExpectation{true, false, true},
-                 this->StartTransaction());
+                 StartTransaction());
   }
   {
     SCOPED_TRACE("TET::UPDATE");
     CheckFilters({TET::UPDATE},
                  ShouldRegisterExpectation{true, false, true},
                  ShouldRegisterExpectation{true, false, true},
-                 this->StartTransaction());
+                 StartTransaction());
   }
   // Some combined versions
   {
@@ -1070,39 +1067,38 @@ TYPED_TEST(TriggerContextTest, Filtering) {
     CheckFilters({TET::VERTEX_UPDATE, TET::EDGE_UPDATE},
                  ShouldRegisterExpectation{true, false, true},
                  ShouldRegisterExpectation{true, false, true},
-                 this->StartTransaction());
+                 StartTransaction());
   }
   {
     SCOPED_TRACE("TET::VERTEX_UPDATE, TET::EDGE_UPDATE, TET::DELETE");
     CheckFilters({TET::VERTEX_UPDATE, TET::EDGE_UPDATE, TET::DELETE},
                  ShouldRegisterExpectation{true, true, true},
                  ShouldRegisterExpectation{true, true, true},
-                 this->StartTransaction());
+                 StartTransaction());
   }
   {
     SCOPED_TRACE("TET::UPDATE, TET::VERTEX_DELETE, TET::EDGE_DELETE");
     CheckFilters({TET::UPDATE, TET::VERTEX_DELETE, TET::EDGE_DELETE},
                  ShouldRegisterExpectation{true, true, true},
                  ShouldRegisterExpectation{true, true, true},
-                 this->StartTransaction());
+                 StartTransaction());
   }
   {
     SCOPED_TRACE("TET::VERTEX_CREATE, TET::VERTEX_UPDATE");
     CheckFilters({TET::VERTEX_CREATE, TET::VERTEX_UPDATE},
                  ShouldRegisterExpectation{true, false, true},
                  ShouldRegisterExpectation{false, false, false},
-                 this->StartTransaction());
+                 StartTransaction());
   }
   {
     SCOPED_TRACE("TET::EDGE_CREATE, TET::EDGE_UPDATE");
     CheckFilters({TET::EDGE_CREATE, TET::EDGE_UPDATE},
                  ShouldRegisterExpectation{false, false, false},
                  ShouldRegisterExpectation{true, false, true},
-                 this->StartTransaction());
+                 StartTransaction());
   }
 }
 
-template <typename StorageType>
 class TriggerStoreTest : public ::testing::Test {
  protected:
   const std::filesystem::path testing_directory{std::filesystem::temp_directory_path() / "MG_test_unit_query_trigger"};
@@ -1111,7 +1107,7 @@ class TriggerStoreTest : public ::testing::Test {
     Clear();
 
     config = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
-    storage = std::make_unique<StorageType>(config);
+    storage = std::make_unique<memgraph::storage::InMemoryStorage>(config);
     storage_accessor = storage->Access(memgraph::storage::WRITE);
     dba.emplace(storage_accessor.get());
   }
@@ -1140,19 +1136,13 @@ class TriggerStoreTest : public ::testing::Test {
   std::unique_ptr<memgraph::storage::Storage::Accessor> storage_accessor;
 };
 
-TYPED_TEST_SUITE(TriggerStoreTest, StorageTypes);
-
-TYPED_TEST(TriggerStoreTest, Restore) {
+TEST_F(TriggerStoreTest, Restore) {
   std::optional<memgraph::query::TriggerStore> store;
 
   const auto reset_store = [&] {
-    store.emplace(this->testing_directory);
-    store->RestoreTriggers(&this->ast_cache,
-                           &*this->dba,
-                           memgraph::query::InterpreterConfig::Query{},
-                           &this->auth_checker,
-                           "memgraph",
-                           nullptr);
+    store.emplace(testing_directory);
+    store->RestoreTriggers(
+        &ast_cache, &*dba, memgraph::query::InterpreterConfig::Query{}, &auth_checker, "memgraph", nullptr);
   };
 
   reset_store();
@@ -1176,10 +1166,10 @@ TYPED_TEST(TriggerStoreTest, Restore) {
       memgraph::storage::ExternalPropertyValue::map_t{{"parameter", memgraph::storage::ExternalPropertyValue{1}}},
       event_type,
       memgraph::query::TriggerPhase::BEFORE_COMMIT,
-      &this->ast_cache,
-      &*this->dba,
+      &ast_cache,
+      &*dba,
       memgraph::query::InterpreterConfig::Query{},
-      this->auth_checker.GenQueryUser(std::nullopt, {}),
+      auth_checker.GenQueryUser(std::nullopt, {}),
       memgraph::dbms::kDefaultDB,
       memgraph::query::TriggerPrivilegeContext::DEFINER,
       nullptr);
@@ -1189,10 +1179,10 @@ TYPED_TEST(TriggerStoreTest, Restore) {
       memgraph::storage::ExternalPropertyValue::map_t{{"parameter", memgraph::storage::ExternalPropertyValue{"value"}}},
       event_type,
       memgraph::query::TriggerPhase::AFTER_COMMIT,
-      &this->ast_cache,
-      &*this->dba,
+      &ast_cache,
+      &*dba,
       memgraph::query::InterpreterConfig::Query{},
-      this->auth_checker.GenQueryUser(owner, {}),
+      auth_checker.GenQueryUser(owner, {}),
       memgraph::dbms::kDefaultDB,
       memgraph::query::TriggerPrivilegeContext::DEFINER,
       nullptr);
@@ -1240,8 +1230,8 @@ TYPED_TEST(TriggerStoreTest, Restore) {
   check_empty();
 }
 
-TYPED_TEST(TriggerStoreTest, AddTrigger) {
-  memgraph::query::TriggerStore store{this->testing_directory};
+TEST_F(TriggerStoreTest, AddTrigger) {
+  memgraph::query::TriggerStore store{testing_directory};
 
   // Invalid query in statements
   ASSERT_THROW(store.AddTrigger("trigger",
@@ -1249,10 +1239,10 @@ TYPED_TEST(TriggerStoreTest, AddTrigger) {
                                 {},
                                 memgraph::query::TriggerEventType::VERTEX_CREATE,
                                 memgraph::query::TriggerPhase::BEFORE_COMMIT,
-                                &this->ast_cache,
-                                &*this->dba,
+                                &ast_cache,
+                                &*dba,
                                 memgraph::query::InterpreterConfig::Query{},
-                                this->auth_checker.GenQueryUser(std::nullopt, {}),
+                                auth_checker.GenQueryUser(std::nullopt, {}),
                                 memgraph::dbms::kDefaultDB,
                                 memgraph::query::TriggerPrivilegeContext::DEFINER,
                                 nullptr),
@@ -1262,10 +1252,10 @@ TYPED_TEST(TriggerStoreTest, AddTrigger) {
                                 {},
                                 memgraph::query::TriggerEventType::VERTEX_CREATE,
                                 memgraph::query::TriggerPhase::BEFORE_COMMIT,
-                                &this->ast_cache,
-                                &*this->dba,
+                                &ast_cache,
+                                &*dba,
                                 memgraph::query::InterpreterConfig::Query{},
-                                this->auth_checker.GenQueryUser(std::nullopt, {}),
+                                auth_checker.GenQueryUser(std::nullopt, {}),
                                 memgraph::dbms::kDefaultDB,
                                 memgraph::query::TriggerPrivilegeContext::DEFINER,
                                 nullptr),
@@ -1276,10 +1266,10 @@ TYPED_TEST(TriggerStoreTest, AddTrigger) {
                                 {},
                                 memgraph::query::TriggerEventType::VERTEX_CREATE,
                                 memgraph::query::TriggerPhase::BEFORE_COMMIT,
-                                &this->ast_cache,
-                                &*this->dba,
+                                &ast_cache,
+                                &*dba,
                                 memgraph::query::InterpreterConfig::Query{},
-                                this->auth_checker.GenQueryUser(std::nullopt, {}),
+                                auth_checker.GenQueryUser(std::nullopt, {}),
                                 memgraph::dbms::kDefaultDB,
                                 memgraph::query::TriggerPrivilegeContext::DEFINER,
                                 nullptr),
@@ -1291,10 +1281,10 @@ TYPED_TEST(TriggerStoreTest, AddTrigger) {
       memgraph::storage::ExternalPropertyValue::map_t{{"parameter", memgraph::storage::ExternalPropertyValue{1}}},
       memgraph::query::TriggerEventType::VERTEX_CREATE,
       memgraph::query::TriggerPhase::BEFORE_COMMIT,
-      &this->ast_cache,
-      &*this->dba,
+      &ast_cache,
+      &*dba,
       memgraph::query::InterpreterConfig::Query{},
-      this->auth_checker.GenQueryUser(std::nullopt, {}),
+      auth_checker.GenQueryUser(std::nullopt, {}),
       memgraph::dbms::kDefaultDB,
       memgraph::query::TriggerPrivilegeContext::DEFINER,
       nullptr));
@@ -1305,10 +1295,10 @@ TYPED_TEST(TriggerStoreTest, AddTrigger) {
                                 {},
                                 memgraph::query::TriggerEventType::VERTEX_CREATE,
                                 memgraph::query::TriggerPhase::BEFORE_COMMIT,
-                                &this->ast_cache,
-                                &*this->dba,
+                                &ast_cache,
+                                &*dba,
                                 memgraph::query::InterpreterConfig::Query{},
-                                this->auth_checker.GenQueryUser(std::nullopt, {}),
+                                auth_checker.GenQueryUser(std::nullopt, {}),
                                 memgraph::dbms::kDefaultDB,
                                 memgraph::query::TriggerPrivilegeContext::DEFINER,
                                 nullptr),
@@ -1318,10 +1308,10 @@ TYPED_TEST(TriggerStoreTest, AddTrigger) {
                                 {},
                                 memgraph::query::TriggerEventType::VERTEX_CREATE,
                                 memgraph::query::TriggerPhase::AFTER_COMMIT,
-                                &this->ast_cache,
-                                &*this->dba,
+                                &ast_cache,
+                                &*dba,
                                 memgraph::query::InterpreterConfig::Query{},
-                                this->auth_checker.GenQueryUser(std::nullopt, {}),
+                                auth_checker.GenQueryUser(std::nullopt, {}),
                                 memgraph::dbms::kDefaultDB,
                                 memgraph::query::TriggerPrivilegeContext::DEFINER,
                                 nullptr),
@@ -1332,8 +1322,8 @@ TYPED_TEST(TriggerStoreTest, AddTrigger) {
   ASSERT_EQ(store.AfterCommitTriggers().size(), 0);
 }
 
-TYPED_TEST(TriggerStoreTest, AddTriggerRefusesNonCypherStatement) {
-  memgraph::query::TriggerStore store{this->testing_directory};
+TEST_F(TriggerStoreTest, AddTriggerRefusesNonCypherStatement) {
+  memgraph::query::TriggerStore store{testing_directory};
 
   for (auto const privilege_context :
        {memgraph::query::TriggerPrivilegeContext::DEFINER, memgraph::query::TriggerPrivilegeContext::INVOKER}) {
@@ -1342,10 +1332,10 @@ TYPED_TEST(TriggerStoreTest, AddTriggerRefusesNonCypherStatement) {
                                   {},
                                   memgraph::query::TriggerEventType::VERTEX_CREATE,
                                   memgraph::query::TriggerPhase::AFTER_COMMIT,
-                                  &this->ast_cache,
-                                  &*this->dba,
+                                  &ast_cache,
+                                  &*dba,
                                   memgraph::query::InterpreterConfig::Query{},
-                                  this->auth_checker.GenQueryUser(std::nullopt, {}),
+                                  auth_checker.GenQueryUser(std::nullopt, {}),
                                   memgraph::dbms::kDefaultDB,
                                   privilege_context,
                                   nullptr),
@@ -1354,8 +1344,8 @@ TYPED_TEST(TriggerStoreTest, AddTriggerRefusesNonCypherStatement) {
   ASSERT_TRUE(store.GetTriggerInfo().empty());
 }
 
-TYPED_TEST(TriggerStoreTest, DropTrigger) {
-  memgraph::query::TriggerStore store{this->testing_directory};
+TEST_F(TriggerStoreTest, DropTrigger) {
+  memgraph::query::TriggerStore store{testing_directory};
 
   ASSERT_THROW(store.DropTrigger("Unknown"), memgraph::utils::BasicException);
 
@@ -1365,10 +1355,10 @@ TYPED_TEST(TriggerStoreTest, DropTrigger) {
                    {},
                    memgraph::query::TriggerEventType::VERTEX_CREATE,
                    memgraph::query::TriggerPhase::BEFORE_COMMIT,
-                   &this->ast_cache,
-                   &*this->dba,
+                   &ast_cache,
+                   &*dba,
                    memgraph::query::InterpreterConfig::Query{},
-                   this->auth_checker.GenQueryUser(std::nullopt, {}),
+                   auth_checker.GenQueryUser(std::nullopt, {}),
                    memgraph::dbms::kDefaultDB,
                    memgraph::query::TriggerPrivilegeContext::DEFINER,
                    nullptr);
@@ -1378,8 +1368,8 @@ TYPED_TEST(TriggerStoreTest, DropTrigger) {
   ASSERT_EQ(store.GetTriggerInfo().size(), 0);
 }
 
-TYPED_TEST(TriggerStoreTest, TriggerInfo) {
-  memgraph::query::TriggerStore store{this->testing_directory};
+TEST_F(TriggerStoreTest, TriggerInfo) {
+  memgraph::query::TriggerStore store{testing_directory};
 
   std::vector<memgraph::query::TriggerStore::TriggerInfo> expected_info;
   store.AddTrigger("trigger",
@@ -1387,10 +1377,10 @@ TYPED_TEST(TriggerStoreTest, TriggerInfo) {
                    {},
                    memgraph::query::TriggerEventType::VERTEX_CREATE,
                    memgraph::query::TriggerPhase::BEFORE_COMMIT,
-                   &this->ast_cache,
-                   &*this->dba,
+                   &ast_cache,
+                   &*dba,
                    memgraph::query::InterpreterConfig::Query{},
-                   this->auth_checker.GenQueryUser(std::nullopt, {}),
+                   auth_checker.GenQueryUser(std::nullopt, {}),
                    memgraph::dbms::kDefaultDB,
                    memgraph::query::TriggerPrivilegeContext::DEFINER,
                    nullptr);
@@ -1419,10 +1409,10 @@ TYPED_TEST(TriggerStoreTest, TriggerInfo) {
                    {},
                    memgraph::query::TriggerEventType::EDGE_UPDATE,
                    memgraph::query::TriggerPhase::AFTER_COMMIT,
-                   &this->ast_cache,
-                   &*this->dba,
+                   &ast_cache,
+                   &*dba,
                    memgraph::query::InterpreterConfig::Query{},
-                   this->auth_checker.GenQueryUser(std::nullopt, {}),
+                   auth_checker.GenQueryUser(std::nullopt, {}),
                    memgraph::dbms::kDefaultDB,
                    memgraph::query::TriggerPrivilegeContext::DEFINER,
                    nullptr);
@@ -1449,8 +1439,8 @@ TYPED_TEST(TriggerStoreTest, TriggerInfo) {
   check_trigger_info();
 }
 
-TYPED_TEST(TriggerStoreTest, AnyTriggerAllKeywords) {
-  memgraph::query::TriggerStore store{this->testing_directory};
+TEST_F(TriggerStoreTest, AnyTriggerAllKeywords) {
+  memgraph::query::TriggerStore store{testing_directory};
 
   using namespace std::literals;
 
@@ -1545,10 +1535,10 @@ TYPED_TEST(TriggerStoreTest, AnyTriggerAllKeywords) {
                                        {},
                                        event_type,
                                        memgraph::query::TriggerPhase::BEFORE_COMMIT,
-                                       &this->ast_cache,
-                                       &*this->dba,
+                                       &ast_cache,
+                                       &*dba,
                                        memgraph::query::InterpreterConfig::Query{},
-                                       this->auth_checker.GenQueryUser(std::nullopt, {}),
+                                       auth_checker.GenQueryUser(std::nullopt, {}),
                                        memgraph::dbms::kDefaultDB,
                                        memgraph::query::TriggerPrivilegeContext::DEFINER,
                                        nullptr));
@@ -1558,8 +1548,8 @@ TYPED_TEST(TriggerStoreTest, AnyTriggerAllKeywords) {
 }
 
 // Test that MergeFrom properly combines TriggerContextCollector state from parallel branches
-TYPED_TEST(TriggerContextTest, MergeFrom) {
-  memgraph::query::DbAccessor dba{this->StartTransaction()};
+TEST_F(TriggerContextTest, MergeFrom) {
+  memgraph::query::DbAccessor dba{StartTransaction()};
 
   // Create some vertices to work with
   auto v1 = dba.InsertVertex();
@@ -1723,12 +1713,12 @@ TYPED_TEST(TriggerContextTest, MergeFrom) {
   }
 }
 
-TYPED_TEST(TriggerStoreTest, AuthCheckerUsage) {
+TEST_F(TriggerStoreTest, AuthCheckerUsage) {
   using Privilege = memgraph::query::AuthQuery::Privilege;
   using ::testing::_;
   using ::testing::ElementsAre;
   using ::testing::Return;
-  std::optional<memgraph::query::TriggerStore> store{this->testing_directory};
+  std::optional<memgraph::query::TriggerStore> store{testing_directory};
   MockAuthChecker mock_checker;
   const std::optional<std::string> owner{"mock_user"};
   MockQueryUser mock_user(owner);
@@ -1753,8 +1743,8 @@ TYPED_TEST(TriggerStoreTest, AuthCheckerUsage) {
                                     {},
                                     memgraph::query::TriggerEventType::EDGE_UPDATE,
                                     memgraph::query::TriggerPhase::AFTER_COMMIT,
-                                    &this->ast_cache,
-                                    &*this->dba,
+                                    &ast_cache,
+                                    &*dba,
                                     memgraph::query::InterpreterConfig::Query{},
                                     mock_user_ptr,
                                     memgraph::dbms::kDefaultDB,
@@ -1771,8 +1761,8 @@ TYPED_TEST(TriggerStoreTest, AuthCheckerUsage) {
                                     {},
                                     memgraph::query::TriggerEventType::EDGE_UPDATE,
                                     memgraph::query::TriggerPhase::AFTER_COMMIT,
-                                    &this->ast_cache,
-                                    &*this->dba,
+                                    &ast_cache,
+                                    &*dba,
                                     memgraph::query::InterpreterConfig::Query{},
                                     mock_userless_ptr,
                                     memgraph::dbms::kDefaultDB,
@@ -1789,8 +1779,8 @@ TYPED_TEST(TriggerStoreTest, AuthCheckerUsage) {
                                  {},
                                  memgraph::query::TriggerEventType::EDGE_UPDATE,
                                  memgraph::query::TriggerPhase::AFTER_COMMIT,
-                                 &this->ast_cache,
-                                 &*this->dba,
+                                 &ast_cache,
+                                 &*dba,
                                  memgraph::query::InterpreterConfig::Query{},
                                  mock_user_ptr,
                                  memgraph::dbms::kDefaultDB,
@@ -1799,7 +1789,7 @@ TYPED_TEST(TriggerStoreTest, AuthCheckerUsage) {
                memgraph::utils::BasicException);
 
   // Restore
-  store.emplace(this->testing_directory);
+  store.emplace(testing_directory);
 
   std::optional<std::string> nopt{};
   std::vector<std::string> novec{};
@@ -1816,8 +1806,8 @@ TYPED_TEST(TriggerStoreTest, AuthCheckerUsage) {
                            &memgraph::query::up_to_date_policy))
       .WillOnce(Return(false));
 
-  ASSERT_NO_THROW(store->RestoreTriggers(&this->ast_cache,
-                                         &*this->dba,
+  ASSERT_NO_THROW(store->RestoreTriggers(&ast_cache,
+                                         &*dba,
                                          memgraph::query::InterpreterConfig::Query{},
                                          &mock_checker,
                                          memgraph::dbms::kDefaultDB,

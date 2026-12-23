@@ -302,7 +302,17 @@ add_compile_options(
         # declaration order, not the order the initializer list is written in.
         $<$<CXX_COMPILER_ID:Clang>:-Werror=reorder-ctor>
         $<$<CXX_COMPILER_ID:GNU>:-Werror=reorder>
+        # A format string that is a runtime value lets whoever supplies it read the
+        # varargs. Diagnosed, not merely warned about, so one cannot be introduced.
+        -Wformat
+        -Werror=format-security
 )
+
+# The relocation table stays writable for as long as a lazily-bound symbol might still
+# need resolving, which leaves it as a target for anything that can write memory.
+# Resolving every symbol at load time lets it be mapped read-only instead. The cost is
+# at startup, not in steady state.
+add_link_options(LINKER:-z,relro LINKER:-z,now)
 
 # Tree-relative source paths, so no object names the directory that built it. nvcc rejects it.
 add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-ffile-prefix-map=${PROJECT_SOURCE_DIR}=.>)

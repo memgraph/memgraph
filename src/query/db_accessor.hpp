@@ -678,6 +678,10 @@ class DbAccessor final {
 
   storage::LabelId NameToLabel(const std::string_view name) { return accessor_->NameToLabel(name); }
 
+  std::optional<storage::LabelId> NameToLabelIfExists(std::string_view name) const {
+    return accessor_->NameToLabelIfExists(name);
+  }
+
   storage::EdgeTypeId NameToEdgeType(const std::string_view name) { return accessor_->NameToEdgeType(name); }
 
   const std::string &PropertyToName(storage::PropertyId prop) const { return accessor_->PropertyToName(prop); }
@@ -808,10 +812,16 @@ class DbAccessor final {
     return accessor_->ApproximateVertexCount(label, properties, values);
   }
 
-  // TODO: rename to ApproximateVertexCount?
   int64_t VerticesCount(storage::LabelId label, std::span<storage::PropertyPath const> properties,
                         std::span<storage::PropertyValueRange const> bounds) const {
-    return accessor_->ApproximateVertexCount(label, properties, bounds);
+    return static_cast<int64_t>(EstimateIndexScan(label, properties, bounds).rows);
+  }
+
+  /// Rows the scan yields, and entries it walks to yield them. Both count index entries; see IndexScanEstimate.
+  storage::IndexScanEstimate EstimateIndexScan(storage::LabelId label,
+                                               std::span<storage::PropertyPath const> properties,
+                                               std::span<storage::PropertyValueRange const> bounds) const {
+    return accessor_->EstimateIndexScan(label, properties, bounds);
   }
 
   int64_t VerticesCount(storage::PropertyId property) const { return accessor_->ApproximateVertexCount(property); }
@@ -1162,6 +1172,8 @@ class DbAccessor final {
   std::vector<storage::DescriptionEntry> GetAllDescriptions() const { return accessor_->GetAllDescriptions(); }
 
   auto GetStorageAccessor() const -> storage::Storage::Accessor * { return accessor_; }
+
+  auto GetNameIdMapper() const -> storage::NameIdMapper * { return accessor_->GetNameIdMapper(); }
 
 #ifdef MG_ENTERPRISE
   // TTL operations - pushed into accessor

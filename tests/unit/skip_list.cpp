@@ -9,16 +9,22 @@
 // by the Apache License, Version 2.0, included in the file
 // licenses/APL.txt.
 
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <iterator>
+#include <limits>
 #include <optional>
+#include <random>
+#include <utility>
 #include <vector>
 
 #include <fmt/format.h>
 #include <gtest/gtest.h>
 
+#include "utils/bound.hpp"
 #include "utils/skip_list.hpp"
 #include "utils/timer.hpp"
-
-#include <iterator>
 
 template <typename It, typename ConstIt>
 concept CompatibleIterators =
@@ -788,6 +794,263 @@ TEST(SkipList, EstimateRangeCountLowerBoundNeedNotBeInTheList) {
   auto const bounded_from_absent =
       acc.estimate_range_count<int64_t>({{51, BoundType::INCLUSIVE}}, {{59, BoundType::INCLUSIVE}}, 1);
   EXPECT_EQ(bounded_from_absent, 4 * kMembers);  // keys 52, 54, 56, 58
+}
+
+namespace filtered_count {
+// The height `insert` draws next from `thread_local_mt19937` (`SkipListNode_base::gen_height`, 32 layers).
+int NextHeight(std::mt19937 &gen) {
+  static_assert(memgraph::utils::kSkipListMaxHeight == 32);
+  uint32_t const value = gen();
+  return value == 0 ? 32 : __builtin_ffs(static_cast<int>(value));
+}
+
+struct Branches {
+  int walked = 0;
+  int sampled = 0;
+  int aborted = 0;
+  int unresolved = 0;  // a sampled layer saw no match, so the range holds under one sample's worth
+  int at_matches = 0;  // a layer stopped with exactly kSkipListCountSampleMatches matches
+  int at_range = 0;    // a layer stopped with exactly kSkipListCountSampleRange range nodes
+  int at_limit = 0;    // a layer walk ended with exactly kSkipListCountMaxLayerWalk range nodes, one short of an abort
+  int abort_own = 0;   // an aborted layer's own count beat the layer above
+  int abort_unresolved = 0;  // an aborted layer and the layer above sampled no match
+};
+
+// The layer descent over node heights in list order: entries at positions [lo, hi] that pass `pass`.
+memgraph::utils::FilteredRangeCount Model(std::vector<int> const &heights, int64_t lo, int64_t hi, auto const &pass,
+                                          Branches &branches) {
+  using memgraph::utils::kSkipListCountSampleMatches, memgraph::utils::kSkipListCountSampleRange;
+  auto const layers = memgraph::utils::SkipListLayerForCountEstimation(heights.size());
+  auto count_on = [&](int layer, uint64_t cap, uint64_t &c, uint64_t &f) {
+    c = f = 0;
+    for (auto pos = lo; pos <= hi; ++pos) {
+      if (heights[pos] <= layer) continue;
+      ++c;
+      if (pass(pos)) ++f;
+      if (c > cap) return true;
+    }
+    return false;
+  };
+  uint64_t c = 0;
+  uint64_t f = 0;
+  if (layers == 1) {
+    count_on(0, memgraph::utils::kSkipListCountMaxLayerWalk, c, f);
+    ++branches.walked;
+    return {.sampled = f, .visited = c, .layer = 0, .exact = true};
+  }
+  uint64_t f_above = 0;
+  uint64_t c_above = 0;
+  // Layers above the tallest node hold nothing in the range.
+  for (int layer = *std::ranges::max_element(heights) - 1; layer >= 0; --layer) {
+    auto const aborted = count_on(layer, memgraph::utils::kSkipListCountMaxLayerWalk, c, f);
+    if (!aborted && c == memgraph::utils::kSkipListCountMaxLayerWalk) ++branches.at_limit;
+    auto const above = static_cast<uint8_t>(layer + 1);
+    memgraph::utils::FilteredRangeCount got{};
+    if (aborted) {
+      ++branches.aborted;
+      auto const own = (f << layer) > (f_above << above);
+      if (own) ++branches.abort_own;
+      got = own ? memgraph::utils::FilteredRangeCount{.sampled = f,
+                                                      .visited = c,
+                                                      .layer = static_cast<uint8_t>(layer),
+                                                      .exact = false}
+                : memgraph::utils::FilteredRangeCount{
+                      .sampled = f_above, .visited = c_above, .layer = above, .exact = false};
+      if (got.sampled == 0) ++branches.abort_unresolved;
+    } else if (layer == 0) {
+      ++branches.walked;
+      return {.sampled = f, .visited = c, .layer = 0, .exact = true};
+    } else if (f >= kSkipListCountSampleMatches || c >= kSkipListCountSampleRange) {
+      ++branches.sampled;
+      if (f == kSkipListCountSampleMatches) ++branches.at_matches;
+      if (c == kSkipListCountSampleRange) ++branches.at_range;
+      got = {.sampled = f, .visited = c, .layer = static_cast<uint8_t>(layer), .exact = false};
+    } else {
+      f_above = f;
+      c_above = c;
+      continue;
+    }
+    if (got.sampled == 0) ++branches.unresolved;
+    return got;
+  }
+  return {.sampled = 0, .visited = 0, .layer = 0, .exact = true};
+}
+
+// Inserts keys 0..n-1 in order and returns each key's height.
+std::vector<int> InsertSequential(memgraph::utils::SkipList<int64_t> &list, int64_t n, uint32_t seed) {
+  memgraph::utils::detail::thread_local_mt19937().seed(seed);
+  std::mt19937 replay{seed};
+  std::vector<int> heights;
+  auto acc = list.access();
+  for (int64_t key = 0; key < n; ++key) {
+    heights.push_back(NextHeight(replay));
+    MG_ASSERT(acc.insert(key).second);
+  }
+  return heights;
+}
+
+template <typename T>
+std::optional<memgraph::utils::Bound<T>> Incl(T key) {
+  return memgraph::utils::MakeBoundInclusive(key);
+}
+
+// Compares and prints readably: gtest would show a uint8_t layer as a character.
+auto Fields(memgraph::utils::FilteredRangeCount const &c) {
+  return std::tuple{c.sampled, c.visited, static_cast<int>(c.layer), c.exact};
+}
+
+}  // namespace filtered_count
+
+TEST(SkipList, EstimateFilteredRangeCountMatchesLayerModel) {
+  using filtered_count::Branches;
+  Branches branches;
+  for (int64_t const n : {500, 501, 1000, 10'000}) {
+    for (uint32_t seed = 0; seed < 5; ++seed) {
+      memgraph::utils::SkipList<int64_t> list;
+      auto const heights = filtered_count::InsertSequential(list, n, seed);
+      auto acc = list.access();
+      std::mt19937 rng{seed + 100};
+      for (int q = 0; q < 100; ++q) {
+        auto lo = std::uniform_int_distribution<int64_t>{0, n - 1}(rng);
+        auto hi = std::uniform_int_distribution<int64_t>{lo, std::min(n - 1, lo + (n >> (q % 8)))}(rng);
+        auto const open = q % 10 == 0;
+        if (open) {
+          lo = 0;
+          hi = n - 1;
+        }
+        auto const modulus = std::array<int64_t, 4>{1, 2, 37, 1000}[(q / 8) % 4];  // every width meets every filter
+        auto const pass = [&](int64_t key) { return key % modulus == 3 % modulus; };
+        auto const expected = filtered_count::Model(heights, lo, hi, pass, branches);
+        auto const got =
+            open ? acc.estimate_filtered_count(pass)
+                 : acc.estimate_filtered_range_count(filtered_count::Incl(lo), filtered_count::Incl(hi), pass);
+        ASSERT_EQ(filtered_count::Fields(got), filtered_count::Fields(expected))
+            << fmt::format("n {} seed {} [{}, {}] % {}", n, seed, lo, hi, modulus);
+      }
+    }
+  }
+  // Ranges cut from the heights: exactly kRange or kWalk nodes on a layer, and kRange - 1 on layers 3 and 2, whose
+  // next layer may abort; modulus 1 never passes.
+  using memgraph::utils::kSkipListCountMaxLayerWalk, memgraph::utils::kSkipListCountSampleRange;
+  auto constexpr kRange = static_cast<int>(kSkipListCountSampleRange);
+  auto constexpr kWalk = static_cast<int>(kSkipListCountMaxLayerWalk);
+  for (uint32_t seed = 0; seed < 20; ++seed) {
+    memgraph::utils::SkipList<int64_t> list;
+    auto const heights = filtered_count::InsertSequential(list, 10'000, seed);
+    auto acc = list.access();
+    auto const kth_on = [&](int layer, int k) {
+      for (int64_t pos = 0, seen = 0; pos < std::ssize(heights); ++pos) {
+        if (heights[pos] > layer && ++seen == k) return pos;
+      }
+      return std::ssize(heights) - 1;
+    };
+    for (auto const [hi, modulus] : {std::pair{kth_on(1, kRange), int64_t{1000}},
+                                     std::pair{kth_on(3, kRange) - 1, int64_t{37}},
+                                     std::pair{kth_on(2, kRange) - 1, int64_t{1}},
+                                     std::pair{kth_on(1, kWalk), int64_t{37}},
+                                     std::pair{kth_on(1, kWalk), int64_t{1000}},
+                                     std::pair{kth_on(0, kWalk), int64_t{37}},
+                                     std::pair{kth_on(0, kWalk), int64_t{1000}}}) {
+      auto const pass = [&](int64_t key) { return key % modulus == 3; };
+      auto const expected = filtered_count::Model(heights, 0, hi, pass, branches);
+      auto const got =
+          acc.estimate_filtered_range_count(filtered_count::Incl(int64_t{0}), filtered_count::Incl(hi), pass);
+      ASSERT_EQ(filtered_count::Fields(got), filtered_count::Fields(expected))
+          << fmt::format("seed {} [0, {}] % {}", seed, hi, modulus);
+    }
+  }
+  // Every branch of the descent ran, and each threshold was met exactly at least once.
+  EXPECT_GT(branches.walked, 0);
+  EXPECT_GT(branches.sampled, 0);
+  EXPECT_GT(branches.aborted, 0);
+  EXPECT_GT(branches.unresolved, 0);
+  EXPECT_GT(branches.abort_unresolved, 0);
+  EXPECT_GT(branches.at_matches, 0);
+  EXPECT_GT(branches.at_range, 0);
+  EXPECT_GT(branches.at_limit, 0);
+  EXPECT_GT(branches.abort_own, 0);
+}
+
+TEST(SkipList, SamplingLayerIsTheHighestThatMeetsTheTarget) {
+  using memgraph::utils::SkipListLayerForSampleCount;
+  // Layer L holds about N >> L items, so the layer chosen is the last one still holding `target` of them.
+  static_assert(SkipListLayerForSampleCount(128, 64) == 1);  // 128 >> 1 == 64, 128 >> 2 == 32
+  static_assert(SkipListLayerForSampleCount(1'000'000, 64) == 13);
+  static_assert(SkipListLayerForSampleCount(1'000'000, 1) == 19);
+  // A target the list cannot meet, and a target of none, both walk every item.
+  static_assert(SkipListLayerForSampleCount(64, 64) == 0);
+  static_assert(SkipListLayerForSampleCount(10, 64) == 0);
+  static_assert(SkipListLayerForSampleCount(0, 64) == 0);
+  static_assert(SkipListLayerForSampleCount(1'000'000, 0) == 0);
+  // No layer above the list's height.
+  static_assert(SkipListLayerForSampleCount(std::numeric_limits<uint64_t>::max(), 1) ==
+                memgraph::utils::kSkipListMaxHeight - 1);
+}
+
+TEST(SkipList, SamplingRangeSpreadsOverTheListInOrder) {
+  constexpr int64_t kN = 100'000;
+  memgraph::utils::SkipList<int64_t> list;
+  {
+    auto acc = list.access();
+    for (int64_t i = 0; i < kN; ++i) MG_ASSERT(acc.insert(i).second);
+  }
+  auto acc = list.access();
+  for (uint64_t const target : {uint64_t{1}, uint64_t{8}, uint64_t{64}, uint64_t{1024}}) {
+    auto const sample = acc.sampling_range(target);
+    ASSERT_EQ(sample.level(), memgraph::utils::SkipListLayerForSampleCount(kN, target)) << "target " << target;
+    ASSERT_EQ(sample.items_per_sample(), uint64_t{1} << sample.level());
+
+    std::vector<int64_t> const seen(sample.begin(), sample.end());
+    EXPECT_TRUE(std::ranges::is_sorted(seen)) << "target " << target;
+    EXPECT_EQ(std::ranges::adjacent_find(seen), seen.end()) << "an item was sampled twice, target " << target;
+
+    // A 1-in-2^level sample of kN items. The bound is loose enough that no seed fails it and tight enough that a
+    // walk of the wrong layer does.
+    auto const expected = static_cast<double>(kN) / static_cast<double>(sample.items_per_sample());
+    EXPECT_GT(static_cast<double>(seen.size()), expected / 4.0) << "target " << target;
+    EXPECT_LT(static_cast<double>(seen.size()), expected * 4.0) << "target " << target;
+
+    // Heights are drawn independently of the values, so a sample reaches both ends of the key range. This is what
+    // makes the walk usable for fenceposts.
+    if (seen.size() >= 32) {
+      EXPECT_LT(seen.front(), kN / 10) << "target " << target;
+      EXPECT_GT(seen.back(), kN - kN / 10) << "target " << target;
+    }
+  }
+}
+
+TEST(SkipList, SamplingRangeOfAnEmptyAndATinyList) {
+  memgraph::utils::SkipList<int64_t> empty;
+  auto empty_acc = empty.access();
+  auto const none = empty_acc.sampling_range(64);
+  EXPECT_EQ(none.begin(), none.end());
+
+  memgraph::utils::SkipList<int64_t> list;
+  {
+    auto acc = list.access();
+    for (int64_t i = 0; i < 10; ++i) MG_ASSERT(acc.insert(i).second);
+  }
+  auto acc = list.access();
+  auto const sample = acc.sampling_range(64);
+  EXPECT_EQ(sample.level(), 0);
+  EXPECT_EQ(sample.items_per_sample(), 1);
+  std::vector<int64_t> const seen(sample.begin(), sample.end());
+  EXPECT_EQ(seen, (std::vector<int64_t>{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}));
+}
+
+// A filtered count reads two numbers off one walk: what passed the filter, and what the walk had to step over to
+// find it. A caller paying for the walk needs the second.
+TEST(SkipList, FilteredCountReportsWhatTheWalkVisited) {
+  memgraph::utils::SkipList<int64_t> list;
+  {
+    auto acc = list.access();
+    for (int64_t i = 0; i < 400; ++i) MG_ASSERT(acc.insert(i).second);
+  }
+  auto acc = list.access();
+  auto const count = acc.estimate_filtered_count([](int64_t key) { return key % 10 == 0; });
+  ASSERT_TRUE(count.exact) << "400 items are walked in full, so both numbers are counts";
+  EXPECT_EQ(count.estimate(), 40);
+  EXPECT_EQ(count.range_estimate(), 400);
 }
 
 template <typename TElem, typename TCmp>

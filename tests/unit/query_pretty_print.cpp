@@ -29,11 +29,10 @@ using testing::UnorderedElementsAre;
 
 namespace {
 
-template <typename StorageType>
 class ExpressionPrettyPrinterTest : public ::testing::Test {
  public:
   memgraph::storage::Config config = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
-  std::unique_ptr<memgraph::storage::Storage> db{new StorageType(config)};
+  std::unique_ptr<memgraph::storage::Storage> db{new memgraph::storage::InMemoryStorage(config)};
   std::unique_ptr<memgraph::storage::Storage::Accessor> storage_dba{db->Access(memgraph::storage::WRITE)};
   memgraph::query::DbAccessor dba{storage_dba.get()};
   AstStorage storage;
@@ -41,10 +40,7 @@ class ExpressionPrettyPrinterTest : public ::testing::Test {
   void TearDown() override {}
 };
 
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
-TYPED_TEST_SUITE(ExpressionPrettyPrinterTest, StorageTypes);
-
-TYPED_TEST(ExpressionPrettyPrinterTest, Literals) {
+TEST_F(ExpressionPrettyPrinterTest, Literals) {
   // 1
   EXPECT_EQ(ToString(LITERAL(1)), "1");
 
@@ -105,17 +101,16 @@ TYPED_TEST(ExpressionPrettyPrinterTest, Literals) {
 
   // map {literalEntry: 10, variableSelector: a, .map, .*}
   auto elements = std::unordered_map<memgraph::query::PropertyIx, memgraph::query::Expression *>{
-      {this->storage.GetPropertyIx("literalEntry"), LITERAL(10)},
-      {this->storage.GetPropertyIx("variableSelector"), IDENT("a")},
-      {this->storage.GetPropertyIx("propertySelector"),
-       PROPERTY_LOOKUP(this->dba, "map", PROPERTY_PAIR(this->dba, "hello"))},
-      {this->storage.GetPropertyIx("allPropertiesSelector"), ALL_PROPERTIES_LOOKUP("map")}};
+      {storage.GetPropertyIx("literalEntry"), LITERAL(10)},
+      {storage.GetPropertyIx("variableSelector"), IDENT("a")},
+      {storage.GetPropertyIx("propertySelector"), PROPERTY_LOOKUP(dba, "map", PROPERTY_PAIR(dba, "hello"))},
+      {storage.GetPropertyIx("allPropertiesSelector"), ALL_PROPERTIES_LOOKUP("map")}};
   EXPECT_EQ(ToString(MAP_PROJECTION(IDENT("map"), elements)),
             "(Identifier \"map\"){\"allPropertiesSelector\": .*, \"literalEntry\": 10, \"propertySelector\": "
             "(PropertyLookup (Identifier \"map\") [hello]), \"variableSelector\": (Identifier \"a\")}");
 }
 
-TYPED_TEST(ExpressionPrettyPrinterTest, Identifiers) {
+TEST_F(ExpressionPrettyPrinterTest, Identifiers) {
   // x
   EXPECT_EQ(ToString(IDENT("x")), "(Identifier \"x\")");
 
@@ -123,12 +118,12 @@ TYPED_TEST(ExpressionPrettyPrinterTest, Identifiers) {
   EXPECT_EQ(ToString(IDENT("hello_there")), "(Identifier \"hello_there\")");
 }
 
-TYPED_TEST(ExpressionPrettyPrinterTest, Reducing) {
+TEST_F(ExpressionPrettyPrinterTest, Reducing) {
   // all(x in list where x.prop = 42)
-  auto prop = this->dba.NameToProperty("prop");
+  auto prop = dba.NameToProperty("prop");
   EXPECT_EQ(ToString(ALL("x",
                          LITERAL(std::vector<memgraph::storage::ExternalPropertyValue>{}),
-                         WHERE(EQ(PROPERTY_LOOKUP(this->dba, "x", prop), LITERAL(42))))),
+                         WHERE(EQ(PROPERTY_LOOKUP(dba, "x", prop), LITERAL(42))))),
             "(All (Identifier \"x\") [] (== (PropertyLookup "
             "(Identifier \"x\") [prop]) 42))");
 
@@ -139,13 +134,13 @@ TYPED_TEST(ExpressionPrettyPrinterTest, Reducing) {
             "\"expression\"))");
 }
 
-TYPED_TEST(ExpressionPrettyPrinterTest, SubqueryExpression) {
+TEST_F(ExpressionPrettyPrinterTest, SubqueryExpression) {
   // The printer names the construct off the fold, so the two spellings differ by exactly that.
   EXPECT_EQ(ToString(EXISTS(PATTERN(NODE("n"), EDGE("r"), NODE("m")))), "(EXISTS expression)");
   EXPECT_EQ(ToString(COUNT_PATTERN(PATTERN(NODE("n"), EDGE("r"), NODE("m")))), "(COUNT expression)");
 }
 
-TYPED_TEST(ExpressionPrettyPrinterTest, UnaryOperators) {
+TEST_F(ExpressionPrettyPrinterTest, UnaryOperators) {
   // not(false)
   EXPECT_EQ(ToString(NOT(LITERAL(false))), "(Not false)");
 
@@ -159,24 +154,23 @@ TYPED_TEST(ExpressionPrettyPrinterTest, UnaryOperators) {
   EXPECT_EQ(ToString(IS_NULL(LITERAL(TypedValue()))), "(IsNull null)");
 }
 
-TYPED_TEST(ExpressionPrettyPrinterTest, BinaryOperators) {
+TEST_F(ExpressionPrettyPrinterTest, BinaryOperators) {
   // and(null, 5)
   EXPECT_EQ(ToString(AND(LITERAL(TypedValue()), LITERAL(5))), "(And null 5)");
 
   // or(5, {hello: "there"}["hello"])
   EXPECT_EQ(ToString(OR(
                 LITERAL(5),
-                PROPERTY_LOOKUP(
-                    this->dba, MAP(std::make_pair(this->storage.GetPropertyIx("hello"), LITERAL("there"))), "hello"))),
+                PROPERTY_LOOKUP(dba, MAP(std::make_pair(storage.GetPropertyIx("hello"), LITERAL("there"))), "hello"))),
             "(Or 5 (PropertyLookup {\"hello\": \"there\"} [hello]))");
 
   // and(coalesce(null, 1), {hello: "there"})
   EXPECT_EQ(ToString(AND(COALESCE(LITERAL(TypedValue()), LITERAL(1)),
-                         MAP(std::make_pair(this->storage.GetPropertyIx("hello"), LITERAL("there"))))),
+                         MAP(std::make_pair(storage.GetPropertyIx("hello"), LITERAL("there"))))),
             "(And (Coalesce [null, 1]) {\"hello\": \"there\"})");
 }
 
-TYPED_TEST(ExpressionPrettyPrinterTest, Coalesce) {
+TEST_F(ExpressionPrettyPrinterTest, Coalesce) {
   // coalesce()
   EXPECT_EQ(ToString(COALESCE()), "(Coalesce [])");
 
@@ -199,24 +193,24 @@ TYPED_TEST(ExpressionPrettyPrinterTest, Coalesce) {
             "(Coalesce [[null, null]])");
 }
 
-TYPED_TEST(ExpressionPrettyPrinterTest, ParameterLookup) {
+TEST_F(ExpressionPrettyPrinterTest, ParameterLookup) {
   // and($hello, $there)
   EXPECT_EQ(ToString(AND(PARAMETER_LOOKUP(1), PARAMETER_LOOKUP(2))), "(And (ParameterLookup 1) (ParameterLookup 2))");
 }
 
-TYPED_TEST(ExpressionPrettyPrinterTest, PropertyLookup) {
+TEST_F(ExpressionPrettyPrinterTest, PropertyLookup) {
   // {hello: "there"}["hello"]
-  EXPECT_EQ(ToString(PROPERTY_LOOKUP(
-                this->dba, MAP(std::make_pair(this->storage.GetPropertyIx("hello"), LITERAL("there"))), "hello")),
-            "(PropertyLookup {\"hello\": \"there\"} [hello])");
+  EXPECT_EQ(
+      ToString(PROPERTY_LOOKUP(dba, MAP(std::make_pair(storage.GetPropertyIx("hello"), LITERAL("there"))), "hello")),
+      "(PropertyLookup {\"hello\": \"there\"} [hello])");
 }
 
-TYPED_TEST(ExpressionPrettyPrinterTest, NamedExpression) {
+TEST_F(ExpressionPrettyPrinterTest, NamedExpression) {
   // n AS 1
   EXPECT_EQ(ToString(NEXPR("n", LITERAL(1))), "(NamedExpression \"n\" 1)");
 }
 
-TYPED_TEST(ExpressionPrettyPrinterTest, EnumValueAccess) {
+TEST_F(ExpressionPrettyPrinterTest, EnumValueAccess) {
   EXPECT_EQ(ToString(ENUM_VALUE("Name", "Value")), "Name::Value");
 }
 

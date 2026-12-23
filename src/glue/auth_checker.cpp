@@ -48,19 +48,35 @@ std::vector<std::string> LabelNamesOnce(const memgraph::query::DbAccessor *dba,
   return names;
 }
 
-bool IsAuthorizedLabels(memgraph::auth::FineGrainedAccessPermissions const &permissions,
-                        const memgraph::query::DbAccessor *dba, std::span<memgraph::storage::LabelId const> labels,
-                        const memgraph::query::AuthQuery::FineGrainedPrivilege fine_grained_privilege) {
+// As above, for a caller that already holds the names. A rule matching exactly compares set sizes, so a name
+// given twice has to count once here as it does there.
+std::vector<std::string> NamesOnce(std::span<std::string const> names) {
+  std::vector<std::string> once;
+  once.reserve(names.size());
+  for (auto it = names.begin(); it != names.end(); ++it) {
+    if (std::ranges::find(names.begin(), it, *it) == it) once.push_back(*it);
+  }
+  return once;
+}
+
+/// The decision itself, made on a set in which each label appears once.
+bool IsAuthorizedLabelNames(memgraph::auth::FineGrainedAccessPermissions const &permissions,
+                            std::span<std::string const> label_names_once,
+                            const memgraph::query::AuthQuery::FineGrainedPrivilege fine_grained_privilege) {
   if (!memgraph::license::global_license_checker.IsEnterpriseValidFast()) {
     return true;
   }
 
-  auto const label_names = LabelNamesOnce(dba, labels);
-
-  return permissions.Has(std::span<const std::string>(label_names),
+  return permissions.Has(label_names_once,
                          memgraph::glue::FineGrainedPrivilegeToFineGrainedPermission(
                              fine_grained_privilege, memgraph::glue::FineGrainedPermissionType::LABEL)) ==
          memgraph::auth::PermissionLevel::GRANT;
+}
+
+bool IsAuthorizedLabels(memgraph::auth::FineGrainedAccessPermissions const &permissions,
+                        const memgraph::query::DbAccessor *dba, std::span<memgraph::storage::LabelId const> labels,
+                        const memgraph::query::AuthQuery::FineGrainedPrivilege fine_grained_privilege) {
+  return IsAuthorizedLabelNames(permissions, LabelNamesOnce(dba, labels), fine_grained_privilege);
 }
 
 bool IsAuthorizedGloballyLabels(memgraph::auth::FineGrainedAccessPermissions const &permissions,
@@ -258,6 +274,22 @@ bool FineGrainedAuthChecker::Has(std::span<memgraph::storage::LabelId const> lab
                                  memgraph::query::AuthQuery::FineGrainedPrivilege fine_grained_privilege) const {
   if (HasUnrestrictedAccessToVertices()) return true;
   return IsAuthorizedLabels(GetCachedLabelPermissions(), dba_, labels, fine_grained_privilege);
+}
+
+bool FineGrainedAuthChecker::Has(std::span<std::string const> label_names,
+                                 memgraph::query::AuthQuery::FineGrainedPrivilege fine_grained_privilege) const {
+  if (HasUnrestrictedAccessToVertices()) return true;
+  // Almost every write names each label once, and that list is already the set the decision wants.
+  auto const repeats = [&] {
+    for (auto it = label_names.begin(); it != label_names.end(); ++it) {
+      if (std::ranges::find(label_names.begin(), it, *it) != it) return true;
+    }
+    return false;
+  };
+  if (!repeats()) {
+    return IsAuthorizedLabelNames(GetCachedLabelPermissions(), label_names, fine_grained_privilege);
+  }
+  return IsAuthorizedLabelNames(GetCachedLabelPermissions(), NamesOnce(label_names), fine_grained_privilege);
 }
 
 bool FineGrainedAuthChecker::Has(const memgraph::storage::EdgeTypeId &edge_type,

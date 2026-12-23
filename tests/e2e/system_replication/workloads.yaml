@@ -17,3 +17,6 @@ workloads:
   - name: "Replicate every database after an unlicensed restart"
     binary: "tests/e2e/pytest_runner.sh"
     args: ["system_replication/unlicensed_restart.py"]
+  - name: "Licence loss"
+    binary: "tests/e2e/pytest_runner.sh"
+    args: ["system_replication/licence_loss.py"]

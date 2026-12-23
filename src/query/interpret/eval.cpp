@@ -336,13 +336,13 @@ TypedValue ExpressionEvaluator::Visit(PropertyLookup &property_lookup) {
     case TypedValue::Type::Edge:
       return read_property(expression_result_ptr->ValueEdge());
     case TypedValue::Type::VirtualEdge: {
-      auto prop_id = dba_->NameToProperty(property_lookup.property_.name);
+      auto prop_id = names_.ToProperty(property_lookup.property_.name);
       auto prop_value = expression_result_ptr->ValueVirtualEdge().GetProperty(prop_id);
       if (prop_value.IsNull()) return TypedValue(ctx_->memory);
       return {std::move(prop_value), GetNameIdMapper(), ctx_->memory};
     }
     case TypedValue::Type::VirtualNode: {
-      auto prop_id = dba_->NameToProperty(property_lookup.property_.name);
+      auto prop_id = names_.ToProperty(property_lookup.property_.name);
       auto prop_value = expression_result_ptr->ValueVirtualNode().GetProperty(prop_id);
       if (prop_value.IsNull()) return TypedValue(ctx_->memory);
       return {std::move(prop_value), GetNameIdMapper(), ctx_->memory};

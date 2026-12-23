@@ -406,7 +406,6 @@ void VerifyQueries(const std::vector<std::vector<memgraph::communication::bolt::
   ASSERT_EQ(got, expected);
 }
 
-template <typename StorageType>
 class DumpTest : public ::testing::Test {
  public:
   std::filesystem::path data_directory{std::filesystem::temp_directory_path() / "MG_tests_unit_query_dump_class"};
@@ -450,71 +449,46 @@ class DumpTest : public ::testing::Test {
 
   void TearDown() override { std::filesystem::remove_all(data_directory); }
 
-  auto CreateIndexAccessor() -> std::unique_ptr<memgraph::storage::Storage::Accessor> {
-    if constexpr (std::is_same_v<StorageType, memgraph::storage::InMemoryStorage>) {
-      return this->db->ReadOnlyAccess();
-    } else {
-      return this->db->UniqueAccess();
-    }
-  }
+  auto CreateIndexAccessor() -> std::unique_ptr<memgraph::storage::Storage::Accessor> { return db->ReadOnlyAccess(); }
 
   auto DropIndexAccessor() -> std::unique_ptr<memgraph::storage::Storage::Accessor> {
-    if constexpr (std::is_same_v<StorageType, memgraph::storage::InMemoryStorage>) {
-      return this->db->Access(memgraph::storage::StorageAccessType::READ);
-    } else {
-      return this->db->UniqueAccess();
-    }
+    return db->Access(memgraph::storage::StorageAccessType::READ);
   }
 
   auto CreateConstraintAccessor() -> std::unique_ptr<memgraph::storage::Storage::Accessor> {
-    if constexpr (std::is_same_v<StorageType, memgraph::storage::InMemoryStorage>) {
-      return this->db->ReadOnlyAccess();
-    } else {
-      return this->db->UniqueAccess();
-    }
+    return db->ReadOnlyAccess();
   }
 
   auto DropConstraintAccessor() -> std::unique_ptr<memgraph::storage::Storage::Accessor> {
-    if constexpr (std::is_same_v<StorageType, memgraph::storage::InMemoryStorage>) {
-      return this->db->ReadOnlyAccess();
-    } else {
-      return this->db->UniqueAccess();
+    return db->ReadOnlyAccess();
+  }
+
+  // Dumps the whole database and returns the rows the dump wrote.
+  auto DumpToResults() {
+    ResultStreamFaker stream(db->storage());
+    memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
+    {
+      auto acc = db->Access(memgraph::storage::WRITE);
+      memgraph::query::DbAccessor dba(acc.get());
+      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, db);
     }
+    return stream.GetResults();
   }
 };
 
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
-TYPED_TEST_SUITE(DumpTest, StorageTypes);
+// NOLINTNEXTLINE(hicpp-special-member-functions)
+TEST_F(DumpTest, EmptyGraph) { ASSERT_EQ(DumpToResults().size(), 0); }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
-TYPED_TEST(DumpTest, EmptyGraph) {
-  ResultStreamFaker stream(this->db->storage());
-  memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
+TEST_F(DumpTest, SingleVertex) {
   {
-    auto acc = this->db->Access(memgraph::storage::WRITE);
-    memgraph::query::DbAccessor dba(acc.get());
-    memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, this->db);
-  }
-  ASSERT_EQ(stream.GetResults().size(), 0);
-}
-
-// NOLINTNEXTLINE(hicpp-special-member-functions)
-TYPED_TEST(DumpTest, SingleVertex) {
-  {
-    auto dba = this->db->Access(memgraph::storage::WRITE);
+    auto dba = db->Access(memgraph::storage::WRITE);
     CreateVertex(dba.get(), {}, {}, false);
     ASSERT_TRUE(dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
   {
-    ResultStreamFaker stream(this->db->storage());
-    memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-    {
-      auto acc = this->db->Access(memgraph::storage::WRITE);
-      memgraph::query::DbAccessor dba(acc.get());
-      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, this->db);
-    }
-    VerifyQueries(stream.GetResults(),
+    VerifyQueries(DumpToResults(),
                   kCreateInternalIndex,
                   "CREATE (:__mg_vertex__ {__mg_id__: 0});",
                   kDropInternalIndex,
@@ -523,22 +497,15 @@ TYPED_TEST(DumpTest, SingleVertex) {
 }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
-TYPED_TEST(DumpTest, VertexWithSingleLabel) {
+TEST_F(DumpTest, VertexWithSingleLabel) {
   {
-    auto dba = this->db->Access(memgraph::storage::WRITE);
+    auto dba = db->Access(memgraph::storage::WRITE);
     CreateVertex(dba.get(), {"Label1"}, {}, false);
     ASSERT_TRUE(dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
   {
-    ResultStreamFaker stream(this->db->storage());
-    memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-    {
-      auto acc = this->db->Access(memgraph::storage::WRITE);
-      memgraph::query::DbAccessor dba(acc.get());
-      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, this->db);
-    }
-    VerifyQueries(stream.GetResults(),
+    VerifyQueries(DumpToResults(),
                   kCreateInternalIndex,
                   "CREATE (:__mg_vertex__:`Label1` {__mg_id__: 0});",
                   kDropInternalIndex,
@@ -547,22 +514,15 @@ TYPED_TEST(DumpTest, VertexWithSingleLabel) {
 }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
-TYPED_TEST(DumpTest, VertexWithMultipleLabels) {
+TEST_F(DumpTest, VertexWithMultipleLabels) {
   {
-    auto dba = this->db->Access(memgraph::storage::WRITE);
+    auto dba = db->Access(memgraph::storage::WRITE);
     CreateVertex(dba.get(), {"Label1", "Label 2"}, {}, false);
     ASSERT_TRUE(dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
   {
-    ResultStreamFaker stream(this->db->storage());
-    memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-    {
-      auto acc = this->db->Access(memgraph::storage::WRITE);
-      memgraph::query::DbAccessor dba(acc.get());
-      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, this->db);
-    }
-    VerifyQueries(stream.GetResults(),
+    VerifyQueries(DumpToResults(),
                   kCreateInternalIndex,
                   "CREATE (:__mg_vertex__:`Label1`:`Label 2` {__mg_id__: 0});",
                   kDropInternalIndex,
@@ -571,23 +531,16 @@ TYPED_TEST(DumpTest, VertexWithMultipleLabels) {
 }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
-TYPED_TEST(DumpTest, VertexWithSingleProperty) {
+TEST_F(DumpTest, VertexWithSingleProperty) {
   {
-    auto dba = this->db->Access(memgraph::storage::WRITE);
+    auto dba = db->Access(memgraph::storage::WRITE);
     auto prop_id = dba->NameToProperty("prop");
     CreateVertex(dba.get(), {}, {{prop_id, memgraph::storage::PropertyValue(42)}}, false);
     ASSERT_TRUE(dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
   {
-    ResultStreamFaker stream(this->db->storage());
-    memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-    {
-      auto acc = this->db->Access(memgraph::storage::WRITE);
-      memgraph::query::DbAccessor dba(acc.get());
-      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, this->db);
-    }
-    VerifyQueries(stream.GetResults(),
+    VerifyQueries(DumpToResults(),
                   kCreateInternalIndex,
                   "CREATE (:__mg_vertex__ {__mg_id__: 0, `prop`: 42});",
                   kDropInternalIndex,
@@ -596,9 +549,9 @@ TYPED_TEST(DumpTest, VertexWithSingleProperty) {
 }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
-TYPED_TEST(DumpTest, MultipleVertices) {
+TEST_F(DumpTest, MultipleVertices) {
   {
-    auto dba = this->db->Access(memgraph::storage::WRITE);
+    auto dba = db->Access(memgraph::storage::WRITE);
     CreateVertex(dba.get(), {}, {}, false);
     CreateVertex(dba.get(), {}, {}, false);
     CreateVertex(dba.get(), {}, {}, false);
@@ -606,14 +559,7 @@ TYPED_TEST(DumpTest, MultipleVertices) {
   }
 
   {
-    ResultStreamFaker stream(this->db->storage());
-    memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-    {
-      auto acc = this->db->Access(memgraph::storage::WRITE);
-      memgraph::query::DbAccessor dba(acc.get());
-      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, this->db);
-    }
-    VerifyQueries(stream.GetResults(),
+    VerifyQueries(DumpToResults(),
                   kCreateInternalIndex,
                   "CREATE (:__mg_vertex__ {__mg_id__: 0});",
                   "CREATE (:__mg_vertex__ {__mg_id__: 1});",
@@ -657,14 +603,7 @@ void test_PropertyValue(auto *test) {
   }
 
   {
-    ResultStreamFaker stream(test->db->storage());
-    memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-    {
-      auto acc = test->db->Access(memgraph::storage::WRITE);
-      memgraph::query::DbAccessor dba(acc.get());
-      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, test->db);
-    }
-    VerifyQueries(stream.GetResults(),
+    VerifyQueries(test->DumpToResults(),
                   kCreateInternalIndex,
                   "CREATE (:__mg_vertex__ {__mg_id__: 0, `p1`: [{`prop 1`: 13, "
                   "`prop``2```: true}, Null, -1.2, DATE(\"1994-12-07\"), "
@@ -676,24 +615,24 @@ void test_PropertyValue(auto *test) {
   }
 }
 
-TYPED_TEST(DumpTest, PropertyValue) { test_PropertyValue(this); }
+TEST_F(DumpTest, PropertyValue) { test_PropertyValue(this); }
 
-TYPED_TEST(DumpTest, PropertyValueTZ) {
+TEST_F(DumpTest, PropertyValueTZ) {
   HandleTimezone htz;
   htz.Set("Europe/Rome");
   test_PropertyValue(this);
 }
 
-TYPED_TEST(DumpTest, PropertyValueTZ2) {
+TEST_F(DumpTest, PropertyValueTZ2) {
   HandleTimezone htz;
   htz.Set("America/Los_Angeles");
   test_PropertyValue(this);
 }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
-TYPED_TEST(DumpTest, SingleEdge) {
+TEST_F(DumpTest, SingleEdge) {
   {
-    auto dba = this->db->Access(memgraph::storage::WRITE);
+    auto dba = db->Access(memgraph::storage::WRITE);
     auto u = CreateVertex(dba.get(), {}, {}, false);
     auto v = CreateVertex(dba.get(), {}, {}, false);
     CreateEdge(dba.get(), &u, &v, "EdgeType", {}, false);
@@ -701,14 +640,7 @@ TYPED_TEST(DumpTest, SingleEdge) {
   }
 
   {
-    ResultStreamFaker stream(this->db->storage());
-    memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-    {
-      auto acc = this->db->Access(memgraph::storage::WRITE);
-      memgraph::query::DbAccessor dba(acc.get());
-      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, this->db);
-    }
-    VerifyQueries(stream.GetResults(),
+    VerifyQueries(DumpToResults(),
                   kCreateInternalIndex,
                   "CREATE (:__mg_vertex__ {__mg_id__: 0});",
                   "CREATE (:__mg_vertex__ {__mg_id__: 1});",
@@ -720,9 +652,9 @@ TYPED_TEST(DumpTest, SingleEdge) {
 }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
-TYPED_TEST(DumpTest, MultipleEdges) {
+TEST_F(DumpTest, MultipleEdges) {
   {
-    auto dba = this->db->Access(memgraph::storage::WRITE);
+    auto dba = db->Access(memgraph::storage::WRITE);
     auto u = CreateVertex(dba.get(), {}, {}, false);
     auto v = CreateVertex(dba.get(), {}, {}, false);
     auto w = CreateVertex(dba.get(), {}, {}, false);
@@ -733,14 +665,7 @@ TYPED_TEST(DumpTest, MultipleEdges) {
   }
 
   {
-    ResultStreamFaker stream(this->db->storage());
-    memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-    {
-      auto acc = this->db->Access(memgraph::storage::WRITE);
-      memgraph::query::DbAccessor dba(acc.get());
-      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, this->db);
-    }
-    VerifyQueries(stream.GetResults(),
+    VerifyQueries(DumpToResults(),
                   kCreateInternalIndex,
                   "CREATE (:__mg_vertex__ {__mg_id__: 0});",
                   "CREATE (:__mg_vertex__ {__mg_id__: 1});",
@@ -757,9 +682,9 @@ TYPED_TEST(DumpTest, MultipleEdges) {
 }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
-TYPED_TEST(DumpTest, EdgeWithProperties) {
+TEST_F(DumpTest, EdgeWithProperties) {
   {
-    auto dba = this->db->Access(memgraph::storage::WRITE);
+    auto dba = db->Access(memgraph::storage::WRITE);
     auto prop_id = dba->NameToProperty("prop");
     auto u = CreateVertex(dba.get(), {}, {}, false);
     auto v = CreateVertex(dba.get(), {}, {}, false);
@@ -768,14 +693,7 @@ TYPED_TEST(DumpTest, EdgeWithProperties) {
   }
 
   {
-    ResultStreamFaker stream(this->db->storage());
-    memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-    {
-      auto acc = this->db->Access(memgraph::storage::WRITE);
-      memgraph::query::DbAccessor dba(acc.get());
-      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, this->db);
-    }
-    VerifyQueries(stream.GetResults(),
+    VerifyQueries(DumpToResults(),
                   kCreateInternalIndex,
                   "CREATE (:__mg_vertex__ {__mg_id__: 0});",
                   "CREATE (:__mg_vertex__ {__mg_id__: 1});",
@@ -787,40 +705,30 @@ TYPED_TEST(DumpTest, EdgeWithProperties) {
 }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
-TYPED_TEST(DumpTest, IndicesKeys) {
+TEST_F(DumpTest, IndicesKeys) {
   {
-    auto dba = this->db->Access(memgraph::storage::WRITE);
+    auto dba = db->Access(memgraph::storage::WRITE);
     auto prop_id = dba->NameToProperty("p");
     CreateVertex(dba.get(), {"Label1", "Label 2"}, {{prop_id, memgraph::storage::PropertyValue(1)}}, false);
     ASSERT_TRUE(dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
   {
-    auto index_acc = this->CreateIndexAccessor();
-    ASSERT_FALSE(
-        !index_acc
-             ->CreateIndex(this->db->storage()->NameToLabel("Label1"), {this->db->storage()->NameToProperty("prop")})
-             .has_value());
+    auto index_acc = CreateIndexAccessor();
+    ASSERT_FALSE(!index_acc->CreateIndex(db->storage()->NameToLabel("Label1"), {db->storage()->NameToProperty("prop")})
+                      .has_value());
     ASSERT_TRUE(index_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
   {
-    auto index_acc = this->CreateIndexAccessor();
+    auto index_acc = CreateIndexAccessor();
     ASSERT_FALSE(
-        !index_acc
-             ->CreateIndex(this->db->storage()->NameToLabel("Label 2"), {this->db->storage()->NameToProperty("prop `")})
+        !index_acc->CreateIndex(db->storage()->NameToLabel("Label 2"), {db->storage()->NameToProperty("prop `")})
              .has_value());
     ASSERT_TRUE(index_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
   {
-    ResultStreamFaker stream(this->db->storage());
-    memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-    {
-      auto acc = this->db->Access(memgraph::storage::WRITE);
-      memgraph::query::DbAccessor dba(acc.get());
-      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, this->db);
-    }
-    VerifyQueries(stream.GetResults(),
+    VerifyQueries(DumpToResults(),
                   "CREATE INDEX ON :`Label1`(`prop`);",
                   "CREATE INDEX ON :`Label 2`(`prop ```);",
                   kCreateInternalIndex,
@@ -830,34 +738,27 @@ TYPED_TEST(DumpTest, IndicesKeys) {
   }
 }
 
-TYPED_TEST(DumpTest, CompositeIndicesKeys) {
+TEST_F(DumpTest, CompositeIndicesKeys) {
   {
-    auto dba = this->db->Access(memgraph::storage::WRITE);
+    auto dba = db->Access(memgraph::storage::WRITE);
     auto prop_id = dba->NameToProperty("p");
     CreateVertex(dba.get(), {"Label1", "Label 2"}, {{prop_id, memgraph::storage::PropertyValue(1)}}, false);
     ASSERT_TRUE(dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
   {
-    auto index_acc = this->CreateIndexAccessor();
+    auto index_acc = CreateIndexAccessor();
     ASSERT_TRUE(index_acc
-                    ->CreateIndex(this->db->storage()->NameToLabel("Label1"),
-                                  {this->db->storage()->NameToProperty("prop_a"),
-                                   this->db->storage()->NameToProperty("prop_b"),
-                                   this->db->storage()->NameToProperty("prop_c")})
+                    ->CreateIndex(db->storage()->NameToLabel("Label1"),
+                                  {db->storage()->NameToProperty("prop_a"),
+                                   db->storage()->NameToProperty("prop_b"),
+                                   db->storage()->NameToProperty("prop_c")})
                     .has_value());
     ASSERT_TRUE(index_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
   {
-    ResultStreamFaker stream(this->db->storage());
-    memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-    {
-      auto acc = this->db->Access(memgraph::storage::WRITE);
-      memgraph::query::DbAccessor dba(acc.get());
-      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, this->db);
-    }
-    VerifyQueries(stream.GetResults(),
+    VerifyQueries(DumpToResults(),
                   "CREATE INDEX ON :`Label1`(`prop_a`, `prop_b`, `prop_c`);",
                   kCreateInternalIndex,
                   "CREATE (:__mg_vertex__:`Label1`:`Label 2` {__mg_id__: 0, `p`: 1});",
@@ -866,35 +767,28 @@ TYPED_TEST(DumpTest, CompositeIndicesKeys) {
   }
 }
 
-TYPED_TEST(DumpTest, CompositeNestedIndicesKeys) {
+TEST_F(DumpTest, CompositeNestedIndicesKeys) {
   {
-    auto dba = this->db->Access(memgraph::storage::WRITE);
+    auto dba = db->Access(memgraph::storage::WRITE);
     auto prop_id = dba->NameToProperty("p");
     CreateVertex(dba.get(), {"Label1", "Label 2"}, {{prop_id, memgraph::storage::PropertyValue(1)}}, false);
     ASSERT_TRUE(dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
   {
-    auto index_acc = this->CreateIndexAccessor();
-    ASSERT_TRUE(index_acc
-                    ->CreateIndex(this->db->storage()->NameToLabel("Label1"),
-                                  {ms::PropertyPath{this->db->storage()->NameToProperty("prop_a"),
-                                                    this->db->storage()->NameToProperty("prop_b")},
-                                   ms::PropertyPath{this->db->storage()->NameToProperty("prop_a"),
-                                                    this->db->storage()->NameToProperty("prop_c")}})
-                    .has_value());
+    auto index_acc = CreateIndexAccessor();
+    ASSERT_TRUE(
+        index_acc
+            ->CreateIndex(
+                db->storage()->NameToLabel("Label1"),
+                {ms::PropertyPath{db->storage()->NameToProperty("prop_a"), db->storage()->NameToProperty("prop_b")},
+                 ms::PropertyPath{db->storage()->NameToProperty("prop_a"), db->storage()->NameToProperty("prop_c")}})
+            .has_value());
     ASSERT_TRUE(index_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
   {
-    ResultStreamFaker stream(this->db->storage());
-    memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-    {
-      auto acc = this->db->Access(memgraph::storage::WRITE);
-      memgraph::query::DbAccessor dba(acc.get());
-      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, this->db);
-    }
-    VerifyQueries(stream.GetResults(),
+    VerifyQueries(DumpToResults(),
                   "CREATE INDEX ON :`Label1`(`prop_a`.`prop_b`, `prop_a`.`prop_c`);",
                   kCreateInternalIndex,
                   "CREATE (:__mg_vertex__:`Label1`:`Label 2` {__mg_id__: 0, `p`: 1});",
@@ -904,9 +798,9 @@ TYPED_TEST(DumpTest, CompositeNestedIndicesKeys) {
 }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
-TYPED_TEST(DumpTest, EdgeIndicesKeys) {
+TEST_F(DumpTest, EdgeIndicesKeys) {
   {
-    auto dba = this->db->Access(memgraph::storage::WRITE);
+    auto dba = db->Access(memgraph::storage::WRITE);
     auto u = CreateVertex(dba.get(), {}, {}, false);
     auto v = CreateVertex(dba.get(), {}, {}, false);
     CreateEdge(dba.get(), &u, &v, "EdgeType", {}, false);
@@ -914,35 +808,27 @@ TYPED_TEST(DumpTest, EdgeIndicesKeys) {
   }
 
   {
-    auto index_acc = this->CreateIndexAccessor();
-    ASSERT_TRUE(index_acc->CreateIndex(this->db->storage()->NameToEdgeType("EdgeType")).has_value());
+    auto index_acc = CreateIndexAccessor();
+    ASSERT_TRUE(index_acc->CreateIndex(db->storage()->NameToEdgeType("EdgeType")).has_value());
     ASSERT_TRUE(index_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
   {
-    auto index_acc = this->CreateIndexAccessor();
+    auto index_acc = CreateIndexAccessor();
     ASSERT_FALSE(
-        !index_acc
-             ->CreateIndex(this->db->storage()->NameToEdgeType("EdgeType"), this->db->storage()->NameToProperty("prop"))
+        !index_acc->CreateIndex(db->storage()->NameToEdgeType("EdgeType"), db->storage()->NameToProperty("prop"))
              .has_value());
     ASSERT_TRUE(index_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
   {
-    auto index_acc = this->CreateIndexAccessor();
-    ASSERT_TRUE(index_acc->CreateGlobalEdgeIndex(this->db->storage()->NameToProperty("prop")).has_value());
+    auto index_acc = CreateIndexAccessor();
+    ASSERT_TRUE(index_acc->CreateGlobalEdgeIndex(db->storage()->NameToProperty("prop")).has_value());
     ASSERT_TRUE(index_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
   {
-    ResultStreamFaker stream(this->db->storage());
-    memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-    {
-      auto acc = this->db->Access(memgraph::storage::WRITE);
-      memgraph::query::DbAccessor dba(acc.get());
-      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, this->db);
-    }
-    VerifyQueries(stream.GetResults(),
+    VerifyQueries(DumpToResults(),
                   "CREATE EDGE INDEX ON :`EdgeType`;",
                   "CREATE EDGE INDEX ON :`EdgeType`(`prop`);",
                   "CREATE GLOBAL EDGE INDEX ON :(`prop`);",
@@ -957,30 +843,23 @@ TYPED_TEST(DumpTest, EdgeIndicesKeys) {
 }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
-TYPED_TEST(DumpTest, VertexPropertyIndex) {
-  auto const prop_id = this->db->storage()->NameToProperty("prop");
+TEST_F(DumpTest, VertexPropertyIndex) {
+  auto const prop_id = db->storage()->NameToProperty("prop");
 
   {
-    auto dba = this->db->Access(memgraph::storage::WRITE);
+    auto dba = db->Access(memgraph::storage::WRITE);
     CreateVertex(dba.get(), {}, {{prop_id, memgraph::storage::PropertyValue(42)}}, false);
     ASSERT_TRUE(dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
   {
-    auto index_acc = this->CreateIndexAccessor();
+    auto index_acc = CreateIndexAccessor();
     ASSERT_TRUE(index_acc->CreateGlobalVertexIndex(prop_id).has_value());
     ASSERT_TRUE(index_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
   {
-    ResultStreamFaker stream(this->db->storage());
-    memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-    {
-      auto acc = this->db->Access(memgraph::storage::WRITE);
-      memgraph::query::DbAccessor dba(acc.get());
-      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, this->db);
-    }
-    VerifyQueries(stream.GetResults(),
+    VerifyQueries(DumpToResults(),
                   "CREATE GLOBAL INDEX ON :(`prop`);",
                   kCreateInternalIndex,
                   "CREATE (:__mg_vertex__ {__mg_id__: 0, `prop`: 42});",
@@ -989,9 +868,9 @@ TYPED_TEST(DumpTest, VertexPropertyIndex) {
   }
 }
 
-TYPED_TEST(DumpTest, PointIndices) {
+TEST_F(DumpTest, PointIndices) {
   {
-    auto dba = this->db->Access(memgraph::storage::WRITE);
+    auto dba = db->Access(memgraph::storage::WRITE);
     auto prop_id = dba->NameToProperty("p");
     auto point = memgraph::storage::Point2d{memgraph::storage::CoordinateReferenceSystem::Cartesian_2d, 1., 1.};
     CreateVertex(dba.get(), {"Label1", "Label 2"}, {{prop_id, memgraph::storage::PropertyValue(point)}}, false);
@@ -999,31 +878,22 @@ TYPED_TEST(DumpTest, PointIndices) {
   }
 
   {
-    auto unique_acc = this->db->UniqueAccess();
+    auto unique_acc = db->UniqueAccess();
     ASSERT_FALSE(
-        !unique_acc
-             ->CreatePointIndex(this->db->storage()->NameToLabel("Label1"), this->db->storage()->NameToProperty("prop"))
+        !unique_acc->CreatePointIndex(db->storage()->NameToLabel("Label1"), db->storage()->NameToProperty("prop"))
              .has_value());
     ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
   {
-    auto unique_acc = this->db->UniqueAccess();
-    ASSERT_TRUE(unique_acc
-                    ->CreatePointIndex(this->db->storage()->NameToLabel("Label 2"),
-                                       this->db->storage()->NameToProperty("prop `"))
-                    .has_value());
+    auto unique_acc = db->UniqueAccess();
+    ASSERT_TRUE(
+        unique_acc->CreatePointIndex(db->storage()->NameToLabel("Label 2"), db->storage()->NameToProperty("prop `"))
+            .has_value());
     ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
   {
-    ResultStreamFaker stream(this->db->storage());
-    memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-    {
-      auto acc = this->db->Access(memgraph::storage::WRITE);
-      memgraph::query::DbAccessor dba(acc.get());
-      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, this->db);
-    }
-    VerifyQueries(stream.GetResults(),
+    VerifyQueries(DumpToResults(),
                   "CREATE POINT INDEX ON :`Label1`(`prop`);",
                   "CREATE POINT INDEX ON :`Label 2`(`prop ```);",
                   kCreateInternalIndex,
@@ -1033,7 +903,7 @@ TYPED_TEST(DumpTest, PointIndices) {
   }
 }
 
-TYPED_TEST(DumpTest, VectorIndices) {
+TEST_F(DumpTest, VectorIndices) {
   static constexpr unum::usearch::metric_kind_t metric = unum::usearch::metric_kind_t::l2sq_k;
   static constexpr uint16_t dimension = 2;
   static constexpr std::size_t capacity = 10;
@@ -1041,7 +911,7 @@ TYPED_TEST(DumpTest, VectorIndices) {
   static constexpr unum::usearch::scalar_kind_t scalar_kind = unum::usearch::scalar_kind_t::f32_k;
 
   {
-    auto dba = this->db->Access(memgraph::storage::WRITE);
+    auto dba = db->Access(memgraph::storage::WRITE);
     auto vector_property_id = dba->NameToProperty("vector_property");
     memgraph::storage::PropertyValue property_value(std::vector<memgraph::storage::PropertyValue>{
         memgraph::storage::PropertyValue(1.0), memgraph::storage::PropertyValue(1.0)});
@@ -1049,10 +919,10 @@ TYPED_TEST(DumpTest, VectorIndices) {
     ASSERT_TRUE(dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
-  const auto property = this->db->storage()->NameToProperty("vector_property");
-  const auto property_backtick = this->db->storage()->NameToProperty("prop `");
-  const auto label1 = this->db->storage()->NameToLabel("Label1");
-  const auto label2 = this->db->storage()->NameToLabel("Label 2");
+  const auto property = db->storage()->NameToProperty("vector_property");
+  const auto property_backtick = db->storage()->NameToProperty("prop `");
+  const auto label1 = db->storage()->NameToLabel("Label1");
+  const auto label2 = db->storage()->NameToLabel("Label 2");
 
   const std::vector<memgraph::storage::VectorIndexSpec> specs = {
       {.index_name = "test_index1",
@@ -1097,21 +967,14 @@ TYPED_TEST(DumpTest, VectorIndices) {
        .scalar_kind = scalar_kind},
   };
   for (const auto &spec : specs) {
-    auto unique_acc = this->db->UniqueAccess();
+    auto unique_acc = db->UniqueAccess();
     ASSERT_TRUE(unique_acc->CreateVectorIndex(spec).has_value());
     ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
   {
-    ResultStreamFaker stream(this->db->storage());
-    memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-    {
-      auto acc = this->db->Access(memgraph::storage::WRITE);
-      memgraph::query::DbAccessor dba(acc.get());
-      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, this->db);
-    }
     VerifyQueries(
-        stream.GetResults(),
+        DumpToResults(),
         R"(CREATE VECTOR INDEX `test_index1` ON :`Label1`(`vector_property`) WITH CONFIG { "dimension": 2, "metric": "l2sq", "capacity": 10, "resize_coefficient": 2, "scalar_kind": "f32" };)",
         R"(CREATE VECTOR INDEX `test_index2` ON :`Label 2`(`prop ```) WITH CONFIG { "dimension": 2, "metric": "l2sq", "capacity": 10, "resize_coefficient": 2, "scalar_kind": "f32" };)",
         R"(CREATE VECTOR INDEX `wildcard_idx` ON (`vector_property`) WITH CONFIG { "dimension": 2, "metric": "l2sq", "capacity": 10, "resize_coefficient": 2, "scalar_kind": "f32" };)",
@@ -1124,7 +987,7 @@ TYPED_TEST(DumpTest, VectorIndices) {
   }
 }
 
-TYPED_TEST(DumpTest, VectorEdgeIndices) {
+TEST_F(DumpTest, VectorEdgeIndices) {
   static constexpr unum::usearch::metric_kind_t metric = unum::usearch::metric_kind_t::l2sq_k;
   static constexpr uint16_t dimension = 2;
   static constexpr std::size_t capacity = 10;
@@ -1132,7 +995,7 @@ TYPED_TEST(DumpTest, VectorEdgeIndices) {
   static constexpr unum::usearch::scalar_kind_t scalar_kind = unum::usearch::scalar_kind_t::f32_k;
 
   {
-    auto dba = this->db->Access(memgraph::storage::WRITE);
+    auto dba = db->Access(memgraph::storage::WRITE);
     auto vector_property_id = dba->NameToProperty("vector_property");
     memgraph::storage::PropertyValue property_value(std::vector<memgraph::storage::PropertyValue>{
         memgraph::storage::PropertyValue(1.0), memgraph::storage::PropertyValue(1.0)});
@@ -1142,9 +1005,9 @@ TYPED_TEST(DumpTest, VectorEdgeIndices) {
     ASSERT_TRUE(dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
-  const auto property = this->db->storage()->NameToProperty("vector_property");
-  const auto et1 = this->db->storage()->NameToEdgeType("EdgeType");
-  const auto et2 = this->db->storage()->NameToEdgeType("Other");
+  const auto property = db->storage()->NameToProperty("vector_property");
+  const auto et1 = db->storage()->NameToEdgeType("EdgeType");
+  const auto et2 = db->storage()->NameToEdgeType("Other");
 
   const std::vector<memgraph::storage::VectorEdgeIndexSpec> specs = {
       {.index_name = "test_index1",
@@ -1173,21 +1036,14 @@ TYPED_TEST(DumpTest, VectorEdgeIndices) {
        .scalar_kind = scalar_kind},
   };
   for (const auto &spec : specs) {
-    auto unique_acc = this->db->UniqueAccess();
+    auto unique_acc = db->UniqueAccess();
     ASSERT_TRUE(unique_acc->CreateVectorEdgeIndex(spec).has_value());
     ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
   {
-    ResultStreamFaker stream(this->db->storage());
-    memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-    {
-      auto acc = this->db->Access(memgraph::storage::WRITE);
-      memgraph::query::DbAccessor dba(acc.get());
-      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, this->db);
-    }
     VerifyQueries(
-        stream.GetResults(),
+        DumpToResults(),
         R"(CREATE VECTOR EDGE INDEX `test_index1` ON :`EdgeType`(`vector_property`) WITH CONFIG { "dimension": 2, "metric": "l2sq", "capacity": 10, "resize_coefficient": 2, "scalar_kind": "f32" };)",
         R"(CREATE VECTOR EDGE INDEX `wildcard_edge` ON (`vector_property`) WITH CONFIG { "dimension": 2, "metric": "l2sq", "capacity": 10, "resize_coefficient": 2, "scalar_kind": "f32" };)",
         R"(CREATE VECTOR EDGE INDEX `or_edge` ON :`EdgeType`|`Other`(`vector_property`) WITH CONFIG { "dimension": 2, "metric": "l2sq", "capacity": 10, "resize_coefficient": 2, "scalar_kind": "f32" };)",
@@ -1220,9 +1076,9 @@ TEST(CypherLiteralSpelling, WidenedFloatRoundTripsBitExact) {
 
 // Dumped floats re-parse to the same value and kind: shortest round-trip, integral floats keep `.0`,
 // non-finite values are written as expressions (never bare `inf`/`nan`).
-TYPED_TEST(DumpTest, FloatSpelling) {
+TEST_F(DumpTest, FloatSpelling) {
   {
-    auto dba = this->db->Access(memgraph::storage::WRITE);
+    auto dba = db->Access(memgraph::storage::WRITE);
     auto const double_id = dba->NameToProperty("double");
     auto const exponent_id = dba->NameToProperty("exponent");
     auto const large_id = dba->NameToProperty("large");
@@ -1275,14 +1131,7 @@ TYPED_TEST(DumpTest, FloatSpelling) {
   }
 
   {
-    ResultStreamFaker stream(this->db->storage());
-    memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-    {
-      auto acc = this->db->Access(memgraph::storage::WRITE);
-      memgraph::query::DbAccessor dba(acc.get());
-      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, this->db);
-    }
-    VerifyQueries(stream.GetResults(),
+    VerifyQueries(DumpToResults(),
                   kCreateInternalIndex,
                   "CREATE (:__mg_vertex__:`Finite` {__mg_id__: 0, `double`: 2.0, `exponent`: 1e20, "
                   "`large`: 3e38, `numeric_list`: [1, 1e20, 2.0], "
@@ -1298,10 +1147,10 @@ TYPED_TEST(DumpTest, FloatSpelling) {
 
 // Vector-index floats are narrowed to the index's scalar kind, so they are spelled at that
 // type's precision (non-finite after narrowing -> expression); point coordinates likewise.
-TYPED_TEST(DumpTest, VectorIndexFloatSpelling) {
-  const auto property = this->db->storage()->NameToProperty("v");
-  const auto label32 = this->db->storage()->NameToLabel("Vec32");
-  const auto label16 = this->db->storage()->NameToLabel("Vec16");
+TEST_F(DumpTest, VectorIndexFloatSpelling) {
+  const auto property = db->storage()->NameToProperty("v");
+  const auto label32 = db->storage()->NameToLabel("Vec32");
+  const auto label16 = db->storage()->NameToLabel("Vec16");
 
   const std::vector<memgraph::storage::VectorIndexSpec> specs = {
       {.index_name = "f32_index",
@@ -1322,13 +1171,13 @@ TYPED_TEST(DumpTest, VectorIndexFloatSpelling) {
        .scalar_kind = unum::usearch::scalar_kind_t::f16_k},
   };
   for (const auto &spec : specs) {
-    auto unique_acc = this->db->UniqueAccess();
+    auto unique_acc = db->UniqueAccess();
     ASSERT_TRUE(unique_acc->CreateVectorIndex(spec).has_value());
     ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
   {
-    auto dba = this->db->Access(memgraph::storage::WRITE);
+    auto dba = db->Access(memgraph::storage::WRITE);
     auto const property_id = dba->NameToProperty("v");
     CreateVertex(dba.get(),
                  {"Vec32"},
@@ -1361,15 +1210,8 @@ TYPED_TEST(DumpTest, VectorIndexFloatSpelling) {
   }
 
   {
-    ResultStreamFaker stream(this->db->storage());
-    memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-    {
-      auto acc = this->db->Access(memgraph::storage::WRITE);
-      memgraph::query::DbAccessor dba(acc.get());
-      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, this->db);
-    }
     VerifyQueries(
-        stream.GetResults(),
+        DumpToResults(),
         R"(CREATE VECTOR INDEX `f32_index` ON :`Vec32`(`v`) WITH CONFIG { "dimension": 2, "metric": "l2sq", "capacity": 10, "resize_coefficient": 2, "scalar_kind": "f32" };)",
         R"(CREATE VECTOR INDEX `f16_index` ON :`Vec16`(`v`) WITH CONFIG { "dimension": 1, "metric": "l2sq", "capacity": 10, "resize_coefficient": 2, "scalar_kind": "f16" };)",
         kCreateInternalIndex,
@@ -1386,30 +1228,23 @@ TYPED_TEST(DumpTest, VectorIndexFloatSpelling) {
 }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
-TYPED_TEST(DumpTest, ExistenceConstraints) {
+TEST_F(DumpTest, ExistenceConstraints) {
   {
-    auto dba = this->db->Access(memgraph::storage::WRITE);
+    auto dba = db->Access(memgraph::storage::WRITE);
     auto prop_id = dba->NameToProperty("prop");
     CreateVertex(dba.get(), {"L`abel 1"}, {{prop_id, memgraph::storage::PropertyValue(1)}}, false);
     ASSERT_TRUE(dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
   {
-    auto constraint_acc = this->CreateConstraintAccessor();
-    auto res = constraint_acc->CreateExistenceConstraint(this->db->storage()->NameToLabel("L`abel 1"),
-                                                         this->db->storage()->NameToProperty("prop"));
+    auto constraint_acc = CreateConstraintAccessor();
+    auto res = constraint_acc->CreateExistenceConstraint(db->storage()->NameToLabel("L`abel 1"),
+                                                         db->storage()->NameToProperty("prop"));
     ASSERT_TRUE(res.has_value());
     ASSERT_TRUE(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
   {
-    ResultStreamFaker stream(this->db->storage());
-    memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-    {
-      auto acc = this->db->Access(memgraph::storage::WRITE);
-      memgraph::query::DbAccessor dba(acc.get());
-      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, this->db);
-    }
-    VerifyQueries(stream.GetResults(),
+    VerifyQueries(DumpToResults(),
                   "CREATE CONSTRAINT ON (u:`L``abel 1`) ASSERT EXISTS (u.`prop`);",
                   kCreateInternalIndex,
                   "CREATE (:__mg_vertex__:`L``abel 1` {__mg_id__: 0, `prop`: 1});",
@@ -1418,9 +1253,9 @@ TYPED_TEST(DumpTest, ExistenceConstraints) {
   }
 }
 
-TYPED_TEST(DumpTest, UniqueConstraints) {
+TEST_F(DumpTest, UniqueConstraints) {
   {
-    auto dba = this->db->Access(memgraph::storage::WRITE);
+    auto dba = db->Access(memgraph::storage::WRITE);
     auto prop_id = dba->NameToProperty("prop");
     auto prop2_id = dba->NameToProperty("prop2");
     CreateVertex(dba.get(),
@@ -1434,24 +1269,17 @@ TYPED_TEST(DumpTest, UniqueConstraints) {
     ASSERT_TRUE(dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
   {
-    auto constraint_acc = this->CreateConstraintAccessor();
+    auto constraint_acc = CreateConstraintAccessor();
     auto res = constraint_acc->CreateUniqueConstraint(
-        this->db->storage()->NameToLabel("Label"),
-        {this->db->storage()->NameToProperty("prop"), this->db->storage()->NameToProperty("prop2")});
+        db->storage()->NameToLabel("Label"),
+        {db->storage()->NameToProperty("prop"), db->storage()->NameToProperty("prop2")});
     ASSERT_TRUE(res.has_value());
     ASSERT_EQ(res.value(), memgraph::storage::UniqueConstraints::CreationStatus::SUCCESS);
     ASSERT_TRUE(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
   {
-    ResultStreamFaker stream(this->db->storage());
-    memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-    {
-      auto acc = this->db->Access(memgraph::storage::WRITE);
-      memgraph::query::DbAccessor dba(acc.get());
-      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, this->db);
-    }
-    VerifyQueries(stream.GetResults(),
+    VerifyQueries(DumpToResults(),
                   "CREATE CONSTRAINT ON (u:`Label`) ASSERT u.`prop`, u.`prop2` "
                   "IS UNIQUE;",
                   kCreateInternalIndex,
@@ -1465,9 +1293,9 @@ TYPED_TEST(DumpTest, UniqueConstraints) {
 }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
-TYPED_TEST(DumpTest, CheckStateVertexWithMultipleProperties) {
+TEST_F(DumpTest, CheckStateVertexWithMultipleProperties) {
   {
-    auto dba = this->db->Access(memgraph::storage::WRITE);
+    auto dba = db->Access(memgraph::storage::WRITE);
     auto map_key_1 = dba->NameToProperty("nested1");
     auto map_key_2 = dba->NameToProperty("nested2");
     auto prop1_id = dba->NameToProperty("prop1");
@@ -1486,7 +1314,7 @@ TYPED_TEST(DumpTest, CheckStateVertexWithMultipleProperties) {
   memgraph::storage::Config config{};
 
   config.salient.name = memgraph::dbms::kDefaultDB;
-  config.durability.storage_directory = this->data_directory / "s1";
+  config.durability.storage_directory = data_directory / "s1";
   auto clean_up_s1 =
       memgraph::utils::OnScopeExit{[&] { std::filesystem::remove_all(config.durability.storage_directory); }};
 
@@ -1516,14 +1344,7 @@ TYPED_TEST(DumpTest, CheckStateVertexWithMultipleProperties) {
   );
 
   {
-    ResultStreamFaker stream(this->db->storage());
-    memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-    {
-      auto acc = this->db->Access(memgraph::storage::WRITE);
-      memgraph::query::DbAccessor dba(acc.get());
-      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, this->db);
-    }
-    const auto &results = stream.GetResults();
+    const auto results = DumpToResults();
     ASSERT_GE(results.size(), 1);
     for (const auto &item : results) {
       ASSERT_EQ(item.size(), 1);
@@ -1534,9 +1355,9 @@ TYPED_TEST(DumpTest, CheckStateVertexWithMultipleProperties) {
 }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
-TYPED_TEST(DumpTest, CheckStateSimpleGraph) {
+TEST_F(DumpTest, CheckStateSimpleGraph) {
   {
-    auto dba = this->db->Access(memgraph::storage::WRITE);
+    auto dba = db->Access(memgraph::storage::WRITE);
     auto name_id = dba->NameToProperty("name");
     auto id_id = dba->NameToProperty("id");
     auto u = CreateVertex(dba.get(), {"Person"}, {{name_id, memgraph::storage::PropertyValue("Ivan")}});
@@ -1611,81 +1432,75 @@ TYPED_TEST(DumpTest, CheckStateSimpleGraph) {
     ASSERT_TRUE(dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
   {
-    auto constraint_acc = this->CreateConstraintAccessor();
-    auto ret = constraint_acc->CreateExistenceConstraint(this->db->storage()->NameToLabel("Person"),
-                                                         this->db->storage()->NameToProperty("name"));
+    auto constraint_acc = CreateConstraintAccessor();
+    auto ret = constraint_acc->CreateExistenceConstraint(db->storage()->NameToLabel("Person"),
+                                                         db->storage()->NameToProperty("name"));
     ASSERT_TRUE(ret.has_value());
     ASSERT_TRUE(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
   {
-    auto constraint_acc = this->CreateConstraintAccessor();
-    auto ret = constraint_acc->CreateUniqueConstraint(this->db->storage()->NameToLabel("Person"),
-                                                      {this->db->storage()->NameToProperty("name")});
+    auto constraint_acc = CreateConstraintAccessor();
+    auto ret = constraint_acc->CreateUniqueConstraint(db->storage()->NameToLabel("Person"),
+                                                      {db->storage()->NameToProperty("name")});
     ASSERT_TRUE(ret.has_value());
     ASSERT_EQ(ret.value(), memgraph::storage::UniqueConstraints::CreationStatus::SUCCESS);
     ASSERT_TRUE(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
   {
-    auto index_acc = this->CreateIndexAccessor();
-    ASSERT_FALSE(
-        !index_acc->CreateIndex(this->db->storage()->NameToLabel("Person"), {this->db->storage()->NameToProperty("id")})
-             .has_value());
+    auto index_acc = CreateIndexAccessor();
+    ASSERT_FALSE(!index_acc->CreateIndex(db->storage()->NameToLabel("Person"), {db->storage()->NameToProperty("id")})
+                      .has_value());
     ASSERT_TRUE(index_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
   {
-    auto index_acc = this->CreateIndexAccessor();
-    ASSERT_TRUE(index_acc
-                    ->CreateIndex(this->db->storage()->NameToLabel("Person"),
-                                  {this->db->storage()->NameToProperty("unexisting_property")})
-                    .has_value());
+    auto index_acc = CreateIndexAccessor();
+    ASSERT_TRUE(
+        index_acc
+            ->CreateIndex(db->storage()->NameToLabel("Person"), {db->storage()->NameToProperty("unexisting_property")})
+            .has_value());
     ASSERT_TRUE(index_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
   {
-    auto unique_acc = this->db->UniqueAccess();
+    auto unique_acc = db->UniqueAccess();
     ASSERT_TRUE(unique_acc
                     ->CreateTextIndex(memgraph::storage::TextIndexSpec{
-                        "text_index_without_properties", this->db->storage()->NameToLabel("Person"), {}})
+                        "text_index_without_properties", db->storage()->NameToLabel("Person"), {}})
                     .has_value());
     ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
   {
-    auto unique_acc = this->db->UniqueAccess();
+    auto unique_acc = db->UniqueAccess();
     ASSERT_TRUE(unique_acc
                     ->CreateTextIndex(memgraph::storage::TextIndexSpec{"text_index_with_properties",
-                                                                       this->db->storage()->NameToLabel("Person"),
-                                                                       {this->db->storage()->NameToProperty("name")}})
+                                                                       db->storage()->NameToLabel("Person"),
+                                                                       {db->storage()->NameToProperty("name")}})
                     .has_value());
     ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
-  // At the moment, text index on edges isn't supported for on-disk storage
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::InMemoryStorage>) {
-    {
-      auto unique_acc = this->db->UniqueAccess();
-      ASSERT_FALSE(
-          !unique_acc
-               ->CreateTextEdgeIndex(memgraph::storage::TextEdgeIndexSpec{
-                   "text_edge_index_without_properties", this->db->storage()->NameToEdgeType("RELATES_TO"), {}})
-               .has_value());
-      ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-    }
-    {
-      auto unique_acc = this->db->UniqueAccess();
-      ASSERT_FALSE(
-          !unique_acc
-               ->CreateTextEdgeIndex(memgraph::storage::TextEdgeIndexSpec{
-                   "text_edge_index_with_properties",
-                   this->db->storage()->NameToEdgeType("RELATES_TO"),
-                   {this->db->storage()->NameToProperty("title"), this->db->storage()->NameToProperty("content")}})
-               .has_value());
-      ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
-    }
+  {
+    auto unique_acc = db->UniqueAccess();
+    ASSERT_FALSE(!unique_acc
+                      ->CreateTextEdgeIndex(memgraph::storage::TextEdgeIndexSpec{
+                          "text_edge_index_without_properties", db->storage()->NameToEdgeType("RELATES_TO"), {}})
+                      .has_value());
+    ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+  }
+  {
+    auto unique_acc = db->UniqueAccess();
+    ASSERT_FALSE(!unique_acc
+                      ->CreateTextEdgeIndex(memgraph::storage::TextEdgeIndexSpec{
+                          "text_edge_index_with_properties",
+                          db->storage()->NameToEdgeType("RELATES_TO"),
+                          {db->storage()->NameToProperty("title"), db->storage()->NameToProperty("content")}})
+                      .has_value());
+    ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
-  const auto &db_initial_state = GetState(this->db->storage());
+  const auto &db_initial_state = GetState(db->storage());
   memgraph::storage::Config config{};
   config.salient.name = memgraph::dbms::kDefaultDB;
-  config.durability.storage_directory = this->data_directory / "s2";
+  config.durability.storage_directory = data_directory / "s2";
   auto clean_up_s2 =
       memgraph::utils::OnScopeExit{[&] { std::filesystem::remove_all(config.durability.storage_directory); }};
 
@@ -1713,14 +1528,7 @@ TYPED_TEST(DumpTest, CheckStateSimpleGraph) {
 #endif
   );
   {
-    ResultStreamFaker stream(this->db->storage());
-    memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-    {
-      auto acc = this->db->Access(memgraph::storage::WRITE);
-      memgraph::query::DbAccessor dba(acc.get());
-      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, this->db);
-    }
-    const auto &results = stream.GetResults();
+    const auto results = DumpToResults();
     // Indices and constraints are 4 queries and there must be at least one more
     // query for the data.
     ASSERT_GE(results.size(), 5);
@@ -1731,21 +1539,19 @@ TYPED_TEST(DumpTest, CheckStateSimpleGraph) {
       Execute(&interpreter_context, db_acc, item[0].ValueString());
     }
   }
-  if constexpr (std::is_same_v<TypeParam, memgraph::storage::InMemoryStorage>) {
-    ASSERT_EQ(GetState(db_acc->storage()), db_initial_state);
-  }
+  ASSERT_EQ(GetState(db_acc->storage()), db_initial_state);
 }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
-TYPED_TEST(DumpTest, ExecuteDumpDatabase) {
+TEST_F(DumpTest, ExecuteDumpDatabase) {
   {
-    auto dba = this->db->Access(memgraph::storage::WRITE);
+    auto dba = db->Access(memgraph::storage::WRITE);
     CreateVertex(dba.get(), {}, {}, false);
     ASSERT_TRUE(dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
   {
-    auto stream = Execute(&this->context, this->db, "DUMP DATABASE");
+    auto stream = Execute(&context, db, "DUMP DATABASE");
     const auto &header = stream.GetHeader();
     const auto &results = stream.GetResults();
     ASSERT_EQ(header.size(), 1U);
@@ -1787,8 +1593,8 @@ class StatefulInterpreter {
 };
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
-TYPED_TEST(DumpTest, ExecuteDumpDatabaseInMulticommandTransaction) {
-  StatefulInterpreter interpreter(&this->context, this->db);
+TEST_F(DumpTest, ExecuteDumpDatabaseInMulticommandTransaction) {
+  StatefulInterpreter interpreter(&context, db);
 
   // Begin the transaction before the vertex is created.
   interpreter.Execute("BEGIN");
@@ -1805,7 +1611,7 @@ TYPED_TEST(DumpTest, ExecuteDumpDatabaseInMulticommandTransaction) {
 
   // Create the vertex.
   {
-    auto dba = this->db->Access(memgraph::storage::WRITE);
+    auto dba = db->Access(memgraph::storage::WRITE);
     CreateVertex(dba.get(), {}, {}, false);
     ASSERT_TRUE(dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
@@ -1849,61 +1655,59 @@ TYPED_TEST(DumpTest, ExecuteDumpDatabaseInMulticommandTransaction) {
 }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
-TYPED_TEST(DumpTest, MultiplePartialPulls) {
+TEST_F(DumpTest, MultiplePartialPulls) {
   {
     // Create indices
     {
-      auto index_acc = this->CreateIndexAccessor();
+      auto index_acc = CreateIndexAccessor();
       ASSERT_FALSE(
-          !index_acc
-               ->CreateIndex(this->db->storage()->NameToLabel("PERSON"), {this->db->storage()->NameToProperty("name")})
+          !index_acc->CreateIndex(db->storage()->NameToLabel("PERSON"), {db->storage()->NameToProperty("name")})
                .has_value());
       ASSERT_TRUE(index_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
     }
     {
-      auto index_acc = this->CreateIndexAccessor();
-      ASSERT_TRUE(index_acc
-                      ->CreateIndex(this->db->storage()->NameToLabel("PERSON"),
-                                    {this->db->storage()->NameToProperty("surname")})
-                      .has_value());
+      auto index_acc = CreateIndexAccessor();
+      ASSERT_TRUE(
+          index_acc->CreateIndex(db->storage()->NameToLabel("PERSON"), {db->storage()->NameToProperty("surname")})
+              .has_value());
       ASSERT_TRUE(index_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
     }
 
     // Create existence constraints
     {
-      auto constraint_acc = this->CreateConstraintAccessor();
-      auto res = constraint_acc->CreateExistenceConstraint(this->db->storage()->NameToLabel("PERSON"),
-                                                           this->db->storage()->NameToProperty("name"));
+      auto constraint_acc = CreateConstraintAccessor();
+      auto res = constraint_acc->CreateExistenceConstraint(db->storage()->NameToLabel("PERSON"),
+                                                           db->storage()->NameToProperty("name"));
       ASSERT_TRUE(res.has_value());
       ASSERT_TRUE(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
     }
     {
-      auto constraint_acc = this->CreateConstraintAccessor();
-      auto res = constraint_acc->CreateExistenceConstraint(this->db->storage()->NameToLabel("PERSON"),
-                                                           this->db->storage()->NameToProperty("surname"));
+      auto constraint_acc = CreateConstraintAccessor();
+      auto res = constraint_acc->CreateExistenceConstraint(db->storage()->NameToLabel("PERSON"),
+                                                           db->storage()->NameToProperty("surname"));
       ASSERT_TRUE(res.has_value());
       ASSERT_TRUE(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
     }
 
     // Create unique constraints
     {
-      auto constraint_acc = this->CreateConstraintAccessor();
-      auto res = constraint_acc->CreateUniqueConstraint(this->db->storage()->NameToLabel("PERSON"),
-                                                        {this->db->storage()->NameToProperty("name")});
+      auto constraint_acc = CreateConstraintAccessor();
+      auto res = constraint_acc->CreateUniqueConstraint(db->storage()->NameToLabel("PERSON"),
+                                                        {db->storage()->NameToProperty("name")});
       ASSERT_TRUE(res.has_value());
       ASSERT_EQ(res.value(), memgraph::storage::UniqueConstraints::CreationStatus::SUCCESS);
       ASSERT_TRUE(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
     }
     {
-      auto constraint_acc = this->CreateConstraintAccessor();
-      auto res = constraint_acc->CreateUniqueConstraint(this->db->storage()->NameToLabel("PERSON"),
-                                                        {this->db->storage()->NameToProperty("surname")});
+      auto constraint_acc = CreateConstraintAccessor();
+      auto res = constraint_acc->CreateUniqueConstraint(db->storage()->NameToLabel("PERSON"),
+                                                        {db->storage()->NameToProperty("surname")});
       ASSERT_TRUE(res.has_value());
       ASSERT_EQ(res.value(), memgraph::storage::UniqueConstraints::CreationStatus::SUCCESS);
       ASSERT_TRUE(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
     }
 
-    auto dba = this->db->Access(memgraph::storage::WRITE);
+    auto dba = db->Access(memgraph::storage::WRITE);
     auto name_id = dba->NameToProperty("name");
     auto surname_id = dba->NameToProperty("surname");
     auto p1 = CreateVertex(dba.get(),
@@ -1938,12 +1742,12 @@ TYPED_TEST(DumpTest, MultiplePartialPulls) {
     ASSERT_TRUE(dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
-  ResultStreamFaker stream(this->db->storage());
+  ResultStreamFaker stream(db->storage());
   memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-  auto acc = this->db->Access(memgraph::storage::WRITE);
+  auto acc = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(acc.get());
 
-  memgraph::query::PullPlanDump pullPlan{&dba, this->db};
+  memgraph::query::PullPlanDump pullPlan{&dba, db};
 
   auto offset_index = 0U;
   auto check_next = [&](const std::string &expected_row) mutable {
@@ -1986,8 +1790,8 @@ TYPED_TEST(DumpTest, MultiplePartialPulls) {
   check_next("CREATE CONSTRAINT ON (u:`PERSON`) ASSERT u.`surname` IS UNIQUE;");
 }
 
-TYPED_TEST(DumpTest, DumpDatabaseWithTriggers) {
-  auto acc = this->db->storage()->Access(memgraph::storage::WRITE);
+TEST_F(DumpTest, DumpDatabaseWithTriggers) {
+  auto acc = db->storage()->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(acc.get());
   memgraph::query::AstCache ast_cache{1000};
   memgraph::query::AllowEverythingAuthChecker auth_checker;
@@ -1995,7 +1799,7 @@ TYPED_TEST(DumpTest, DumpDatabaseWithTriggers) {
   memgraph::storage::ExternalPropertyValue::map_t props;
 
   {
-    auto trigger_store = this->db.get()->trigger_store();
+    auto trigger_store = db.get()->trigger_store();
     const std::string trigger_name = "trigger_on_vcreate";
     const std::string trigger_statement = "UNWIND createdVertices AS newNodes SET newNodes.created = timestamp()";
     memgraph::query::TriggerEventType trigger_event_type = memgraph::query::TriggerEventType::VERTEX_CREATE;
@@ -2014,7 +1818,7 @@ TYPED_TEST(DumpTest, DumpDatabaseWithTriggers) {
                               nullptr);
   }
   {
-    auto trigger_store = this->db.get()->trigger_store();
+    auto trigger_store = db.get()->trigger_store();
     const std::string trigger_name = "trigger_on_vupdate";
     const std::string trigger_statement = "CREATE (:DummyUpdate)";
     memgraph::query::TriggerEventType trigger_event_type = memgraph::query::TriggerEventType::VERTEX_UPDATE;
@@ -2033,7 +1837,7 @@ TYPED_TEST(DumpTest, DumpDatabaseWithTriggers) {
                               nullptr);
   }
   {
-    auto trigger_store = this->db.get()->trigger_store();
+    auto trigger_store = db.get()->trigger_store();
     const std::string trigger_name = "trigger_on_vdelete";
     const std::string trigger_statement = "CREATE (:DummyDelete)";
     memgraph::query::TriggerEventType trigger_event_type = memgraph::query::TriggerEventType::VERTEX_DELETE;
@@ -2052,7 +1856,7 @@ TYPED_TEST(DumpTest, DumpDatabaseWithTriggers) {
                               nullptr);
   }
   {
-    auto trigger_store = this->db.get()->trigger_store();
+    auto trigger_store = db.get()->trigger_store();
     const std::string trigger_name = "trigger_on_ecreate";
     const std::string trigger_statement = "CREATE ()-[:DummyCreate]->()";
     memgraph::query::TriggerEventType trigger_event_type = memgraph::query::TriggerEventType::EDGE_CREATE;
@@ -2071,7 +1875,7 @@ TYPED_TEST(DumpTest, DumpDatabaseWithTriggers) {
                               nullptr);
   }
   {
-    auto trigger_store = this->db.get()->trigger_store();
+    auto trigger_store = db.get()->trigger_store();
     const std::string trigger_name = "trigger_on_eupdate";
     const std::string trigger_statement = "CREATE ()-[:DummyUpdate]->()";
     memgraph::query::TriggerEventType trigger_event_type = memgraph::query::TriggerEventType::EDGE_UPDATE;
@@ -2090,7 +1894,7 @@ TYPED_TEST(DumpTest, DumpDatabaseWithTriggers) {
                               nullptr);
   }
   {
-    auto trigger_store = this->db.get()->trigger_store();
+    auto trigger_store = db.get()->trigger_store();
     const std::string trigger_name = "trigger_on_edelete";
     const std::string trigger_statement = "CREATE ()-[:DummyDelete]->()";
     memgraph::query::TriggerEventType trigger_event_type = memgraph::query::TriggerEventType::EDGE_DELETE;
@@ -2109,7 +1913,7 @@ TYPED_TEST(DumpTest, DumpDatabaseWithTriggers) {
                               nullptr);
   }
   {
-    auto trigger_store = this->db.get()->trigger_store();
+    auto trigger_store = db.get()->trigger_store();
     const std::string trigger_name = "trigger_on_any";
     const std::string trigger_statement = "CREATE ()-[:Any]->()";
     memgraph::query::TriggerEventType trigger_event_type = memgraph::query::TriggerEventType::ANY;
@@ -2128,7 +1932,7 @@ TYPED_TEST(DumpTest, DumpDatabaseWithTriggers) {
                               nullptr);
   }
   {
-    auto trigger_store = this->db.get()->trigger_store();
+    auto trigger_store = db.get()->trigger_store();
     const std::string trigger_name = "trigger_on_any_after";
     const std::string trigger_statement = "CREATE ()-[:Any]->()";
     memgraph::query::TriggerEventType trigger_event_type = memgraph::query::TriggerEventType::ANY;
@@ -2147,7 +1951,7 @@ TYPED_TEST(DumpTest, DumpDatabaseWithTriggers) {
                               nullptr);
   }
   {
-    auto trigger_store = this->db.get()->trigger_store();
+    auto trigger_store = db.get()->trigger_store();
     const std::string trigger_name = "trigger_definer_on_vcreate";
     const std::string trigger_statement = "UNWIND createdVertices AS newNodes SET newNodes.created = timestamp()";
     memgraph::query::TriggerEventType trigger_event_type = memgraph::query::TriggerEventType::VERTEX_CREATE;
@@ -2166,7 +1970,7 @@ TYPED_TEST(DumpTest, DumpDatabaseWithTriggers) {
                               nullptr);
   }
   {
-    auto trigger_store = this->db.get()->trigger_store();
+    auto trigger_store = db.get()->trigger_store();
     const std::string trigger_name = "trigger_definer_on_vupdate";
     const std::string trigger_statement = "CREATE (:DummyUpdate)";
     memgraph::query::TriggerEventType trigger_event_type = memgraph::query::TriggerEventType::VERTEX_UPDATE;
@@ -2185,7 +1989,7 @@ TYPED_TEST(DumpTest, DumpDatabaseWithTriggers) {
                               nullptr);
   }
   {
-    auto trigger_store = this->db.get()->trigger_store();
+    auto trigger_store = db.get()->trigger_store();
     const std::string trigger_name = "trigger_definer_on_any";
     const std::string trigger_statement = "CREATE ()-[:Any]->()";
     memgraph::query::TriggerEventType trigger_event_type = memgraph::query::TriggerEventType::ANY;
@@ -2204,10 +2008,10 @@ TYPED_TEST(DumpTest, DumpDatabaseWithTriggers) {
                               nullptr);
   }
   {
-    ResultStreamFaker stream(this->db->storage());
+    ResultStreamFaker stream(db->storage());
     memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
     {
-      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, this->db);
+      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, db);
     }
     VerifyQueries(
         stream.GetResults(),
@@ -2233,9 +2037,9 @@ TYPED_TEST(DumpTest, DumpDatabaseWithTriggers) {
   }
 }
 
-TYPED_TEST(DumpTest, DumpDescriptions) {
+TEST_F(DumpTest, DumpDescriptions) {
   {
-    auto acc = this->db->Access(memgraph::storage::WRITE);
+    auto acc = db->Access(memgraph::storage::WRITE);
     auto label_names = std::vector<std::string>{"Person"};
     acc->SetLabelDescription(label_names, "A person node");
     acc->SetEdgeTypeDescription("KNOWS", "Knows relationship");
@@ -2246,14 +2050,7 @@ TYPED_TEST(DumpTest, DumpDescriptions) {
   }
 
   {
-    ResultStreamFaker stream(this->db->storage());
-    memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-    {
-      auto acc = this->db->Access(memgraph::storage::WRITE);
-      memgraph::query::DbAccessor dba(acc.get());
-      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, this->db);
-    }
-    VerifyQueries(stream.GetResults(),
+    VerifyQueries(DumpToResults(),
                   "SET DESCRIPTION ON LABEL :`Person` \"A person node\";",
                   "SET DESCRIPTION ON EDGE TYPE :`KNOWS` \"Knows relationship\";",
                   "SET DESCRIPTION ON LABEL PROPERTY :`Person`(`age`) \"Age of the person\";",
@@ -2262,47 +2059,40 @@ TYPED_TEST(DumpTest, DumpDescriptions) {
   }
 }
 
-TYPED_TEST(DumpTest, DumpTypeConstraints) {
+TEST_F(DumpTest, DumpTypeConstraints) {
   {
-    auto constraint_acc = this->CreateConstraintAccessor();
-    auto res = constraint_acc->CreateExistenceConstraint(this->db->storage()->NameToLabel("PERSON"),
-                                                         this->db->storage()->NameToProperty("name"));
+    auto constraint_acc = CreateConstraintAccessor();
+    auto res = constraint_acc->CreateExistenceConstraint(db->storage()->NameToLabel("PERSON"),
+                                                         db->storage()->NameToProperty("name"));
     ASSERT_TRUE(res.has_value());
     ASSERT_TRUE(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
   {
-    auto constraint_acc = this->CreateConstraintAccessor();
-    auto res = constraint_acc->CreateUniqueConstraint(this->db->storage()->NameToLabel("PERSON"),
-                                                      {this->db->storage()->NameToProperty("name")});
+    auto constraint_acc = CreateConstraintAccessor();
+    auto res = constraint_acc->CreateUniqueConstraint(db->storage()->NameToLabel("PERSON"),
+                                                      {db->storage()->NameToProperty("name")});
     ASSERT_TRUE(res.has_value());
     ASSERT_EQ(res.value(), memgraph::storage::UniqueConstraints::CreationStatus::SUCCESS);
     ASSERT_TRUE(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
   {
-    auto constraint_acc = this->CreateConstraintAccessor();
-    auto res = constraint_acc->CreateTypeConstraint(this->db->storage()->NameToLabel("PERSON"),
-                                                    this->db->storage()->NameToProperty("name"),
+    auto constraint_acc = CreateConstraintAccessor();
+    auto res = constraint_acc->CreateTypeConstraint(db->storage()->NameToLabel("PERSON"),
+                                                    db->storage()->NameToProperty("name"),
                                                     memgraph::storage::TypeConstraintKind::INTEGER);
     ASSERT_TRUE(res.has_value());
     ASSERT_TRUE(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
   {
-    auto constraint_acc = this->CreateConstraintAccessor();
-    auto res = constraint_acc->CreateTypeConstraint(this->db->storage()->NameToLabel("PERSON"),
-                                                    this->db->storage()->NameToProperty("surname"),
+    auto constraint_acc = CreateConstraintAccessor();
+    auto res = constraint_acc->CreateTypeConstraint(db->storage()->NameToLabel("PERSON"),
+                                                    db->storage()->NameToProperty("surname"),
                                                     memgraph::storage::TypeConstraintKind::STRING);
     ASSERT_TRUE(res.has_value());
     ASSERT_TRUE(constraint_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 
-  ResultStreamFaker stream(this->db->storage());
-  memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
-  {
-    auto acc = this->db->Access(memgraph::storage::WRITE);
-    memgraph::query::DbAccessor dba(acc.get());
-    memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, this->db);
-  }
-  VerifyQueries(stream.GetResults(),
+  VerifyQueries(DumpToResults(),
                 "CREATE CONSTRAINT ON (u:`PERSON`) ASSERT EXISTS (u.`name`);",
                 "CREATE CONSTRAINT ON (u:`PERSON`) ASSERT u.`name` IS UNIQUE;",
                 "CREATE CONSTRAINT ON (u:`PERSON`) ASSERT u.`name` IS TYPED INTEGER;",
@@ -2314,9 +2104,9 @@ TYPED_TEST(DumpTest, DumpTypeConstraints) {
 using StubPropertyFGAChecker = memgraph::tests::StubPropertyFGAChecker<memgraph::query::DbAccessor>;
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
-TYPED_TEST(DumpTest, PropertyFGAEdgeDeniedPropertyOmitted) {
+TEST_F(DumpTest, PropertyFGAEdgeDeniedPropertyOmitted) {
   {
-    auto dba = this->db->Access(memgraph::storage::WRITE);
+    auto dba = db->Access(memgraph::storage::WRITE);
     auto amount_prop = dba->NameToProperty("amount");
     auto secret_prop = dba->NameToProperty("secret");
     auto u = CreateVertex(dba.get(), {}, {}, false);
@@ -2332,13 +2122,13 @@ TYPED_TEST(DumpTest, PropertyFGAEdgeDeniedPropertyOmitted) {
   }
 
   {
-    ResultStreamFaker stream(this->db->storage());
+    ResultStreamFaker stream(db->storage());
     memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
     {
-      auto acc = this->db->Access(memgraph::storage::WRITE);
+      auto acc = db->Access(memgraph::storage::WRITE);
       memgraph::query::DbAccessor dba(acc.get());
       StubPropertyFGAChecker checker(&dba, {{"PAID", "secret"}});
-      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, this->db, &checker);
+      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, db, &checker);
     }
     VerifyQueries(stream.GetResults(),
                   kCreateInternalIndex,
@@ -2352,9 +2142,9 @@ TYPED_TEST(DumpTest, PropertyFGAEdgeDeniedPropertyOmitted) {
 }
 
 // NOLINTNEXTLINE(hicpp-special-member-functions)
-TYPED_TEST(DumpTest, PropertyFGAMultiLabelDenyOnAnyLabelDenies) {
+TEST_F(DumpTest, PropertyFGAMultiLabelDenyOnAnyLabelDenies) {
   {
-    auto dba = this->db->Access(memgraph::storage::WRITE);
+    auto dba = db->Access(memgraph::storage::WRITE);
     auto ssn_prop = dba->NameToProperty("ssn");
     auto name_prop = dba->NameToProperty("name");
     CreateVertex(
@@ -2366,14 +2156,14 @@ TYPED_TEST(DumpTest, PropertyFGAMultiLabelDenyOnAnyLabelDenies) {
   }
 
   {
-    ResultStreamFaker stream(this->db->storage());
+    ResultStreamFaker stream(db->storage());
     memgraph::query::AnyStream query_stream(&stream, memgraph::utils::NewDeleteResource());
     {
-      auto acc = this->db->Access(memgraph::storage::WRITE);
+      auto acc = db->Access(memgraph::storage::WRITE);
       memgraph::query::DbAccessor dba(acc.get());
       // Deny ssn on Employee only — should still deny because node has Employee label
       StubPropertyFGAChecker checker(&dba, {{"Employee", "ssn"}});
-      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, this->db, &checker);
+      memgraph::query::DumpDatabaseToCypherQueries(&dba, &query_stream, db, &checker);
     }
     VerifyQueries(stream.GetResults(),
                   kCreateInternalIndex,

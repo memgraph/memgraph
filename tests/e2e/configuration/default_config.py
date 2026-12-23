@@ -114,6 +114,13 @@ startup_config_dict = {
         "SNAPSHOT_ISOLATION",
         "Default isolation level used for the transactions. Allowed values: SNAPSHOT_ISOLATION, READ_COMMITTED, READ_UNCOMMITTED",
     ),
+    "kafka_additional_allowed_configs": (
+        "",
+        "",
+        "Comma separated list of librdkafka configuration properties that Kafka streams are allowed to set in "
+        "CONFIGS and CREDENTIALS in addition to the built-in list. Properties that make Memgraph act on something "
+        "other than the broker connection, and properties that Memgraph sets itself, cannot be allowed.",
+    ),
     "kafka_bootstrap_servers": (
         "",
         "",

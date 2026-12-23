@@ -19,20 +19,16 @@
 #include "storage/v2/inmemory/storage.hpp"
 #include "tests/test_commit_args_helper.hpp"
 
-template <typename StorageType>
 class QueryPlan : public testing::Test {
  public:
   memgraph::storage::Config config = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
-  std::unique_ptr<memgraph::storage::Storage> db = std::make_unique<StorageType>(config);
+  std::unique_ptr<memgraph::storage::Storage> db = std::make_unique<memgraph::storage::InMemoryStorage>(config);
 
   void TearDown() override {}
 };
 
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
-TYPED_TEST_SUITE(QueryPlan, StorageTypes);
-
-TYPED_TEST(QueryPlan, CreateNodeWithAttributes) {
-  auto dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(QueryPlan, CreateNodeWithAttributes) {
+  auto dba = db->Access(memgraph::storage::WRITE);
 
   auto label = memgraph::storage::LabelId::FromInt(42);
   auto property = memgraph::storage::PropertyId::FromInt(1);
@@ -67,10 +63,10 @@ TYPED_TEST(QueryPlan, CreateNodeWithAttributes) {
   EXPECT_EQ(count, 1);
 }
 
-TYPED_TEST(QueryPlan, ScanAllEmpty) {
+TEST_F(QueryPlan, ScanAllEmpty) {
   memgraph::query::AstStorage ast;
   memgraph::query::SymbolTable symbol_table;
-  auto dba = this->db->Access(memgraph::storage::WRITE);
+  auto dba = db->Access(memgraph::storage::WRITE);
   DbAccessor execution_dba(dba.get());
   auto node_symbol = symbol_table.CreateSymbol("n", true);
   {
@@ -93,15 +89,15 @@ TYPED_TEST(QueryPlan, ScanAllEmpty) {
   }
 }
 
-TYPED_TEST(QueryPlan, ScanAll) {
+TEST_F(QueryPlan, ScanAll) {
   {
-    auto dba = this->db->Access(memgraph::storage::WRITE);
+    auto dba = db->Access(memgraph::storage::WRITE);
     for (int i = 0; i < 42; ++i) dba->CreateVertex();
     EXPECT_FALSE(!dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
   memgraph::query::AstStorage ast;
   memgraph::query::SymbolTable symbol_table;
-  auto dba = this->db->Access(memgraph::storage::WRITE);
+  auto dba = db->Access(memgraph::storage::WRITE);
   DbAccessor execution_dba(dba.get());
   auto node_symbol = symbol_table.CreateSymbol("n", true);
   memgraph::query::plan::ScanAll scan_all(nullptr, node_symbol);
@@ -113,15 +109,15 @@ TYPED_TEST(QueryPlan, ScanAll) {
   EXPECT_EQ(count, 42);
 }
 
-TYPED_TEST(QueryPlan, ScanAllByLabel) {
-  auto label = this->db->NameToLabel("label");
+TEST_F(QueryPlan, ScanAllByLabel) {
+  auto label = db->NameToLabel("label");
   {
-    auto unique_acc = this->db->UniqueAccess();
+    auto unique_acc = db->UniqueAccess();
     ASSERT_TRUE(unique_acc->CreateIndex(label).has_value());
     ASSERT_TRUE(unique_acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
   {
-    auto dba = this->db->Access(memgraph::storage::WRITE);
+    auto dba = db->Access(memgraph::storage::WRITE);
     // Add some unlabeled vertices
     for (int i = 0; i < 12; ++i) dba->CreateVertex();
     // Add labeled vertices
@@ -131,7 +127,7 @@ TYPED_TEST(QueryPlan, ScanAllByLabel) {
     }
     EXPECT_FALSE(!dba->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
-  auto dba = this->db->Access(memgraph::storage::WRITE);
+  auto dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::AstStorage ast;
   memgraph::query::SymbolTable symbol_table;
   auto node_symbol = symbol_table.CreateSymbol("n", true);

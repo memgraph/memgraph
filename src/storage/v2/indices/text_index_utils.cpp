@@ -9,6 +9,7 @@
 // by the Apache License, Version 2.0, included in the file
 // licenses/APL.txt.
 
+#include <spdlog/spdlog.h>
 #include <filesystem>
 #include <range/v3/all.hpp>
 
@@ -61,6 +62,14 @@ std::string ToLowerCasePreservingBooleanOperators(std::string_view input) {
 
 std::string MakeIndexPath(const std::string &base_path, std::string_view index_name) {
   return (std::filesystem::path(base_path) / index_name).string();
+}
+
+void DropTantivyIndex(mgcxx::text_search::Context &context, std::string_view index_kind) {
+  try {
+    mgcxx::text_search::drop_index(std::move(context));
+  } catch (...) {
+    spdlog::error("Failed to drop {} during deferred cleanup", index_kind);
+  }
 }
 
 namespace {

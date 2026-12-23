@@ -13,15 +13,11 @@
 
 #include <fmt/format.h>
 #include <librdkafka/rdkafka.h>
-#include <algorithm>
-
-#include <chrono>
-#include <memory>
-#include <unordered_set>
 
 #include <librdkafka/rdkafkacpp.h>
 #include <spdlog/spdlog.h>
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <chrono>
 #include <compare>
@@ -29,15 +25,136 @@
 #include <exception>
 #include <iterator>
 #include <memory>
+#include <string_view>
 #include <unordered_set>
 #include <utility>
 
 #include "integrations/constants.hpp"
 #include "integrations/kafka/exceptions.hpp"
 #include "integrations/kafka/fmt.hpp"
+#include "utils/flag_validation.hpp"
 #include "utils/logging.hpp"
 #include "utils/on_scope_exit.hpp"
+#include "utils/string.hpp"
 #include "utils/thread.hpp"
+
+namespace {
+// A stream may pass on only properties whose value is a protocol, authentication or tuning setting. librdkafka also
+// has properties that name a command, a library, a local path or a URL, and gains more with every release.
+constexpr auto kAllowedCustomConfigs = std::to_array<std::string_view>({
+    "allow.auto.create.topics",
+    "api.version.request.timeout.ms",
+    "auto.offset.reset",
+    "broker.address.family",
+    "broker.address.ttl",
+    "check.crcs",
+    "client.dns.lookup",
+    "client.id",
+    "client.rack",
+    "connections.max.idle.ms",
+    "coordinator.query.interval.ms",
+    "enable.metrics.push",
+    "enable.ssl.certificate.verification",
+    "fetch.error.backoff.ms",
+    "fetch.max.bytes",
+    "fetch.message.max.bytes",
+    "fetch.min.bytes",
+    "fetch.queue.backoff.ms",
+    "fetch.wait.max.ms",
+    "group.instance.id",
+    "heartbeat.interval.ms",
+    "isolation.level",
+    "max.partition.fetch.bytes",
+    "max.poll.interval.ms",
+    "metadata.max.age.ms",
+    "metadata.recovery.rebootstrap.trigger.ms",
+    "metadata.recovery.strategy",
+    "partition.assignment.strategy",
+    "queued.max.messages.kbytes",
+    "queued.min.messages",
+    "receive.message.max.bytes",
+    "reconnect.backoff.max.ms",
+    "reconnect.backoff.ms",
+    "retry.backoff.max.ms",
+    "retry.backoff.ms",
+    "sasl.kerberos.service.name",
+    "sasl.mechanism",
+    "sasl.mechanisms",
+    "sasl.password",
+    "sasl.username",
+    "security.protocol",
+    "session.timeout.ms",
+    "socket.connection.setup.timeout.ms",
+    "socket.keepalive.enable",
+    "socket.max.fails",
+    "socket.nagle.disable",
+    "socket.receive.buffer.bytes",
+    "socket.send.buffer.bytes",
+    "socket.timeout.ms",
+    "ssl.ca.pem",
+    "ssl.certificate.pem",
+    "ssl.cipher.suites",
+    "ssl.curves.list",
+    "ssl.endpoint.identification.algorithm",
+    "ssl.key.password",
+    "ssl.key.pem",
+    "ssl.sigalgs.list",
+    "topic.metadata.propagation.max.ms",
+    "topic.metadata.refresh.fast.interval.ms",
+    "topic.metadata.refresh.interval.ms",
+    "topic.metadata.refresh.sparse",
+});
+
+// Run a command or load a library inside this process.
+constexpr auto kCodeExecutingConfigs = std::to_array<std::string_view>({
+    "plugin.library.paths",
+    "sasl.kerberos.keytab",
+    "sasl.kerberos.kinit.cmd",
+    "sasl.kerberos.min.time.before.relogin",
+    "sasl.kerberos.principal",
+    "ssl.engine.id",
+    "ssl.engine.location",
+    "ssl.providers",
+});
+
+// Point this process at a resource it then acts on: a file to write, a signal to raise, or classes to load. No
+// deployment has a reason to let a stream choose any of these, so an operator cannot allow them either. A
+// topic-level property set on the global config reaches the default topic config, which is how offset.store.path
+// arrives at a filesystem path of the stream's choosing.
+constexpr auto kProcessDirectingConfigs = std::to_array<std::string_view>({
+    "internal.termination.signal",
+    "offset.store.path",
+    "sasl.jaas.config",
+});
+
+// Set by the consumer from the stream definition.
+constexpr auto kManagedConfigs = std::to_array<std::string_view>({
+    "bootstrap.servers",
+    "enable.auto.commit",
+    "enable.partition.eof",
+    "group.id",
+    "metadata.broker.list",
+});
+}  // namespace
+
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
+DEFINE_VALIDATED_string(kafka_additional_allowed_configs, "",
+                        "Comma separated list of librdkafka configuration properties that Kafka streams are allowed "
+                        "to set in CONFIGS and CREDENTIALS in addition to the built-in list. Properties that make "
+                        "Memgraph act on something other than the broker connection, and properties that Memgraph "
+                        "sets itself, cannot be allowed.",
+                        {
+                          for (const auto &config : memgraph::utils::Split(value, ",")) {
+                            const auto key = memgraph::utils::Trim(config);
+                            if (std::ranges::contains(kCodeExecutingConfigs, key) ||
+                                std::ranges::contains(kProcessDirectingConfigs, key) ||
+                                std::ranges::contains(kManagedConfigs, key)) {
+                              std::cerr << "Expected --" << flagname << " not to contain " << key << ".\n";
+                              return false;
+                            }
+                          }
+                          return true;
+                        });
 
 namespace memgraph::integrations::kafka {
 
@@ -155,6 +272,29 @@ namespace {
 ConsumerThreadFactory DefaultThreadFactory() {
   return [](std::function<void()> task) { return std::thread(std::move(task)); };
 }
+
+void ThrowIfCustomConfigIsNotAllowed(const std::string_view consumer_name, const std::string_view key,
+                                     const std::vector<std::string> &additional_allowed_configs) {
+  if (std::ranges::contains(kCodeExecutingConfigs, key)) {
+    throw CustomConfigNotAllowed(consumer_name, key, "it can run a command or load a library");
+  }
+  if (std::ranges::contains(kProcessDirectingConfigs, key)) {
+    throw CustomConfigNotAllowed(
+        consumer_name, key, "it points Memgraph at a resource instead of configuring the broker connection");
+  }
+  if (std::ranges::contains(kManagedConfigs, key)) {
+    throw CustomConfigNotAllowed(consumer_name, key, "it is set by Memgraph");
+  }
+  if (std::ranges::contains(kAllowedCustomConfigs, key)) {
+    return;
+  }
+  if (!std::ranges::contains(additional_allowed_configs, key, [](const auto &config) { return utils::Trim(config); })) {
+    throw CustomConfigNotAllowed(consumer_name,
+                                 key,
+                                 "it is not on the list of allowed configs, which an operator can extend with "
+                                 "--kafka-additional-allowed-configs");
+  }
+}
 }  // namespace
 
 Consumer::Consumer(ConsumerInfo info, ConsumerFunction consumer_function, ConsumerThreadFactory thread_factory)
@@ -178,13 +318,17 @@ Consumer::Consumer(ConsumerInfo info, ConsumerFunction consumer_function, Consum
 
   std::string error;
 
+  const auto additional_allowed_configs = utils::Split(FLAGS_kafka_additional_allowed_configs, ",");
+
   for (const auto &[key, value] : info_.public_configs) {
+    ThrowIfCustomConfigIsNotAllowed(info_.consumer_name, key, additional_allowed_configs);
     if (conf->set(key, value, error) != RdKafka::Conf::CONF_OK) {
       throw SettingCustomConfigFailed(info_.consumer_name, error, key, value);
     }
   }
 
   for (const auto &[key, value] : info_.private_configs) {
+    ThrowIfCustomConfigIsNotAllowed(info_.consumer_name, key, additional_allowed_configs);
     if (conf->set(key, value, error) != RdKafka::Conf::CONF_OK) {
       throw SettingCustomConfigFailed(info_.consumer_name, error, key, kReducted);
     }
@@ -203,6 +347,11 @@ Consumer::Consumer(ConsumerInfo info, ConsumerFunction consumer_function, Consum
   }
 
   if (conf->set("enable.auto.commit", "false", error) != RdKafka::Conf::CONF_OK) {
+    throw ConsumerFailedToInitializeException(info_.consumer_name, error);
+  }
+
+  // With any other value librdkafka passes sasl.kerberos.kinit.cmd to system() when a GSSAPI client is created.
+  if (conf->set("sasl.kerberos.min.time.before.relogin", "0", error) != RdKafka::Conf::CONF_OK) {
     throw ConsumerFailedToInitializeException(info_.consumer_name, error);
   }
 

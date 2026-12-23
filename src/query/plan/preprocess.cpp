@@ -501,9 +501,9 @@ void Filters::CollectPatternFilters(Pattern &pattern, SymbolTable &symbol_table,
   auto add_node_filter = [&](NodeAtom *node) {
     const auto &node_symbol = symbol_table.at(*node->identifier_);
     const auto conjunction = node->LabelConjunction();
-    if (!conjunction) {
+    if (!conjunction || (node->label_term_ && node->label_term_->HasDynamic())) {
       // Pattern position and WHERE position have to yield the same filters, so the term goes through the
-      // very analysis a WHERE expression gets.
+      // very analysis a WHERE expression gets; it peels the static labels off for the scan.
       CollectFilterExpression(LabelsTest::Make(storage, node->identifier_, *node->label_term_),
                               symbol_table,
                               storage,
@@ -512,12 +512,7 @@ void Filters::CollectPatternFilters(Pattern &pattern, SymbolTable &symbol_table,
       return;
     }
     std::vector<LabelIx> labels;
-    for (const auto &label : *conjunction) {
-      if (std::get_if<Expression *>(&label)) {
-        throw SemanticException("Property lookup not supported in MATCH/MERGE clause!");
-      }
-      labels.push_back(std::get<LabelIx>(label));
-    }
+    for (const auto &label : *conjunction) labels.push_back(std::get<LabelIx>(label));
     if (!labels.empty()) {
       // find existing LabelsTest that matched identifier
       auto it = std::ranges::find_if(all_filters_, MatchesIdentifier(node->identifier_));
@@ -1373,14 +1368,14 @@ std::vector<SingleQueryPart> CollectSingleQueryParts(SymbolTable &symbol_table, 
 
       // Collect pattern comprehensions from ALL non-MATCH clauses using HierarchicalTreeVisitor.
       // This automatically traverses all expressions in all clause types including:
-      // - CREATE/MERGE pattern properties (NodeAtom/EdgeAtom)
+      // - CREATE/MERGE pattern labels and properties (NodeAtom/EdgeAtom)
       // - SET/DELETE expressions
       // - FOREACH list expression and nested clauses
       // - WITH/RETURN named_expressions, order_by, skip, limit, where
       // - UNWIND expression
       // - EdgeAtom lower_bound, upper_bound, total_weight, limit
       // Not traversed, so a comprehension there is collected by nobody and fails loudly at evaluation: EdgeAtom's
-      // filter/weight lambdas, dynamic label expressions, and LOAD CSV/PARQUET/JSONL file and config expressions.
+      // filter/weight lambdas, and LOAD CSV/PARQUET/JSONL file and config expressions.
       SubqueryMatchingCollector collector(symbol_table, storage);
       clause->Accept(collector);
       // Record the originating clause, so a drain can tell "can this be planned yet?" from "should it be?".

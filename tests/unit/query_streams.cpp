@@ -16,6 +16,7 @@
 #include <string>
 #include <utility>
 
+#include <gflags/gflags.h>
 #include <gtest/gtest.h>
 
 #include "dbms/constants.hpp"
@@ -38,6 +39,8 @@
 using Streams = memgraph::query::stream::Streams;
 using StreamInfo = memgraph::query::stream::KafkaStream::StreamInfo;
 using StreamStatus = memgraph::query::stream::StreamStatus<memgraph::query::stream::KafkaStream>;
+
+DECLARE_string(kafka_additional_allowed_configs);
 
 namespace {
 // How far past its timeout Check may be seen to return. The consumer notices the deadline between
@@ -100,7 +103,6 @@ class StreamsTest {
   auto ReadLock() { return streams_->streams_.ReadLock(); }
 };
 
-template <typename StorageType>
 class StreamsTestFixture : public ::testing::Test {
  public:
   StreamsTestFixture() { ResetStreamsObject(); }
@@ -220,71 +222,68 @@ class StreamsTestFixture : public ::testing::Test {
   }
 };
 
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
-TYPED_TEST_SUITE(StreamsTestFixture, StorageTypes);
+TEST_F(StreamsTestFixture, SimpleStreamManagement) {
+  auto check_data = CreateDefaultStreamCheckData();
+  proxyStreams_->streams_->template Create<memgraph::query::stream::KafkaStream>(
+      check_data.name, check_data.info, check_data.owner, db_, &interpreter_context_);
+  EXPECT_NO_FATAL_FAILURE(CheckStreamStatus(check_data));
 
-TYPED_TEST(StreamsTestFixture, SimpleStreamManagement) {
-  auto check_data = this->CreateDefaultStreamCheckData();
-  this->proxyStreams_->streams_->template Create<memgraph::query::stream::KafkaStream>(
-      check_data.name, check_data.info, check_data.owner, this->db_, &this->interpreter_context_);
-  EXPECT_NO_FATAL_FAILURE(this->CheckStreamStatus(check_data));
-
-  EXPECT_NO_THROW(this->proxyStreams_->streams_->Start(check_data.name));
+  EXPECT_NO_THROW(proxyStreams_->streams_->Start(check_data.name));
   check_data.is_running = true;
-  EXPECT_NO_FATAL_FAILURE(this->CheckStreamStatus(check_data));
+  EXPECT_NO_FATAL_FAILURE(CheckStreamStatus(check_data));
 
-  EXPECT_NO_THROW(this->proxyStreams_->streams_->StopAll());
+  EXPECT_NO_THROW(proxyStreams_->streams_->StopAll());
   check_data.is_running = false;
-  EXPECT_NO_FATAL_FAILURE(this->CheckStreamStatus(check_data));
+  EXPECT_NO_FATAL_FAILURE(CheckStreamStatus(check_data));
 
-  EXPECT_NO_THROW(this->proxyStreams_->streams_->StartAll());
+  EXPECT_NO_THROW(proxyStreams_->streams_->StartAll());
   check_data.is_running = true;
-  EXPECT_NO_FATAL_FAILURE(this->CheckStreamStatus(check_data));
+  EXPECT_NO_FATAL_FAILURE(CheckStreamStatus(check_data));
 
-  EXPECT_NO_THROW(this->proxyStreams_->streams_->Stop(check_data.name));
+  EXPECT_NO_THROW(proxyStreams_->streams_->Stop(check_data.name));
   check_data.is_running = false;
-  EXPECT_NO_FATAL_FAILURE(this->CheckStreamStatus(check_data));
+  EXPECT_NO_FATAL_FAILURE(CheckStreamStatus(check_data));
 
-  EXPECT_NO_THROW(this->proxyStreams_->streams_->Drop(check_data.name));
-  EXPECT_TRUE(this->proxyStreams_->streams_->GetStreamInfo().empty());
+  EXPECT_NO_THROW(proxyStreams_->streams_->Drop(check_data.name));
+  EXPECT_TRUE(proxyStreams_->streams_->GetStreamInfo().empty());
 }
 
-TYPED_TEST(StreamsTestFixture, CreateAlreadyExisting) {
-  auto stream_info = this->CreateDefaultStreamInfo();
+TEST_F(StreamsTestFixture, CreateAlreadyExisting) {
+  auto stream_info = CreateDefaultStreamInfo();
   auto stream_name = GetDefaultStreamName();
-  this->proxyStreams_->streams_->template Create<memgraph::query::stream::KafkaStream>(
-      stream_name, stream_info, std::make_shared<FakeUser>(), this->db_, &this->interpreter_context_);
+  proxyStreams_->streams_->template Create<memgraph::query::stream::KafkaStream>(
+      stream_name, stream_info, std::make_shared<FakeUser>(), db_, &interpreter_context_);
 
   try {
-    this->proxyStreams_->streams_->template Create<memgraph::query::stream::KafkaStream>(
-        stream_name, stream_info, std::make_shared<FakeUser>(), this->db_, &this->interpreter_context_);
+    proxyStreams_->streams_->template Create<memgraph::query::stream::KafkaStream>(
+        stream_name, stream_info, std::make_shared<FakeUser>(), db_, &interpreter_context_);
     FAIL() << "Creating already existing stream should throw\n";
   } catch (memgraph::query::stream::StreamsException &exception) {
     EXPECT_EQ(exception.what(), fmt::format("Stream already exists with name '{}'", stream_name));
   }
 }
 
-TYPED_TEST(StreamsTestFixture, DropNotExistingStream) {
-  const auto stream_info = this->CreateDefaultStreamInfo();
+TEST_F(StreamsTestFixture, DropNotExistingStream) {
+  const auto stream_info = CreateDefaultStreamInfo();
   const auto stream_name = GetDefaultStreamName();
   const std::string not_existing_stream_name{"ThisDoesn'tExists"};
-  this->proxyStreams_->streams_->template Create<memgraph::query::stream::KafkaStream>(
-      stream_name, stream_info, std::make_shared<FakeUser>(), this->db_, &this->interpreter_context_);
+  proxyStreams_->streams_->template Create<memgraph::query::stream::KafkaStream>(
+      stream_name, stream_info, std::make_shared<FakeUser>(), db_, &interpreter_context_);
 
   try {
-    this->proxyStreams_->streams_->Drop(not_existing_stream_name);
+    proxyStreams_->streams_->Drop(not_existing_stream_name);
     FAIL() << "Dropping not existing stream should throw\n";
   } catch (memgraph::query::stream::StreamsException &exception) {
     EXPECT_EQ(exception.what(), fmt::format("Couldn't find stream '{}'", not_existing_stream_name));
   }
 }
 
-TYPED_TEST(StreamsTestFixture, RestoreStreams) {
+TEST_F(StreamsTestFixture, RestoreStreams) {
   std::array stream_check_datas{
-      this->CreateDefaultStreamCheckData(),
-      this->CreateDefaultStreamCheckData(),
-      this->CreateDefaultStreamCheckData(),
-      this->CreateDefaultStreamCheckData(),
+      CreateDefaultStreamCheckData(),
+      CreateDefaultStreamCheckData(),
+      CreateDefaultStreamCheckData(),
+      CreateDefaultStreamCheckData(),
   };
 
   // make the stream infos unique
@@ -315,29 +314,29 @@ TYPED_TEST(StreamsTestFixture, RestoreStreams) {
       }
     }
 
-    this->mock_cluster_.CreateTopic(stream_info.topics[0]);
+    mock_cluster_.CreateTopic(stream_info.topics[0]);
   }
 
   stream_check_datas[3].owner = std::make_shared<FakeUser>();
 
   const auto check_restore_logic = [&stream_check_datas, this]() {
     // Reset the Streams object to trigger reloading
-    this->ResetStreamsObject();
-    EXPECT_TRUE(this->proxyStreams_->streams_->GetStreamInfo().empty());
-    this->proxyStreams_->streams_->RestoreStreams(this->db_, &this->interpreter_context_);
-    EXPECT_EQ(stream_check_datas.size(), this->proxyStreams_->streams_->GetStreamInfo().size());
+    ResetStreamsObject();
+    EXPECT_TRUE(proxyStreams_->streams_->GetStreamInfo().empty());
+    proxyStreams_->streams_->RestoreStreams(db_, &interpreter_context_);
+    EXPECT_EQ(stream_check_datas.size(), proxyStreams_->streams_->GetStreamInfo().size());
     for (const auto &check_data : stream_check_datas) {
-      ASSERT_NO_FATAL_FAILURE(this->CheckStreamStatus(check_data));
-      ASSERT_NO_FATAL_FAILURE(this->CheckConfigAndCredentials(check_data));
+      ASSERT_NO_FATAL_FAILURE(CheckStreamStatus(check_data));
+      ASSERT_NO_FATAL_FAILURE(CheckConfigAndCredentials(check_data));
     }
   };
 
-  this->proxyStreams_->streams_->RestoreStreams(this->db_, &this->interpreter_context_);
-  EXPECT_TRUE(this->proxyStreams_->streams_->GetStreamInfo().empty());
+  proxyStreams_->streams_->RestoreStreams(db_, &interpreter_context_);
+  EXPECT_TRUE(proxyStreams_->streams_->GetStreamInfo().empty());
 
   for (auto &check_data : stream_check_datas) {
-    this->proxyStreams_->streams_->template Create<memgraph::query::stream::KafkaStream>(
-        check_data.name, check_data.info, check_data.owner, this->db_, &this->interpreter_context_);
+    proxyStreams_->streams_->template Create<memgraph::query::stream::KafkaStream>(
+        check_data.name, check_data.info, check_data.owner, db_, &interpreter_context_);
   }
   {
     SCOPED_TRACE("After streams are created");
@@ -345,7 +344,7 @@ TYPED_TEST(StreamsTestFixture, RestoreStreams) {
   }
 
   for (auto &check_data : stream_check_datas) {
-    this->StartStream(check_data);
+    StartStream(check_data);
   }
   {
     SCOPED_TRACE("After starting streams");
@@ -353,16 +352,16 @@ TYPED_TEST(StreamsTestFixture, RestoreStreams) {
   }
 
   // Stop two of the streams
-  this->StopStream(stream_check_datas[1]);
-  this->StopStream(stream_check_datas[3]);
+  StopStream(stream_check_datas[1]);
+  StopStream(stream_check_datas[3]);
   {
     SCOPED_TRACE("After stopping two streams");
     check_restore_logic();
   }
 
   // Stop the rest of the streams
-  this->StopStream(stream_check_datas[0]);
-  this->StopStream(stream_check_datas[2]);
+  StopStream(stream_check_datas[0]);
+  StopStream(stream_check_datas[2]);
   check_restore_logic();
   {
     SCOPED_TRACE("After stopping all streams");
@@ -370,16 +369,16 @@ TYPED_TEST(StreamsTestFixture, RestoreStreams) {
   }
 }
 
-TYPED_TEST(StreamsTestFixture, CheckWithTimeout) {
-  const auto stream_info = this->CreateDefaultStreamInfo();
+TEST_F(StreamsTestFixture, CheckWithTimeout) {
+  const auto stream_info = CreateDefaultStreamInfo();
   const auto stream_name = GetDefaultStreamName();
-  this->proxyStreams_->streams_->template Create<memgraph::query::stream::KafkaStream>(
-      stream_name, stream_info, std::make_shared<FakeUser>(), this->db_, &this->interpreter_context_);
+  proxyStreams_->streams_->template Create<memgraph::query::stream::KafkaStream>(
+      stream_name, stream_info, std::make_shared<FakeUser>(), db_, &interpreter_context_);
 
   std::chrono::milliseconds timeout{3000};
 
   const auto start = std::chrono::steady_clock::now();
-  EXPECT_THROW(this->proxyStreams_->streams_->Check(stream_name, this->db_, timeout, std::nullopt),
+  EXPECT_THROW(proxyStreams_->streams_->Check(stream_name, db_, timeout, std::nullopt),
                memgraph::integrations::kafka::ConsumerCheckFailedException);
   const auto end = std::chrono::steady_clock::now();
 
@@ -388,39 +387,89 @@ TYPED_TEST(StreamsTestFixture, CheckWithTimeout) {
   EXPECT_LE(elapsed, timeout + kTimeoutOvershoot);
 }
 
-TYPED_TEST(StreamsTestFixture, CheckInvalidConfig) {
-  auto stream_info = this->CreateDefaultStreamInfo();
+TEST_F(StreamsTestFixture, CheckInvalidConfig) {
+  auto stream_info = CreateDefaultStreamInfo();
   const auto stream_name = GetDefaultStreamName();
-  static constexpr auto kInvalidConfigName = "doesnt.exist";
-  static constexpr auto kConfigValue = "myprecious";
-  stream_info.configs.emplace(kInvalidConfigName, kConfigValue);
+  static constexpr auto kConfigName = "session.timeout.ms";
+  static constexpr auto kInvalidConfigValue = "myprecious";
+  stream_info.configs.emplace(kConfigName, kInvalidConfigValue);
   const auto checker = [](const std::string_view message) {
-    EXPECT_TRUE(message.find(kInvalidConfigName) != std::string::npos) << message;
-    EXPECT_TRUE(message.find(kConfigValue) != std::string::npos) << message;
+    EXPECT_TRUE(message.find(kConfigName) != std::string::npos) << message;
+    EXPECT_TRUE(message.find(kInvalidConfigValue) != std::string::npos) << message;
   };
-  EXPECT_THROW_WITH_MSG(
-      this->proxyStreams_->streams_->template Create<memgraph::query::stream::KafkaStream>(
-          stream_name, stream_info, std::make_shared<FakeUser>(), this->db_, &this->interpreter_context_),
-      memgraph::integrations::kafka::SettingCustomConfigFailed,
-      checker);
+  EXPECT_THROW_WITH_MSG(proxyStreams_->streams_->template Create<memgraph::query::stream::KafkaStream>(
+                            stream_name, stream_info, std::make_shared<FakeUser>(), db_, &interpreter_context_),
+                        memgraph::integrations::kafka::SettingCustomConfigFailed,
+                        checker);
 }
 
-TYPED_TEST(StreamsTestFixture, CheckInvalidCredentials) {
-  auto stream_info = this->CreateDefaultStreamInfo();
+TEST_F(StreamsTestFixture, CheckInvalidCredentials) {
+  auto stream_info = CreateDefaultStreamInfo();
   const auto stream_name = GetDefaultStreamName();
-  static constexpr auto kInvalidCredentialName = "doesnt.exist";
-  static constexpr auto kCredentialValue = "myprecious";
-  stream_info.credentials.emplace(kInvalidCredentialName, kCredentialValue);
+  static constexpr auto kCredentialName = "session.timeout.ms";
+  static constexpr auto kInvalidCredentialValue = "myprecious";
+  stream_info.credentials.emplace(kCredentialName, kInvalidCredentialValue);
   const auto checker = [](const std::string_view message) {
-    EXPECT_TRUE(message.find(kInvalidCredentialName) != std::string::npos) << message;
+    EXPECT_TRUE(message.find(kCredentialName) != std::string::npos) << message;
     EXPECT_TRUE(message.find(memgraph::integrations::kReducted) != std::string::npos) << message;
-    EXPECT_TRUE(message.find(kCredentialValue) == std::string::npos) << message;
+    EXPECT_TRUE(message.find(kInvalidCredentialValue) == std::string::npos) << message;
   };
-  EXPECT_THROW_WITH_MSG(
-      this->proxyStreams_->streams_->template Create<memgraph::query::stream::KafkaStream>(
-          stream_name, stream_info, std::make_shared<FakeUser>(), this->db_, &this->interpreter_context_),
-      memgraph::integrations::kafka::SettingCustomConfigFailed,
-      checker);
+  EXPECT_THROW_WITH_MSG(proxyStreams_->streams_->template Create<memgraph::query::stream::KafkaStream>(
+                            stream_name, stream_info, std::make_shared<FakeUser>(), db_, &interpreter_context_),
+                        memgraph::integrations::kafka::SettingCustomConfigFailed,
+                        checker);
+}
+
+TEST_F(StreamsTestFixture, CheckDisallowedConfig) {
+  const auto stream_name = GetDefaultStreamName();
+  static constexpr auto kDisallowedConfigName = "sasl.kerberos.kinit.cmd";
+  static constexpr auto kConfigValue = "myprecious";
+  const auto checker = [](const std::string_view message) {
+    EXPECT_TRUE(message.find(kDisallowedConfigName) != std::string::npos) << message;
+    EXPECT_TRUE(message.find(kConfigValue) == std::string::npos) << message;
+  };
+
+  auto stream_info = CreateDefaultStreamInfo();
+  stream_info.configs.emplace(kDisallowedConfigName, kConfigValue);
+  EXPECT_THROW_WITH_MSG(proxyStreams_->streams_->template Create<memgraph::query::stream::KafkaStream>(
+                            stream_name, stream_info, std::make_shared<FakeUser>(), db_, &interpreter_context_),
+                        memgraph::integrations::kafka::CustomConfigNotAllowed,
+                        checker);
+
+  stream_info = CreateDefaultStreamInfo();
+  stream_info.credentials.emplace(kDisallowedConfigName, kConfigValue);
+  EXPECT_THROW_WITH_MSG(proxyStreams_->streams_->template Create<memgraph::query::stream::KafkaStream>(
+                            stream_name, stream_info, std::make_shared<FakeUser>(), db_, &interpreter_context_),
+                        memgraph::integrations::kafka::CustomConfigNotAllowed,
+                        checker);
+
+  EXPECT_TRUE(proxyStreams_->streams_->GetStreamInfo().empty());
+}
+
+TEST_F(StreamsTestFixture, RestoreStreamWithDisallowedConfig) {
+  static constexpr auto kConfigName = "ssl.ca.location";
+  auto check_data = CreateDefaultStreamCheckData();
+  check_data.info.configs.emplace(kConfigName, "/path/to/ca.pem");
+
+  const auto restore = [this] {
+    ResetStreamsObject();
+    proxyStreams_->streams_->RestoreStreams(db_, &interpreter_context_);
+  };
+
+  {
+    gflags::FlagSaver flag_saver;
+    FLAGS_kafka_additional_allowed_configs = kConfigName;
+    proxyStreams_->streams_->template Create<memgraph::query::stream::KafkaStream>(
+        check_data.name, check_data.info, check_data.owner, db_, &interpreter_context_);
+  }
+
+  EXPECT_NO_THROW(restore());
+  EXPECT_TRUE(proxyStreams_->streams_->GetStreamInfo().empty());
+
+  gflags::FlagSaver flag_saver;
+  FLAGS_kafka_additional_allowed_configs = kConfigName;
+  restore();
+  EXPECT_NO_FATAL_FAILURE(CheckStreamStatus(check_data));
 }
 
 #if USE_JEMALLOC

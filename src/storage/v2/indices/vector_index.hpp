@@ -23,6 +23,7 @@
 #include <boost/unordered/unordered_flat_map.hpp>
 #include "storage/v2/common_function_signatures.hpp"
 #include "storage/v2/durability/serialization.hpp"
+#include "storage/v2/durability/used_ids.hpp"
 #include "storage/v2/id_types.hpp"
 #include "storage/v2/indices/vector_index_utils.hpp"
 #include "storage/v2/indices/vector_match_mode.hpp"
@@ -380,7 +381,7 @@ class VectorIndex {
   /// @brief Serializes all vector indices to a durability encoder in one pass.
   /// @param encoder The durability encoder to serialize to.
   /// @param mapped_ids Set of mapped IDs.
-  void SerializeAllVectorIndices(durability::BaseEncoder *encoder, std::unordered_set<uint64_t> &mapped_ids) const;
+  void SerializeAllVectorIndices(durability::BaseEncoder *encoder, durability::UsedIds &mapped_ids) const;
 
  private:
   /// @brief Removes a vertex from a vector index.

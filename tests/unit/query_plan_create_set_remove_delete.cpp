@@ -41,22 +41,18 @@
 using namespace memgraph::query;
 using namespace memgraph::query::plan;
 
-template <typename StorageType>
 class QueryPlanTest : public testing::Test {
  public:
   const std::string testSuite = "query_plan_create_set_remove_delete";
   memgraph::storage::Config config = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
-  std::unique_ptr<memgraph::storage::Storage> db = std::make_unique<StorageType>(config);
+  std::unique_ptr<memgraph::storage::Storage> db = std::make_unique<memgraph::storage::InMemoryStorage>(config);
   AstStorage storage;
 
   void TearDown() override {}
 };
 
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
-TYPED_TEST_SUITE(QueryPlanTest, StorageTypes);
-
-TYPED_TEST(QueryPlanTest, CreateNodeWithAttributes) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(QueryPlanTest, CreateNodeWithAttributes) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
 
   memgraph::storage::LabelId label = dba.NameToLabel("Person");
@@ -70,7 +66,7 @@ TYPED_TEST(QueryPlanTest, CreateNodeWithAttributes) {
       .emplace_back(property.second, LITERAL(42));
 
   auto create = std::make_shared<CreateNode>(nullptr, node);
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   PullAll(*create, &context);
   dba.AdvanceCommand();
 
@@ -97,24 +93,24 @@ TYPED_TEST(QueryPlanTest, CreateNodeWithAttributes) {
 }
 
 #ifdef MG_ENTERPRISE
-TYPED_TEST(QueryPlanTest, FineGrainedCreateNodeWithAttributes) {
+TEST_F(QueryPlanTest, FineGrainedCreateNodeWithAttributes) {
   memgraph::license::global_license_checker.EnableTesting();
   memgraph::query::SymbolTable symbol_table;
-  auto dba = this->db->Access(memgraph::storage::WRITE);
+  auto dba = db->Access(memgraph::storage::WRITE);
   DbAccessor execution_dba(dba.get());
   const auto label = dba->NameToLabel("label1");
   const auto property = dba->NameToProperty("prop1");
 
   memgraph::query::plan::NodeCreationInfo node;
   std::get<std::vector<std::pair<memgraph::storage::PropertyId, Expression *>>>(node.properties)
-      .emplace_back(property, this->storage.template Create<PrimitiveLiteral>(42));
+      .emplace_back(property, storage.template Create<PrimitiveLiteral>(42));
 
   node.symbol = symbol_table.CreateSymbol("n", true);
   node.labels.emplace_back(label);
 
   const auto test_create = [&](memgraph::auth::User &user) {
     memgraph::glue::FineGrainedAuthChecker auth_checker{user, &execution_dba};
-    auto context = MakeContextWithFineGrainedChecker(this->storage, symbol_table, &execution_dba, &auth_checker);
+    auto context = MakeContextWithFineGrainedChecker(storage, symbol_table, &execution_dba, &auth_checker);
     auto create = std::make_shared<CreateNode>(nullptr, node);
 
     return PullAll(*create, &context);
@@ -141,9 +137,9 @@ TYPED_TEST(QueryPlanTest, FineGrainedCreateNodeWithAttributes) {
 }
 #endif
 
-TYPED_TEST(QueryPlanTest, CreateReturn) {
+TEST_F(QueryPlanTest, CreateReturn) {
   // test CREATE (n:Person {age: 42}) RETURN n, n.age
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
 
   memgraph::storage::LabelId label = dba.NameToLabel("Person");
@@ -163,7 +159,7 @@ TYPED_TEST(QueryPlanTest, CreateReturn) {
   auto named_expr_n_p = NEXPR("n", prop_lookup)->MapTo(symbol_table.CreateSymbol("named_expr_n_p", true));
 
   auto produce = MakeProduce(create, named_expr_n, named_expr_n_p);
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   auto results = CollectProduce(*produce, &context);
   EXPECT_EQ(1, results.size());
   EXPECT_EQ(2, results[0].size());
@@ -179,11 +175,11 @@ TYPED_TEST(QueryPlanTest, CreateReturn) {
 }
 
 #ifdef MG_ENTERPRISE
-TYPED_TEST(QueryPlanTest, FineGrainedCreateReturn) {
+TEST_F(QueryPlanTest, FineGrainedCreateReturn) {
   memgraph::license::global_license_checker.EnableTesting();
 
   // test CREATE (n:Person {age: 42}) RETURN n, n.age
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
 
   const auto label = dba.NameToLabel("label");
@@ -210,7 +206,7 @@ TYPED_TEST(QueryPlanTest, FineGrainedCreateReturn) {
     user.fine_grained_access_handler().label_permissions().Grant({"label"}, memgraph::auth::kAllLabelPermissions);
     user.property_access_handler().label_properties().GrantGlobal("*", memgraph::auth::kAllPropertyPermissionTypes);
     memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
-    auto context = MakeContextWithFineGrainedChecker(this->storage, symbol_table, &dba, &auth_checker);
+    auto context = MakeContextWithFineGrainedChecker(storage, symbol_table, &dba, &auth_checker);
     auto results = CollectProduce(*produce, &context);
     EXPECT_EQ(1, results.size());
     EXPECT_EQ(2, results[0].size());
@@ -234,14 +230,14 @@ TYPED_TEST(QueryPlanTest, FineGrainedCreateReturn) {
                                                            memgraph::auth::FineGrainedPermission::READ));
     user.property_access_handler().label_properties().GrantGlobal("*", memgraph::auth::kAllPropertyPermissionTypes);
     memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
-    auto context = MakeContextWithFineGrainedChecker(this->storage, symbol_table, &dba, &auth_checker);
+    auto context = MakeContextWithFineGrainedChecker(storage, symbol_table, &dba, &auth_checker);
     ASSERT_THROW(CollectProduce(*produce, &context), QueryRuntimeException);
   }
 }
 #endif
 
-TYPED_TEST(QueryPlanTest, CreateExpand) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(QueryPlanTest, CreateExpand) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
 
   memgraph::storage::LabelId label_node_1 = dba.NameToLabel("Node1");
@@ -276,7 +272,7 @@ TYPED_TEST(QueryPlanTest, CreateExpand) {
 
     auto create_op = std::make_shared<CreateNode>(nullptr, n);
     auto create_expand = std::make_shared<CreateExpand>(m, r, create_op, n.symbol, cycle);
-    auto context = MakeContext(this->storage, symbol_table, &dba);
+    auto context = MakeContext(storage, symbol_table, &dba);
     PullAll(*create_expand, &context);
     dba.AdvanceCommand();
 
@@ -316,10 +312,9 @@ TYPED_TEST(QueryPlanTest, CreateExpand) {
 }
 
 #ifdef MG_ENTERPRISE
-template <typename StorageType>
-class CreateExpandWithAuthFixture : public QueryPlanTest<StorageType> {
+class CreateExpandWithAuthFixture : public QueryPlanTest {
  protected:
-  std::unique_ptr<memgraph::storage::Storage::Accessor> storage_dba{this->db->Access(memgraph::storage::WRITE)};
+  std::unique_ptr<memgraph::storage::Storage::Accessor> storage_dba{db->Access(memgraph::storage::WRITE)};
   memgraph::query::DbAccessor dba{storage_dba.get()};
   SymbolTable symbol_table;
 
@@ -353,7 +348,7 @@ class CreateExpandWithAuthFixture : public QueryPlanTest<StorageType> {
     auto create_op = std::make_shared<CreateNode>(nullptr, n);
     auto create_expand = std::make_shared<CreateExpand>(m, r, create_op, n.symbol, cycle);
     memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
-    auto context = MakeContextWithFineGrainedChecker(this->storage, symbol_table, &dba, &auth_checker);
+    auto context = MakeContextWithFineGrainedChecker(storage, symbol_table, &dba, &auth_checker);
     PullAll(*create_expand, &context);
     dba.AdvanceCommand();
   }
@@ -369,9 +364,7 @@ class CreateExpandWithAuthFixture : public QueryPlanTest<StorageType> {
   }
 };
 
-TYPED_TEST_SUITE(CreateExpandWithAuthFixture, StorageTypes);
-
-TYPED_TEST(CreateExpandWithAuthFixture, CreateExpandWithNoGrantsOnCreateDelete) {
+TEST_F(CreateExpandWithAuthFixture, CreateExpandWithNoGrantsOnCreateDelete) {
   // All labels denied, All edge types denied
   memgraph::auth::User user{"test"};
   user.fine_grained_access_handler().label_permissions().GrantGlobal(static_cast<memgraph::auth::FineGrainedPermission>(
@@ -379,60 +372,60 @@ TYPED_TEST(CreateExpandWithAuthFixture, CreateExpandWithNoGrantsOnCreateDelete) 
   user.fine_grained_access_handler().edge_type_permissions().GrantGlobal(
       static_cast<memgraph::auth::FineGrainedPermission>(memgraph::auth::kVertexLabelUpdatePermissions |
                                                          memgraph::auth::FineGrainedPermission::READ));
-  this->GrantAllPropertyAccess(user);
-  ASSERT_THROW(this->ExecuteCreateExpand(false, user), QueryRuntimeException);
-  ASSERT_THROW(this->ExecuteCreateExpand(true, user), QueryRuntimeException);
+  GrantAllPropertyAccess(user);
+  ASSERT_THROW(ExecuteCreateExpand(false, user), QueryRuntimeException);
+  ASSERT_THROW(ExecuteCreateExpand(true, user), QueryRuntimeException);
 }
 
-TYPED_TEST(CreateExpandWithAuthFixture, CreateExpandWithLabelsGrantedOnly) {
+TEST_F(CreateExpandWithAuthFixture, CreateExpandWithLabelsGrantedOnly) {
   // All labels granted, All edge types denied
   memgraph::auth::User user{"test"};
   user.fine_grained_access_handler().label_permissions().GrantGlobal(memgraph::auth::kAllLabelPermissions);
   user.fine_grained_access_handler().edge_type_permissions().GrantGlobal(
       static_cast<memgraph::auth::FineGrainedPermission>(memgraph::auth::kVertexLabelUpdatePermissions |
                                                          memgraph::auth::FineGrainedPermission::READ));
-  this->GrantAllPropertyAccess(user);
+  GrantAllPropertyAccess(user);
 
-  ASSERT_THROW(this->ExecuteCreateExpand(false, user), QueryRuntimeException);
-  ASSERT_THROW(this->ExecuteCreateExpand(true, user), QueryRuntimeException);
+  ASSERT_THROW(ExecuteCreateExpand(false, user), QueryRuntimeException);
+  ASSERT_THROW(ExecuteCreateExpand(true, user), QueryRuntimeException);
 }
 
-TYPED_TEST(CreateExpandWithAuthFixture, CreateExpandWithEdgeTypesGrantedOnly) {
+TEST_F(CreateExpandWithAuthFixture, CreateExpandWithEdgeTypesGrantedOnly) {
   // All labels denied, All edge types granted
   memgraph::auth::User user{"test"};
   user.fine_grained_access_handler().label_permissions().GrantGlobal(static_cast<memgraph::auth::FineGrainedPermission>(
       memgraph::auth::kVertexLabelUpdatePermissions | memgraph::auth::FineGrainedPermission::READ));
   user.fine_grained_access_handler().edge_type_permissions().GrantGlobal(memgraph::auth::kAllEdgeTypePermissions);
-  this->GrantAllPropertyAccess(user);
+  GrantAllPropertyAccess(user);
 
-  ASSERT_THROW(this->ExecuteCreateExpand(false, user), QueryRuntimeException);
-  ASSERT_THROW(this->ExecuteCreateExpand(true, user), QueryRuntimeException);
+  ASSERT_THROW(ExecuteCreateExpand(false, user), QueryRuntimeException);
+  ASSERT_THROW(ExecuteCreateExpand(true, user), QueryRuntimeException);
 }
 
-TYPED_TEST(CreateExpandWithAuthFixture, CreateExpandWithFirstLabelGrantedNoCycle) {
+TEST_F(CreateExpandWithAuthFixture, CreateExpandWithFirstLabelGrantedNoCycle) {
   // First label granted, All edge types granted
   memgraph::auth::User user{"test"};
   user.fine_grained_access_handler().label_permissions().Grant({"Node1"}, memgraph::auth::kAllLabelPermissions);
   user.fine_grained_access_handler().label_permissions().Grant({"Node2"}, memgraph::auth::FineGrainedPermission::READ);
   user.fine_grained_access_handler().edge_type_permissions().GrantGlobal(memgraph::auth::kAllEdgeTypePermissions);
-  this->GrantAllPropertyAccess(user);
+  GrantAllPropertyAccess(user);
 
-  ASSERT_THROW(this->ExecuteCreateExpand(false, user), QueryRuntimeException);
+  ASSERT_THROW(ExecuteCreateExpand(false, user), QueryRuntimeException);
 }
 
-TYPED_TEST(CreateExpandWithAuthFixture, CreateExpandWithFirstLabelGrantedWithCycle) {
+TEST_F(CreateExpandWithAuthFixture, CreateExpandWithFirstLabelGrantedWithCycle) {
   // First label granted, All edge types granted
   memgraph::auth::User user{"test"};
   user.fine_grained_access_handler().label_permissions().Grant({"Node1"}, memgraph::auth::kAllLabelPermissions);
   user.fine_grained_access_handler().label_permissions().Grant({"Node2"}, memgraph::auth::FineGrainedPermission::READ);
   user.fine_grained_access_handler().edge_type_permissions().GrantGlobal(memgraph::auth::kAllEdgeTypePermissions);
-  this->GrantAllPropertyAccess(user);
+  GrantAllPropertyAccess(user);
 
-  ASSERT_NO_THROW(this->ExecuteCreateExpand(true, user));
-  this->TestCreateExpandHypothesis(1, 1);
+  ASSERT_NO_THROW(ExecuteCreateExpand(true, user));
+  TestCreateExpandHypothesis(1, 1);
 }
 
-TYPED_TEST(CreateExpandWithAuthFixture, CreateExpandWithSecondLabelGranted) {
+TEST_F(CreateExpandWithAuthFixture, CreateExpandWithSecondLabelGranted) {
   // Second label granted, All edge types granted
   memgraph::auth::User user{"test"};
   user.fine_grained_access_handler().label_permissions().Grant({"Node2"}, memgraph::auth::kAllLabelPermissions);
@@ -441,36 +434,36 @@ TYPED_TEST(CreateExpandWithAuthFixture, CreateExpandWithSecondLabelGranted) {
       static_cast<memgraph::auth::FineGrainedPermission>(memgraph::auth::kVertexLabelUpdatePermissions |
                                                          memgraph::auth::FineGrainedPermission::READ));
   user.fine_grained_access_handler().edge_type_permissions().GrantGlobal(memgraph::auth::kAllEdgeTypePermissions);
-  this->GrantAllPropertyAccess(user);
+  GrantAllPropertyAccess(user);
 
-  ASSERT_THROW(this->ExecuteCreateExpand(false, user), QueryRuntimeException);
-  ASSERT_THROW(this->ExecuteCreateExpand(true, user), QueryRuntimeException);
+  ASSERT_THROW(ExecuteCreateExpand(false, user), QueryRuntimeException);
+  ASSERT_THROW(ExecuteCreateExpand(true, user), QueryRuntimeException);
 }
 
-TYPED_TEST(CreateExpandWithAuthFixture, CreateExpandWithoutCycleWithEverythingGranted) {
+TEST_F(CreateExpandWithAuthFixture, CreateExpandWithoutCycleWithEverythingGranted) {
   // All labels granted, All edge types granted
   memgraph::auth::User user{"test"};
   user.fine_grained_access_handler().label_permissions().GrantGlobal(memgraph::auth::kAllLabelPermissions);
   user.fine_grained_access_handler().edge_type_permissions().GrantGlobal(memgraph::auth::kAllEdgeTypePermissions);
-  this->GrantAllPropertyAccess(user);
+  GrantAllPropertyAccess(user);
 
-  this->ExecuteCreateExpand(false, user);
-  this->TestCreateExpandHypothesis(2, 1);
+  ExecuteCreateExpand(false, user);
+  TestCreateExpandHypothesis(2, 1);
 }
 
-TYPED_TEST(CreateExpandWithAuthFixture, CreateExpandWithCycleWithEverythingGranted) {
+TEST_F(CreateExpandWithAuthFixture, CreateExpandWithCycleWithEverythingGranted) {
   // All labels granted, All edge types granted
   memgraph::auth::User user{"test"};
   user.fine_grained_access_handler().label_permissions().GrantGlobal(memgraph::auth::kAllLabelPermissions);
   user.fine_grained_access_handler().edge_type_permissions().GrantGlobal(memgraph::auth::kAllEdgeTypePermissions);
-  this->GrantAllPropertyAccess(user);
+  GrantAllPropertyAccess(user);
 
-  this->ExecuteCreateExpand(true, user);
-  this->TestCreateExpandHypothesis(1, 1);
+  ExecuteCreateExpand(true, user);
+  TestCreateExpandHypothesis(1, 1);
 }
 
-TYPED_TEST(QueryPlanTest, MatchCreateNode) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(QueryPlanTest, MatchCreateNode) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
 
   // add three nodes we'll match and expand-create from
@@ -481,7 +474,7 @@ TYPED_TEST(QueryPlanTest, MatchCreateNode) {
 
   SymbolTable symbol_table;
   // first node
-  auto n_scan_all = MakeScanAll(this->storage, symbol_table, "n");
+  auto n_scan_all = MakeScanAll(storage, symbol_table, "n");
   // second node
   NodeCreationInfo m;
   m.symbol = symbol_table.CreateSymbol("m", true);
@@ -489,16 +482,15 @@ TYPED_TEST(QueryPlanTest, MatchCreateNode) {
   auto create_node = std::make_shared<CreateNode>(n_scan_all.op_, m);
 
   EXPECT_EQ(CountIterable(dba.Vertices(memgraph::storage::View::OLD)), 3);
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   PullAll(*create_node, &context);
   dba.AdvanceCommand();
   EXPECT_EQ(CountIterable(dba.Vertices(memgraph::storage::View::OLD)), 6);
 }
 
-template <typename StorageType>
-class MatchCreateNodeWithAuthFixture : public QueryPlanTest<StorageType> {
+class MatchCreateNodeWithAuthFixture : public QueryPlanTest {
  protected:
-  std::unique_ptr<memgraph::storage::Storage::Accessor> storage_dba{this->db->Access(memgraph::storage::WRITE)};
+  std::unique_ptr<memgraph::storage::Storage::Accessor> storage_dba{db->Access(memgraph::storage::WRITE)};
   memgraph::query::DbAccessor dba{storage_dba.get()};
   SymbolTable symbol_table;
 
@@ -516,7 +508,7 @@ class MatchCreateNodeWithAuthFixture : public QueryPlanTest<StorageType> {
   }
 
   void ExecuteMatchCreate(memgraph::auth::User &user) {
-    auto n_scan_all = MakeScanAll(this->storage, symbol_table, "n");
+    auto n_scan_all = MakeScanAll(storage, symbol_table, "n");
     // second node
     NodeCreationInfo m{};
 
@@ -526,7 +518,7 @@ class MatchCreateNodeWithAuthFixture : public QueryPlanTest<StorageType> {
     // creation op
     auto create_node = std::make_shared<CreateNode>(n_scan_all.op_, m);
     memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
-    auto context = MakeContextWithFineGrainedChecker(this->storage, symbol_table, &dba, &auth_checker);
+    auto context = MakeContextWithFineGrainedChecker(storage, symbol_table, &dba, &auth_checker);
 
     PullAll(*create_node, &context);
     dba.AdvanceCommand();
@@ -543,27 +535,25 @@ class MatchCreateNodeWithAuthFixture : public QueryPlanTest<StorageType> {
   }
 };
 
-TYPED_TEST_SUITE(MatchCreateNodeWithAuthFixture, StorageTypes);
-
-TYPED_TEST(MatchCreateNodeWithAuthFixture, MatchCreateWithAllLabelsDeniedThrows) {
+TEST_F(MatchCreateNodeWithAuthFixture, MatchCreateWithAllLabelsDeniedThrows) {
   // All labels denied
   memgraph::auth::User user{"test"};
   user.fine_grained_access_handler().label_permissions().GrantGlobal(static_cast<memgraph::auth::FineGrainedPermission>(
       memgraph::auth::kVertexLabelUpdatePermissions | memgraph::auth::FineGrainedPermission::READ));
 
-  ASSERT_THROW(this->ExecuteMatchCreateTestSuite(user, 3), QueryRuntimeException);
+  ASSERT_THROW(ExecuteMatchCreateTestSuite(user, 3), QueryRuntimeException);
 }
 
-TYPED_TEST(MatchCreateNodeWithAuthFixture, MatchCreateWithAllLabelsGrantedExecutes) {
+TEST_F(MatchCreateNodeWithAuthFixture, MatchCreateWithAllLabelsGrantedExecutes) {
   // All labels granteddenieddenieddenied
 
   memgraph::auth::User user{"test"};
   user.fine_grained_access_handler().label_permissions().GrantGlobal(memgraph::auth::kAllLabelPermissions);
 
-  this->ExecuteMatchCreateTestSuite(user, 6);
+  ExecuteMatchCreateTestSuite(user, 6);
 }
 
-TYPED_TEST(MatchCreateNodeWithAuthFixture, MatchCreateWithOneLabelDeniedThrows) {
+TEST_F(MatchCreateNodeWithAuthFixture, MatchCreateWithOneLabelDeniedThrows) {
   // Label2 denied
   memgraph::auth::User user{"test"};
   user.fine_grained_access_handler().label_permissions().Grant({"l1"}, memgraph::auth::kAllLabelPermissions);
@@ -574,12 +564,12 @@ TYPED_TEST(MatchCreateNodeWithAuthFixture, MatchCreateWithOneLabelDeniedThrows) 
       static_cast<memgraph::auth::FineGrainedPermission>(memgraph::auth::kVertexLabelUpdatePermissions |
                                                          memgraph::auth::FineGrainedPermission::READ));
 
-  ASSERT_THROW(this->ExecuteMatchCreateTestSuite(user, 3), QueryRuntimeException);
+  ASSERT_THROW(ExecuteMatchCreateTestSuite(user, 3), QueryRuntimeException);
 }
 #endif
 
-TYPED_TEST(QueryPlanTest, MatchCreateExpand) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(QueryPlanTest, MatchCreateExpand) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
 
   // add three nodes we'll match and expand-create from
@@ -599,7 +589,7 @@ TYPED_TEST(QueryPlanTest, MatchCreateExpand) {
     int before_e = CountEdges(&dba, memgraph::storage::View::OLD);
 
     // data for the first node
-    auto n_scan_all = MakeScanAll(this->storage, symbol_table, "n");
+    auto n_scan_all = MakeScanAll(storage, symbol_table, "n");
 
     // data for the second node
     NodeCreationInfo m;
@@ -611,7 +601,7 @@ TYPED_TEST(QueryPlanTest, MatchCreateExpand) {
     r.edge_type = edge_type;
 
     auto create_expand = std::make_shared<CreateExpand>(m, r, n_scan_all.op_, n_scan_all.sym_, cycle);
-    auto context = MakeContext(this->storage, symbol_table, &dba);
+    auto context = MakeContext(storage, symbol_table, &dba);
     PullAll(*create_expand, &context);
     dba.AdvanceCommand();
 
@@ -624,10 +614,9 @@ TYPED_TEST(QueryPlanTest, MatchCreateExpand) {
 }
 
 #ifdef MG_ENTERPRISE
-template <typename StorageType>
-class MatchCreateExpandWithAuthFixture : public QueryPlanTest<StorageType> {
+class MatchCreateExpandWithAuthFixture : public QueryPlanTest {
  protected:
-  std::unique_ptr<memgraph::storage::Storage::Accessor> storage_dba{this->db->Access(memgraph::storage::WRITE)};
+  std::unique_ptr<memgraph::storage::Storage::Accessor> storage_dba{db->Access(memgraph::storage::WRITE)};
   memgraph::query::DbAccessor dba{storage_dba.get()};
   SymbolTable symbol_table;
 
@@ -647,7 +636,7 @@ class MatchCreateExpandWithAuthFixture : public QueryPlanTest<StorageType> {
 
   void ExecuteMatchCreateExpand(memgraph::auth::User &user, bool cycle) {
     // data for the first node
-    auto n_scan_all = MakeScanAll(this->storage, symbol_table, "n");
+    auto n_scan_all = MakeScanAll(storage, symbol_table, "n");
 
     // data for the second node
     NodeCreationInfo m;
@@ -663,7 +652,7 @@ class MatchCreateExpandWithAuthFixture : public QueryPlanTest<StorageType> {
 
     auto create_expand = std::make_shared<CreateExpand>(m, r, n_scan_all.op_, n_scan_all.sym_, cycle);
     memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
-    auto context = MakeContextWithFineGrainedChecker(this->storage, symbol_table, &dba, &auth_checker);
+    auto context = MakeContextWithFineGrainedChecker(storage, symbol_table, &dba, &auth_checker);
     PullAll(*create_expand, &context);
     dba.AdvanceCommand();
   }
@@ -681,9 +670,7 @@ class MatchCreateExpandWithAuthFixture : public QueryPlanTest<StorageType> {
   }
 };
 
-TYPED_TEST_SUITE(MatchCreateExpandWithAuthFixture, StorageTypes);
-
-TYPED_TEST(MatchCreateExpandWithAuthFixture, MatchCreateExpandThrowsWhenDeniedEverything) {
+TEST_F(MatchCreateExpandWithAuthFixture, MatchCreateExpandThrowsWhenDeniedEverything) {
   // All labels denied, All edge types denied
   memgraph::auth::User user{"test"};
   user.fine_grained_access_handler().label_permissions().GrantGlobal(static_cast<memgraph::auth::FineGrainedPermission>(
@@ -691,31 +678,31 @@ TYPED_TEST(MatchCreateExpandWithAuthFixture, MatchCreateExpandThrowsWhenDeniedEv
   user.fine_grained_access_handler().edge_type_permissions().GrantGlobal(
       static_cast<memgraph::auth::FineGrainedPermission>(memgraph::auth::kVertexLabelUpdatePermissions |
                                                          memgraph::auth::FineGrainedPermission::READ));
-  ASSERT_THROW(this->ExecuteMatchCreateExpandTestSuite(false, 0, 0, user), QueryRuntimeException);
-  ASSERT_THROW(this->ExecuteMatchCreateExpandTestSuite(true, 0, 0, user), QueryRuntimeException);
+  ASSERT_THROW(ExecuteMatchCreateExpandTestSuite(false, 0, 0, user), QueryRuntimeException);
+  ASSERT_THROW(ExecuteMatchCreateExpandTestSuite(true, 0, 0, user), QueryRuntimeException);
 }
 
-TYPED_TEST(MatchCreateExpandWithAuthFixture, MatchCreateExpandThrowsWhenDeniedEdgeTypes) {
+TEST_F(MatchCreateExpandWithAuthFixture, MatchCreateExpandThrowsWhenDeniedEdgeTypes) {
   // All labels granted, All edge types denied
   memgraph::auth::User user{"test"};
   user.fine_grained_access_handler().label_permissions().GrantGlobal(memgraph::auth::kAllLabelPermissions);
   user.fine_grained_access_handler().edge_type_permissions().GrantGlobal(
       static_cast<memgraph::auth::FineGrainedPermission>(memgraph::auth::kVertexLabelUpdatePermissions |
                                                          memgraph::auth::FineGrainedPermission::READ));
-  ASSERT_THROW(this->ExecuteMatchCreateExpandTestSuite(false, 0, 0, user), QueryRuntimeException);
-  ASSERT_THROW(this->ExecuteMatchCreateExpandTestSuite(true, 0, 0, user), QueryRuntimeException);
+  ASSERT_THROW(ExecuteMatchCreateExpandTestSuite(false, 0, 0, user), QueryRuntimeException);
+  ASSERT_THROW(ExecuteMatchCreateExpandTestSuite(true, 0, 0, user), QueryRuntimeException);
 }
 
-TYPED_TEST(MatchCreateExpandWithAuthFixture, MatchCreateExpandThrowsWhenDeniedLabels) {
+TEST_F(MatchCreateExpandWithAuthFixture, MatchCreateExpandThrowsWhenDeniedLabels) {
   // All labels denied, All edge types granted
   memgraph::auth::User user{"test"};
   user.fine_grained_access_handler().label_permissions().GrantGlobal(memgraph::auth::FineGrainedPermission::READ);
   user.fine_grained_access_handler().edge_type_permissions().GrantGlobal(memgraph::auth::kAllEdgeTypePermissions);
-  ASSERT_THROW(this->ExecuteMatchCreateExpandTestSuite(false, 0, 0, user), QueryRuntimeException);
-  ASSERT_THROW(this->ExecuteMatchCreateExpandTestSuite(true, 0, 0, user), QueryRuntimeException);
+  ASSERT_THROW(ExecuteMatchCreateExpandTestSuite(false, 0, 0, user), QueryRuntimeException);
+  ASSERT_THROW(ExecuteMatchCreateExpandTestSuite(true, 0, 0, user), QueryRuntimeException);
 }
 
-TYPED_TEST(MatchCreateExpandWithAuthFixture, MatchCreateExpandThrowsWhenDeniedOneLabel) {
+TEST_F(MatchCreateExpandWithAuthFixture, MatchCreateExpandThrowsWhenDeniedOneLabel) {
   // First two label granted, All edge types granted
   memgraph::auth::User user{"test"};
   user.fine_grained_access_handler().label_permissions().Grant(
@@ -730,51 +717,51 @@ TYPED_TEST(MatchCreateExpandWithAuthFixture, MatchCreateExpandThrowsWhenDeniedOn
 
   user.fine_grained_access_handler().edge_type_permissions().GrantGlobal(memgraph::auth::kAllEdgeTypePermissions);
 
-  ASSERT_THROW(this->ExecuteMatchCreateExpandTestSuite(false, 0, 0, user), QueryRuntimeException);
-  ASSERT_THROW(this->ExecuteMatchCreateExpandTestSuite(true, 0, 0, user), QueryRuntimeException);
+  ASSERT_THROW(ExecuteMatchCreateExpandTestSuite(false, 0, 0, user), QueryRuntimeException);
+  ASSERT_THROW(ExecuteMatchCreateExpandTestSuite(true, 0, 0, user), QueryRuntimeException);
 }
 
-TYPED_TEST(MatchCreateExpandWithAuthFixture, MatchCreateExpandWithoutCycleExecutesWhenGrantedSpecificallyEverything) {
+TEST_F(MatchCreateExpandWithAuthFixture, MatchCreateExpandWithoutCycleExecutesWhenGrantedSpecificallyEverything) {
   // All label granted, Specific edge type granted
   memgraph::auth::User user{"test"};
   user.fine_grained_access_handler().label_permissions().GrantGlobal(memgraph::auth::kAllLabelPermissions);
   user.fine_grained_access_handler().edge_type_permissions().Grant({"edge_type"},
                                                                    memgraph::auth::kAllEdgeTypePermissions);
 
-  this->ExecuteMatchCreateExpandTestSuite(false, 6, 3, user);
+  ExecuteMatchCreateExpandTestSuite(false, 6, 3, user);
 }
 
-TYPED_TEST(MatchCreateExpandWithAuthFixture, MatchCreateExpandWithCycleExecutesWhenGrantedSpecificallyEverything) {
+TEST_F(MatchCreateExpandWithAuthFixture, MatchCreateExpandWithCycleExecutesWhenGrantedSpecificallyEverything) {
   // All label granted, Specific edge type granted
   memgraph::auth::User user{"test"};
   user.fine_grained_access_handler().label_permissions().GrantGlobal(memgraph::auth::kAllLabelPermissions);
   user.fine_grained_access_handler().edge_type_permissions().Grant({"edge_type"},
                                                                    memgraph::auth::kAllEdgeTypePermissions);
 
-  this->ExecuteMatchCreateExpandTestSuite(true, 3, 3, user);
+  ExecuteMatchCreateExpandTestSuite(true, 3, 3, user);
 }
 
-TYPED_TEST(MatchCreateExpandWithAuthFixture, MatchCreateExpandWithoutCycleExecutesWhenGrantedEverything) {
+TEST_F(MatchCreateExpandWithAuthFixture, MatchCreateExpandWithoutCycleExecutesWhenGrantedEverything) {
   // All labels granted, All edge types granted
   memgraph::auth::User user{"test"};
   user.fine_grained_access_handler().label_permissions().GrantGlobal(memgraph::auth::kAllLabelPermissions);
   user.fine_grained_access_handler().edge_type_permissions().GrantGlobal(memgraph::auth::kAllEdgeTypePermissions);
 
-  this->ExecuteMatchCreateExpandTestSuite(false, 6, 3, user);
+  ExecuteMatchCreateExpandTestSuite(false, 6, 3, user);
 }
 
-TYPED_TEST(MatchCreateExpandWithAuthFixture, MatchCreateExpandWithCycleExecutesWhenGrantedEverything) {
+TEST_F(MatchCreateExpandWithAuthFixture, MatchCreateExpandWithCycleExecutesWhenGrantedEverything) {
   // All labels granted, All edge types granted
   memgraph::auth::User user{"test"};
   user.fine_grained_access_handler().label_permissions().GrantGlobal(memgraph::auth::kAllLabelPermissions);
   user.fine_grained_access_handler().edge_type_permissions().GrantGlobal(memgraph::auth::kAllEdgeTypePermissions);
 
-  this->ExecuteMatchCreateExpandTestSuite(true, 3, 3, user);
+  ExecuteMatchCreateExpandTestSuite(true, 3, 3, user);
 }
 #endif
 
-TYPED_TEST(QueryPlanTest, Delete) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(QueryPlanTest, Delete) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
 
   // make a fully-connected (one-direction, no cycles) with 4 nodes
@@ -791,10 +778,10 @@ TYPED_TEST(QueryPlanTest, Delete) {
   SymbolTable symbol_table;
   // attempt to delete a vertex, and fail
   {
-    auto n = MakeScanAll(this->storage, symbol_table, "n");
-    auto n_get = this->storage.template Create<Identifier>("n")->MapTo(n.sym_);
+    auto n = MakeScanAll(storage, symbol_table, "n");
+    auto n_get = storage.template Create<Identifier>("n")->MapTo(n.sym_);
     auto delete_op = std::make_shared<plan::Delete>(n.op_, std::vector<Expression *>{n_get}, false);
-    auto context = MakeContext(this->storage, symbol_table, &dba);
+    auto context = MakeContext(storage, symbol_table, &dba);
     EXPECT_THROW(PullAll(*delete_op, &context), QueryRuntimeException);
     dba.AdvanceCommand();
     EXPECT_EQ(4, CountIterable(dba.Vertices(memgraph::storage::View::OLD)));
@@ -804,11 +791,11 @@ TYPED_TEST(QueryPlanTest, Delete) {
   // detach delete a single vertex
   // delete will not happen as we are deleting in bulk
   {
-    auto n = MakeScanAll(this->storage, symbol_table, "n");
-    auto n_get = this->storage.template Create<Identifier>("n")->MapTo(n.sym_);
+    auto n = MakeScanAll(storage, symbol_table, "n");
+    auto n_get = storage.template Create<Identifier>("n")->MapTo(n.sym_);
     auto delete_op = std::make_shared<plan::Delete>(n.op_, std::vector<Expression *>{n_get}, true);
     Frame frame(symbol_table.max_position());
-    auto context = MakeContext(this->storage, symbol_table, &dba);
+    auto context = MakeContext(storage, symbol_table, &dba);
     delete_op->MakeCursor(memgraph::utils::NewDeleteResource(), TestMetricHandles())->Pull(frame, context);
     dba.AdvanceCommand();
     EXPECT_EQ(4, CountIterable(dba.Vertices(memgraph::storage::View::OLD)));
@@ -817,8 +804,8 @@ TYPED_TEST(QueryPlanTest, Delete) {
 
   // delete all remaining edges
   {
-    auto n = MakeScanAll(this->storage, symbol_table, "n");
-    auto r_m = MakeExpand(this->storage,
+    auto n = MakeScanAll(storage, symbol_table, "n");
+    auto r_m = MakeExpand(storage,
                           symbol_table,
                           n.op_,
                           n.sym_,
@@ -828,9 +815,9 @@ TYPED_TEST(QueryPlanTest, Delete) {
                           "m",
                           false,
                           memgraph::storage::View::NEW);
-    auto r_get = this->storage.template Create<Identifier>("r")->MapTo(r_m.edge_sym_);
+    auto r_get = storage.template Create<Identifier>("r")->MapTo(r_m.edge_sym_);
     auto delete_op = std::make_shared<plan::Delete>(r_m.op_, std::vector<Expression *>{r_get}, false);
-    auto context = MakeContext(this->storage, symbol_table, &dba);
+    auto context = MakeContext(storage, symbol_table, &dba);
     PullAll(*delete_op, &context);
     dba.AdvanceCommand();
     EXPECT_EQ(4, CountIterable(dba.Vertices(memgraph::storage::View::OLD)));
@@ -839,10 +826,10 @@ TYPED_TEST(QueryPlanTest, Delete) {
 
   // delete all remaining vertices
   {
-    auto n = MakeScanAll(this->storage, symbol_table, "n");
-    auto n_get = this->storage.template Create<Identifier>("n")->MapTo(n.sym_);
+    auto n = MakeScanAll(storage, symbol_table, "n");
+    auto n_get = storage.template Create<Identifier>("n")->MapTo(n.sym_);
     auto delete_op = std::make_shared<plan::Delete>(n.op_, std::vector<Expression *>{n_get}, false);
-    auto context = MakeContext(this->storage, symbol_table, &dba);
+    auto context = MakeContext(storage, symbol_table, &dba);
     PullAll(*delete_op, &context);
     dba.AdvanceCommand();
     EXPECT_EQ(0, CountIterable(dba.Vertices(memgraph::storage::View::OLD)));
@@ -851,10 +838,9 @@ TYPED_TEST(QueryPlanTest, Delete) {
 }
 
 #ifdef MG_ENTERPRISE
-template <typename StorageType>
-class DeleteOperatorWithAuthFixture : public QueryPlanTest<StorageType> {
+class DeleteOperatorWithAuthFixture : public QueryPlanTest {
  protected:
-  std::unique_ptr<memgraph::storage::Storage::Accessor> storage_dba{this->db->Access(memgraph::storage::WRITE)};
+  std::unique_ptr<memgraph::storage::Storage::Accessor> storage_dba{db->Access(memgraph::storage::WRITE)};
   memgraph::query::DbAccessor dba{storage_dba.get()};
   SymbolTable symbol_table;
 
@@ -884,11 +870,11 @@ class DeleteOperatorWithAuthFixture : public QueryPlanTest<StorageType> {
   };
 
   void DeleteAllNodes(memgraph::auth::User &user) {
-    auto n = MakeScanAll(this->storage, symbol_table, "n");
-    auto n_get = this->storage.template Create<Identifier>("n")->MapTo(n.sym_);
+    auto n = MakeScanAll(storage, symbol_table, "n");
+    auto n_get = storage.template Create<Identifier>("n")->MapTo(n.sym_);
     Frame frame(symbol_table.max_position());
     memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
-    auto context = MakeContextWithFineGrainedChecker(this->storage, symbol_table, &dba, &auth_checker);
+    auto context = MakeContextWithFineGrainedChecker(storage, symbol_table, &dba, &auth_checker);
     auto delete_op = std::make_shared<plan::Delete>(n.op_, std::vector<Expression *>{n_get}, true);
     PullAll(*delete_op, &context);
     dba.AdvanceCommand();
@@ -906,8 +892,8 @@ class DeleteOperatorWithAuthFixture : public QueryPlanTest<StorageType> {
   };
 
   void DeleteAllEdges(memgraph::auth::User &user) {
-    auto n = MakeScanAll(this->storage, symbol_table, "n");
-    auto r_m = MakeExpand(this->storage,
+    auto n = MakeScanAll(storage, symbol_table, "n");
+    auto r_m = MakeExpand(storage,
                           symbol_table,
                           n.op_,
                           n.sym_,
@@ -917,10 +903,10 @@ class DeleteOperatorWithAuthFixture : public QueryPlanTest<StorageType> {
                           "m",
                           false,
                           memgraph::storage::View::NEW);
-    auto r_get = this->storage.template Create<Identifier>("r")->MapTo(r_m.edge_sym_);
+    auto r_get = storage.template Create<Identifier>("r")->MapTo(r_m.edge_sym_);
     auto delete_op = std::make_shared<plan::Delete>(r_m.op_, std::vector<Expression *>{r_get}, false);
     memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
-    auto context = MakeContextWithFineGrainedChecker(this->storage, symbol_table, &dba, &auth_checker);
+    auto context = MakeContextWithFineGrainedChecker(storage, symbol_table, &dba, &auth_checker);
     PullAll(*delete_op, &context);
     dba.AdvanceCommand();
   };
@@ -939,33 +925,31 @@ class DeleteOperatorWithAuthFixture : public QueryPlanTest<StorageType> {
   }
 };
 
-TYPED_TEST_SUITE(DeleteOperatorWithAuthFixture, StorageTypes);
-
-TYPED_TEST(DeleteOperatorWithAuthFixture, DeleteNodeThrowsExceptionWhenAllLabelsDenied) {
+TEST_F(DeleteOperatorWithAuthFixture, DeleteNodeThrowsExceptionWhenAllLabelsDenied) {
   // All labels denied
   memgraph::auth::User user{"test"};
   user.fine_grained_access_handler().label_permissions().GrantGlobal(static_cast<memgraph::auth::FineGrainedPermission>(
       memgraph::auth::kVertexLabelUpdatePermissions | memgraph::auth::FineGrainedPermission::READ));
 
-  ASSERT_THROW(this->ExecuteDeleteNodesTestSuite(user, 0), QueryRuntimeException);
+  ASSERT_THROW(ExecuteDeleteNodesTestSuite(user, 0), QueryRuntimeException);
 }
 
-TYPED_TEST(DeleteOperatorWithAuthFixture, DeleteNodeThrowsExceptionWhenPartialLabelsGranted) {
+TEST_F(DeleteOperatorWithAuthFixture, DeleteNodeThrowsExceptionWhenPartialLabelsGranted) {
   // One Label granted
   memgraph::auth::User user{"test"};
   user.fine_grained_access_handler().label_permissions().Grant({"l1"}, memgraph::auth::kAllLabelPermissions);
   user.fine_grained_access_handler().label_permissions().GrantGlobal(memgraph::auth::FineGrainedPermission::READ);
-  ASSERT_THROW(this->ExecuteDeleteNodesTestSuite(user, 0), QueryRuntimeException);
+  ASSERT_THROW(ExecuteDeleteNodesTestSuite(user, 0), QueryRuntimeException);
 }
 
-TYPED_TEST(DeleteOperatorWithAuthFixture, DeleteNodeExecutesWhenGrantedAllLabels) {
+TEST_F(DeleteOperatorWithAuthFixture, DeleteNodeExecutesWhenGrantedAllLabels) {
   // All labels granted
   memgraph::auth::User user{"test"};
   user.fine_grained_access_handler().label_permissions().GrantGlobal(memgraph::auth::kAllLabelPermissions);
-  this->ExecuteDeleteNodesTestSuite(user, 0);
+  ExecuteDeleteNodesTestSuite(user, 0);
 }
 
-TYPED_TEST(DeleteOperatorWithAuthFixture, DeleteNodeThrowsExceptionWhenEdgeTypesNotGranted) {
+TEST_F(DeleteOperatorWithAuthFixture, DeleteNodeThrowsExceptionWhenEdgeTypesNotGranted) {
   // All labels granted,All edge types denied
   memgraph::auth::User user{"test"};
   user.fine_grained_access_handler().label_permissions().GrantGlobal(static_cast<memgraph::auth::FineGrainedPermission>(
@@ -974,10 +958,10 @@ TYPED_TEST(DeleteOperatorWithAuthFixture, DeleteNodeThrowsExceptionWhenEdgeTypes
       static_cast<memgraph::auth::FineGrainedPermission>(memgraph::auth::kVertexLabelUpdatePermissions |
                                                          memgraph::auth::FineGrainedPermission::READ));
 
-  ASSERT_THROW(this->ExecuteDeleteNodesTestSuite(user, 0), QueryRuntimeException);
+  ASSERT_THROW(ExecuteDeleteNodesTestSuite(user, 0), QueryRuntimeException);
 }
 
-TYPED_TEST(DeleteOperatorWithAuthFixture, DeleteEdgesThrowsErrorWhenPartialGrant) {
+TEST_F(DeleteOperatorWithAuthFixture, DeleteEdgesThrowsErrorWhenPartialGrant) {
   // Specific label granted, Specific edge types granted
 
   memgraph::auth::User user{"test"};
@@ -1002,24 +986,24 @@ TYPED_TEST(DeleteOperatorWithAuthFixture, DeleteEdgesThrowsErrorWhenPartialGrant
       static_cast<memgraph::auth::FineGrainedPermission>(memgraph::auth::kVertexLabelUpdatePermissions |
                                                          memgraph::auth::FineGrainedPermission::READ));
 
-  ASSERT_THROW(this->ExecuteDeleteEdgesTestSuite(user, 0), QueryRuntimeException);
+  ASSERT_THROW(ExecuteDeleteEdgesTestSuite(user, 0), QueryRuntimeException);
 }
 
-TYPED_TEST(DeleteOperatorWithAuthFixture, DeleteNodeAndDeleteEdgePerformWhenGranted) {
+TEST_F(DeleteOperatorWithAuthFixture, DeleteNodeAndDeleteEdgePerformWhenGranted) {
   // All labels granted, All edge_types granted
 
   memgraph::auth::User user{"test"};
   user.fine_grained_access_handler().label_permissions().GrantGlobal(memgraph::auth::kAllLabelPermissions);
   user.fine_grained_access_handler().edge_type_permissions().GrantGlobal(memgraph::auth::kAllEdgeTypePermissions);
 
-  this->InitGraph();
-  this->DeleteAllNodes(user);
-  this->TestDeleteNodesHypothesis(0);
-  this->TestDeleteEdgesHypothesis(0);
+  InitGraph();
+  DeleteAllNodes(user);
+  TestDeleteNodesHypothesis(0);
+  TestDeleteEdgesHypothesis(0);
 }
 #endif
 
-TYPED_TEST(QueryPlanTest, DeleteTwiceDeleteBlockingEdge) {
+TEST_F(QueryPlanTest, DeleteTwiceDeleteBlockingEdge) {
   // test deleting the same vertex and edge multiple times
   //
   // also test vertex deletion succeeds if the prohibiting
@@ -1032,7 +1016,7 @@ TYPED_TEST(QueryPlanTest, DeleteTwiceDeleteBlockingEdge) {
   // MATCH (n)-[r]-(m) [DETACH] DELETE n, r, m
 
   auto test_delete = [this](bool detach) {
-    auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+    auto storage_dba = db->Access(memgraph::storage::WRITE);
     memgraph::query::DbAccessor dba(storage_dba.get());
 
     auto v1 = dba.InsertVertex();
@@ -1044,8 +1028,8 @@ TYPED_TEST(QueryPlanTest, DeleteTwiceDeleteBlockingEdge) {
 
     SymbolTable symbol_table;
 
-    auto n = MakeScanAll(this->storage, symbol_table, "n");
-    auto r_m = MakeExpand(this->storage,
+    auto n = MakeScanAll(storage, symbol_table, "n");
+    auto r_m = MakeExpand(storage,
                           symbol_table,
                           n.op_,
                           n.sym_,
@@ -1057,12 +1041,12 @@ TYPED_TEST(QueryPlanTest, DeleteTwiceDeleteBlockingEdge) {
                           memgraph::storage::View::OLD);
 
     // getter expressions for deletion
-    auto n_get = this->storage.template Create<Identifier>("n")->MapTo(n.sym_);
-    auto r_get = this->storage.template Create<Identifier>("r")->MapTo(r_m.edge_sym_);
-    auto m_get = this->storage.template Create<Identifier>("m")->MapTo(r_m.node_sym_);
+    auto n_get = storage.template Create<Identifier>("n")->MapTo(n.sym_);
+    auto r_get = storage.template Create<Identifier>("r")->MapTo(r_m.edge_sym_);
+    auto m_get = storage.template Create<Identifier>("m")->MapTo(r_m.node_sym_);
 
     auto delete_op = std::make_shared<plan::Delete>(r_m.op_, std::vector<Expression *>{n_get, r_get, m_get}, detach);
-    auto context = MakeContext(this->storage, symbol_table, &dba);
+    auto context = MakeContext(storage, symbol_table, &dba);
     EXPECT_EQ(2, PullAll(*delete_op, &context));
     dba.AdvanceCommand();
     EXPECT_EQ(0, CountIterable(dba.Vertices(memgraph::storage::View::OLD)));
@@ -1073,9 +1057,9 @@ TYPED_TEST(QueryPlanTest, DeleteTwiceDeleteBlockingEdge) {
   test_delete(false);
 }
 
-TYPED_TEST(QueryPlanTest, DeleteReturn) {
+TEST_F(QueryPlanTest, DeleteReturn) {
   // MATCH (n) DETACH DELETE n RETURN n
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
 
   // graph with 4 vertices
@@ -1091,35 +1075,34 @@ TYPED_TEST(QueryPlanTest, DeleteReturn) {
 
   SymbolTable symbol_table;
 
-  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto n = MakeScanAll(storage, symbol_table, "n");
 
-  auto n_get = this->storage.template Create<Identifier>("n")->MapTo(n.sym_);
+  auto n_get = storage.template Create<Identifier>("n")->MapTo(n.sym_);
   auto delete_op = std::make_shared<plan::Delete>(n.op_, std::vector<Expression *>{n_get}, true);
 
   auto accumulate_op = std::make_shared<plan::Accumulate>(delete_op, delete_op->ModifiedSymbols(symbol_table), true);
 
   auto prop_lookup = PROPERTY_LOOKUP(dba, IDENT("n")->MapTo(n.sym_), prop);
-  auto n_p =
-      this->storage.template Create<NamedExpression>("n", prop_lookup)->MapTo(symbol_table.CreateSymbol("bla", true));
+  auto n_p = storage.template Create<NamedExpression>("n", prop_lookup)->MapTo(symbol_table.CreateSymbol("bla", true));
   auto produce = MakeProduce(accumulate_op, n_p);
 
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   ASSERT_THROW(CollectProduce(*produce, &context), QueryRuntimeException);
 }
 
-TYPED_TEST(QueryPlanTest, DeleteNull) {
+TEST_F(QueryPlanTest, DeleteNull) {
   // test (simplified) WITH Null as x delete x
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   SymbolTable symbol_table;
 
   auto once = std::make_shared<Once>();
   auto delete_op = std::make_shared<plan::Delete>(once, std::vector<Expression *>{LITERAL(TypedValue())}, false);
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   EXPECT_EQ(1, PullAll(*delete_op, &context));
 }
 
-TYPED_TEST(QueryPlanTest, DeleteAdvance) {
+TEST_F(QueryPlanTest, DeleteAdvance) {
   // test queries on empty DB:
   // CREATE (n)
   // MATCH (n) DELETE n WITH n ...
@@ -1127,34 +1110,34 @@ TYPED_TEST(QueryPlanTest, DeleteAdvance) {
   // clauses, which is compatible with Neo's behavior.
   SymbolTable symbol_table;
 
-  auto n = MakeScanAll(this->storage, symbol_table, "n");
-  auto n_get = this->storage.template Create<Identifier>("n")->MapTo(n.sym_);
+  auto n = MakeScanAll(storage, symbol_table, "n");
+  auto n_get = storage.template Create<Identifier>("n")->MapTo(n.sym_);
   auto delete_op = std::make_shared<plan::Delete>(n.op_, std::vector<Expression *>{n_get}, false);
   auto advance = std::make_shared<Accumulate>(delete_op, std::vector<Symbol>{n.sym_}, true);
   auto res_sym = symbol_table.CreateSymbol("res", true);
   {
-    auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+    auto storage_dba = db->Access(memgraph::storage::WRITE);
     memgraph::query::DbAccessor dba(storage_dba.get());
     dba.InsertVertex();
     dba.AdvanceCommand();
     auto produce = MakeProduce(advance, NEXPR("res", LITERAL(42))->MapTo(res_sym));
-    auto context = MakeContext(this->storage, symbol_table, &dba);
+    auto context = MakeContext(storage, symbol_table, &dba);
     EXPECT_EQ(1, PullAll(*produce, &context));
   }
   {
-    auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+    auto storage_dba = db->Access(memgraph::storage::WRITE);
     memgraph::query::DbAccessor dba(storage_dba.get());
     dba.InsertVertex();
     dba.AdvanceCommand();
     auto n_prop = PROPERTY_LOOKUP(dba, n_get, dba.NameToProperty("prop"));
     auto produce = MakeProduce(advance, NEXPR("res", n_prop)->MapTo(res_sym));
-    auto context = MakeContext(this->storage, symbol_table, &dba);
+    auto context = MakeContext(storage, symbol_table, &dba);
     EXPECT_THROW(PullAll(*produce, &context), QueryRuntimeException);
   }
 }
 
-TYPED_TEST(QueryPlanTest, SetProperty) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(QueryPlanTest, SetProperty) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
 
   // graph with 4 vertices in connected pairs
@@ -1172,8 +1155,8 @@ TYPED_TEST(QueryPlanTest, SetProperty) {
   SymbolTable symbol_table;
 
   // scan (n)-[r]->(m)
-  auto n = MakeScanAll(this->storage, symbol_table, "n");
-  auto r_m = MakeExpand(this->storage,
+  auto n = MakeScanAll(storage, symbol_table, "n");
+  auto r_m = MakeExpand(storage,
                         symbol_table,
                         n.op_,
                         n.sym_,
@@ -1193,7 +1176,7 @@ TYPED_TEST(QueryPlanTest, SetProperty) {
 
   auto r_p = PROPERTY_LOOKUP(dba, IDENT("r")->MapTo(r_m.edge_sym_), prop1);
   auto set_r_p = std::make_shared<plan::SetProperty>(set_n_p, prop1, r_p, literal);
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   EXPECT_EQ(2, PullAll(*set_r_p, &context));
   dba.AdvanceCommand();
 
@@ -1216,9 +1199,9 @@ TYPED_TEST(QueryPlanTest, SetProperty) {
   }
 }
 
-TYPED_TEST(QueryPlanTest, SetProperties) {
+TEST_F(QueryPlanTest, SetProperties) {
   auto test_set_properties = [this](bool update) {
-    auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+    auto storage_dba = db->Access(memgraph::storage::WRITE);
     memgraph::query::DbAccessor dba(storage_dba.get());
 
     // graph: ({a: 0})-[:R {b:1}]->({c:2})
@@ -1236,8 +1219,8 @@ TYPED_TEST(QueryPlanTest, SetProperties) {
     SymbolTable symbol_table;
 
     // scan (n)-[r]->(m)
-    auto n = MakeScanAll(this->storage, symbol_table, "n");
-    auto r_m = MakeExpand(this->storage,
+    auto n = MakeScanAll(storage, symbol_table, "n");
+    auto r_m = MakeExpand(storage,
                           symbol_table,
                           n.op_,
                           n.sym_,
@@ -1255,7 +1238,7 @@ TYPED_TEST(QueryPlanTest, SetProperties) {
     auto m_ident = IDENT("m")->MapTo(r_m.node_sym_);
     auto set_r_to_n = std::make_shared<plan::SetProperties>(r_m.op_, n.sym_, r_ident, op);
     auto set_m_to_r = std::make_shared<plan::SetProperties>(set_r_to_n, r_m.edge_sym_, m_ident, op);
-    auto context = MakeContext(this->storage, symbol_table, &dba);
+    auto context = MakeContext(storage, symbol_table, &dba);
     EXPECT_EQ(1, PullAll(*set_m_to_r, &context));
     dba.AdvanceCommand();
 
@@ -1298,8 +1281,8 @@ TYPED_TEST(QueryPlanTest, SetProperties) {
   test_set_properties(false);
 }
 
-TYPED_TEST(QueryPlanTest, SetLabels) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(QueryPlanTest, SetLabels) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
 
   auto label1 = dba.NameToLabel("label1");
@@ -1314,9 +1297,9 @@ TYPED_TEST(QueryPlanTest, SetLabels) {
 
   SymbolTable symbol_table;
 
-  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto n = MakeScanAll(storage, symbol_table, "n");
   auto label_set = std::make_shared<plan::SetLabels>(n.op_, n.sym_, labels);
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   EXPECT_EQ(2, PullAll(*label_set, &context));
 
   for (auto vertex : dba.Vertices(memgraph::storage::View::OLD)) {
@@ -1327,7 +1310,7 @@ TYPED_TEST(QueryPlanTest, SetLabels) {
 }
 
 #ifdef MG_ENTERPRISE
-TYPED_TEST(QueryPlanTest, SetLabelsWithFineGrained) {
+TEST_F(QueryPlanTest, SetLabelsWithFineGrained) {
   memgraph::license::global_license_checker.EnableTesting();
   auto set_labels =
       [&](memgraph::auth::User user, memgraph::query::DbAccessor dba, std::vector<memgraph::storage::LabelId> labels) {
@@ -1340,10 +1323,10 @@ TYPED_TEST(QueryPlanTest, SetLabelsWithFineGrained) {
 
         SymbolTable symbol_table;
 
-        auto n = MakeScanAll(this->storage, symbol_table, "n");
+        auto n = MakeScanAll(storage, symbol_table, "n");
         auto label_set = std::make_shared<plan::SetLabels>(n.op_, n.sym_, labels_variant);
         memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
-        auto context = MakeContextWithFineGrainedChecker(this->storage, symbol_table, &dba, &auth_checker);
+        auto context = MakeContextWithFineGrainedChecker(storage, symbol_table, &dba, &auth_checker);
 
         PullAll(*label_set, &context);
       };
@@ -1352,7 +1335,7 @@ TYPED_TEST(QueryPlanTest, SetLabelsWithFineGrained) {
   {
     memgraph::auth::User user{"test"};
     user.fine_grained_access_handler().label_permissions().GrantGlobal(memgraph::auth::kAllLabelPermissions);
-    auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+    auto storage_dba = db->Access(memgraph::storage::WRITE);
     memgraph::query::DbAccessor dba(storage_dba.get());
     auto label1 = dba.NameToLabel("label1");
     auto label2 = dba.NameToLabel("label2");
@@ -1371,7 +1354,7 @@ TYPED_TEST(QueryPlanTest, SetLabelsWithFineGrained) {
     user.fine_grained_access_handler().label_permissions().GrantGlobal(
         static_cast<memgraph::auth::FineGrainedPermission>(memgraph::auth::kVertexLabelUpdatePermissions |
                                                            memgraph::auth::FineGrainedPermission::READ));
-    auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+    auto storage_dba = db->Access(memgraph::storage::WRITE);
     memgraph::query::DbAccessor dba(storage_dba.get());
     auto label1 = dba.NameToLabel("label1");
     auto label2 = dba.NameToLabel("label2");
@@ -1387,7 +1370,7 @@ TYPED_TEST(QueryPlanTest, SetLabelsWithFineGrained) {
     user.fine_grained_access_handler().label_permissions().Deny({"label2"}, memgraph::auth::kAllLabelPermissions);
     user.fine_grained_access_handler().label_permissions().Grant({"label3"}, memgraph::auth::kAllLabelPermissions);
 
-    auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+    auto storage_dba = db->Access(memgraph::storage::WRITE);
     memgraph::query::DbAccessor dba(storage_dba.get());
     auto label1 = dba.NameToLabel("label1");
     auto label2 = dba.NameToLabel("label2");
@@ -1398,8 +1381,8 @@ TYPED_TEST(QueryPlanTest, SetLabelsWithFineGrained) {
 }
 #endif
 
-TYPED_TEST(QueryPlanTest, RemoveProperty) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(QueryPlanTest, RemoveProperty) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
 
   // graph with 4 vertices in connected pairs
@@ -1428,8 +1411,8 @@ TYPED_TEST(QueryPlanTest, RemoveProperty) {
   SymbolTable symbol_table;
 
   // scan (n)-[r]->(m)
-  auto n = MakeScanAll(this->storage, symbol_table, "n");
-  auto r_m = MakeExpand(this->storage,
+  auto n = MakeScanAll(storage, symbol_table, "n");
+  auto r_m = MakeExpand(storage,
                         symbol_table,
                         n.op_,
                         n.sym_,
@@ -1445,7 +1428,7 @@ TYPED_TEST(QueryPlanTest, RemoveProperty) {
 
   auto r_p = PROPERTY_LOOKUP(dba, IDENT("r")->MapTo(r_m.edge_sym_), prop1);
   auto set_r_p = std::make_shared<plan::RemoveProperty>(set_n_p, prop1, r_p);
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   EXPECT_EQ(2, PullAll(*set_r_p, &context));
   dba.AdvanceCommand();
 
@@ -1469,21 +1452,21 @@ TYPED_TEST(QueryPlanTest, RemoveProperty) {
 }
 
 // A rewrite that removes the root operator clones the plan: the clone owns its own key and subject and still runs.
-TYPED_TEST(QueryPlanTest, CloneOfDynamicKeySetAndRemoveProperty) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(QueryPlanTest, CloneOfDynamicKeySetAndRemoveProperty) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   dba.InsertVertex();
   dba.AdvanceCommand();
 
   SymbolTable symbol_table;
-  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto n = MakeScanAll(storage, symbol_table, "n");
   Expression *key = LITERAL("cloned");
   auto set = std::make_shared<plan::SetProperty>(n.op_, StorageProperty{key}, IDENT("n")->MapTo(n.sym_), LITERAL(1));
-  auto clone = set->Clone(&this->storage);
+  auto clone = set->Clone(&storage);
   const auto &cloned_set = dynamic_cast<const plan::SetProperty &>(*clone);
   EXPECT_NE(std::get<Expression *>(cloned_set.property_), key);
   EXPECT_NE(cloned_set.subject_, set->subject_);
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   EXPECT_EQ(1, PullAll(*clone, &context));
   dba.AdvanceCommand();
   auto cloned = dba.NameToPropertyIfExists("cloned");
@@ -1496,7 +1479,7 @@ TYPED_TEST(QueryPlanTest, CloneOfDynamicKeySetAndRemoveProperty) {
 
   Expression *remove_key = LITERAL("cloned");
   auto remove = std::make_shared<plan::RemoveProperty>(n.op_, StorageProperty{remove_key}, IDENT("n")->MapTo(n.sym_));
-  auto remove_clone = remove->Clone(&this->storage);
+  auto remove_clone = remove->Clone(&storage);
   const auto &cloned_remove = dynamic_cast<const plan::RemoveProperty &>(*remove_clone);
   EXPECT_NE(std::get<Expression *>(cloned_remove.property_), remove_key);
   EXPECT_NE(cloned_remove.subject_, remove->subject_);
@@ -1509,8 +1492,8 @@ TYPED_TEST(QueryPlanTest, CloneOfDynamicKeySetAndRemoveProperty) {
   }
 }
 
-TYPED_TEST(QueryPlanTest, RemoveLabels) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(QueryPlanTest, RemoveLabels) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
 
   auto label1 = dba.NameToLabel("label1");
@@ -1530,9 +1513,9 @@ TYPED_TEST(QueryPlanTest, RemoveLabels) {
 
   SymbolTable symbol_table;
 
-  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto n = MakeScanAll(storage, symbol_table, "n");
   auto label_remove = std::make_shared<plan::RemoveLabels>(n.op_, n.sym_, labels);
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   EXPECT_EQ(2, PullAll(*label_remove, &context));
 
   for (auto vertex : dba.Vertices(memgraph::storage::View::OLD)) {
@@ -1543,7 +1526,118 @@ TYPED_TEST(QueryPlanTest, RemoveLabels) {
 }
 
 #ifdef MG_ENTERPRISE
-TYPED_TEST(QueryPlanTest, RemoveLabelsFineGrainedFiltering) {
+// A label named by an expression is resolved before the permission check that refuses the write, and
+// resolving interns the name. A user who may read but not write still leaves a durable name-id entry behind,
+// one per distinct name, from a query that fails.
+TEST_F(QueryPlanTest, DeniedDynamicLabelIsNotInterned) {
+  memgraph::license::global_license_checker.EnableTesting();
+
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba(storage_dba.get());
+  auto vertex = dba.InsertVertex();
+  ASSERT_TRUE(vertex.AddLabel(dba.NameToLabel("Readable")).has_value());
+  dba.AdvanceCommand();
+
+  // Reads everything, writes nothing: the scan yields the row, the write is refused.
+  memgraph::auth::User user{"test"};
+  user.fine_grained_access_handler().label_permissions().GrantGlobal(memgraph::auth::FineGrainedPermission::READ);
+
+  SymbolTable symbol_table;
+  auto n = MakeScanAll(storage, symbol_table, "n");
+  std::vector<StorageLabelType> labels_variant;
+  labels_variant.emplace_back(static_cast<memgraph::query::Expression *>(LITERAL("DeniedByPermissions")));
+  auto label_set = std::make_shared<plan::SetLabels>(n.op_, n.sym_, labels_variant);
+
+  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
+  auto context = MakeContextWithFineGrainedChecker(storage, symbol_table, &dba, &auth_checker);
+
+  // Ids come from one counter, so a marker either side shows whether anything was interned between them.
+  auto const before = dba.NameToLabel("marker_before").AsUint();
+  EXPECT_THROW(PullAll(*label_set, &context), QueryRuntimeException);
+  auto const after = dba.NameToLabel("marker_after").AsUint();
+
+  EXPECT_EQ(after - before, 1U) << "a refused label name was interned";
+}
+
+// A rule matching EXACTLY compares the size of its label set with the set the write names, so a name the
+// query gives twice must still count once. A dynamic list is the shortest way to say a label twice.
+TEST_F(QueryPlanTest, ExactRuleMatchesALabelNamedTwiceByAnExpression) {
+  memgraph::license::global_license_checker.EnableTesting();
+
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba(storage_dba.get());
+  auto vertex = dba.InsertVertex();
+  ASSERT_TRUE(vertex.AddLabel(dba.NameToLabel("Readable")).has_value());
+  dba.AdvanceCommand();
+
+  // The rule names one label and matches a write naming exactly that set.
+  memgraph::auth::User user{"test"};
+  // Everything but CREATE globally, so only the rule below can allow the label being added.
+  user.fine_grained_access_handler().label_permissions().GrantGlobal(static_cast<memgraph::auth::FineGrainedPermission>(
+      memgraph::auth::kVertexLabelUpdatePermissions | memgraph::auth::FineGrainedPermission::READ));
+  user.fine_grained_access_handler().label_permissions().Grant(
+      {"Exact"}, memgraph::auth::kAllLabelPermissions, memgraph::auth::MatchingMode::EXACTLY);
+
+  auto set_labels = [&](std::vector<StorageLabelType> labels_variant) {
+    SymbolTable symbol_table;
+    auto n = MakeScanAll(storage, symbol_table, "n");
+    auto label_set = std::make_shared<plan::SetLabels>(n.op_, n.sym_, std::move(labels_variant));
+    memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
+    auto context = MakeContextWithFineGrainedChecker(storage, symbol_table, &dba, &auth_checker);
+    PullAll(*label_set, &context);
+  };
+
+  using EPV = memgraph::storage::ExternalPropertyValue;
+  auto twice = EPV{std::vector<EPV>{EPV{"Exact"}, EPV{"Exact"}}};
+  auto *names_it_twice =
+      static_cast<memgraph::query::Expression *>(storage.template Create<PrimitiveLiteral>(std::move(twice)));
+
+  // Naming it once is allowed, so naming it twice has to be allowed too.
+  EXPECT_NO_THROW(set_labels({StorageLabelType{dba.NameToLabel("Exact")}}));
+  EXPECT_NO_THROW(set_labels({StorageLabelType{names_it_twice}}));
+}
+
+// The node an expand creates carries labels too, so the same rule holds there: a name the permissions refuse
+// is never interned.
+TEST_F(QueryPlanTest, DeniedDynamicLabelOnAnExpandIsNotInterned) {
+  memgraph::license::global_license_checker.EnableTesting();
+
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba(storage_dba.get());
+
+  // Everything the expand needs except writing this label: the refusal has to be the label's.
+  memgraph::auth::User user{"test"};
+  user.fine_grained_access_handler().label_permissions().GrantGlobal(static_cast<memgraph::auth::FineGrainedPermission>(
+      memgraph::auth::kVertexLabelUpdatePermissions | memgraph::auth::FineGrainedPermission::READ));
+  user.fine_grained_access_handler().edge_type_permissions().GrantGlobal(memgraph::auth::kAllEdgeTypePermissions);
+  user.property_access_handler().label_properties().GrantGlobal("*", memgraph::auth::kAllPropertyPermissionTypes);
+  user.property_access_handler().edge_type_properties().GrantGlobal("*", memgraph::auth::kAllPropertyPermissionTypes);
+
+  SymbolTable symbol_table;
+  NodeCreationInfo n;
+  n.symbol = symbol_table.CreateSymbol("n", true);
+
+  NodeCreationInfo m;
+  m.symbol = symbol_table.CreateSymbol("m", true);
+  m.labels.emplace_back(static_cast<memgraph::query::Expression *>(LITERAL("DeniedOnExpand")));
+
+  EdgeCreationInfo r;
+  r.symbol = symbol_table.CreateSymbol("r", true);
+  r.edge_type = dba.NameToEdgeType("edge_type");
+
+  auto create_op = std::make_shared<CreateNode>(nullptr, n);
+  auto create_expand = std::make_shared<CreateExpand>(m, r, create_op, n.symbol, false);
+  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
+  auto context = MakeContextWithFineGrainedChecker(storage, symbol_table, &dba, &auth_checker);
+
+  auto const before = dba.NameToLabel("expand_marker_before").AsUint();
+  EXPECT_THROW(PullAll(*create_expand, &context), QueryRuntimeException);
+  auto const after = dba.NameToLabel("expand_marker_after").AsUint();
+
+  EXPECT_EQ(after - before, 1U) << "a refused label name was interned";
+}
+
+TEST_F(QueryPlanTest, RemoveLabelsFineGrainedFiltering) {
   memgraph::license::global_license_checker.EnableTesting();
   auto remove_labels =
       [&](memgraph::auth::User user, memgraph::query::DbAccessor dba, std::vector<memgraph::storage::LabelId> labels) {
@@ -1561,11 +1655,11 @@ TYPED_TEST(QueryPlanTest, RemoveLabelsFineGrainedFiltering) {
 
         SymbolTable symbol_table;
 
-        auto n = MakeScanAll(this->storage, symbol_table, "n");
+        auto n = MakeScanAll(storage, symbol_table, "n");
         auto label_remove = std::make_shared<plan::RemoveLabels>(n.op_, n.sym_, labels_variant);
         memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
 
-        auto context = MakeContextWithFineGrainedChecker(this->storage, symbol_table, &dba, &auth_checker);
+        auto context = MakeContextWithFineGrainedChecker(storage, symbol_table, &dba, &auth_checker);
 
         PullAll(*label_remove, &context);
       };
@@ -1574,7 +1668,7 @@ TYPED_TEST(QueryPlanTest, RemoveLabelsFineGrainedFiltering) {
   {
     memgraph::auth::User user{"test"};
     user.fine_grained_access_handler().label_permissions().GrantGlobal(memgraph::auth::kAllLabelPermissions);
-    auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+    auto storage_dba = db->Access(memgraph::storage::WRITE);
     memgraph::query::DbAccessor dba(storage_dba.get());
     auto label1 = dba.NameToLabel("label1");
     auto label2 = dba.NameToLabel("label2");
@@ -1593,7 +1687,7 @@ TYPED_TEST(QueryPlanTest, RemoveLabelsFineGrainedFiltering) {
     user.fine_grained_access_handler().label_permissions().GrantGlobal(
         static_cast<memgraph::auth::FineGrainedPermission>(memgraph::auth::kVertexLabelUpdatePermissions |
                                                            memgraph::auth::FineGrainedPermission::READ));
-    auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+    auto storage_dba = db->Access(memgraph::storage::WRITE);
     memgraph::query::DbAccessor dba(storage_dba.get());
     auto label1 = dba.NameToLabel("label1");
     auto label2 = dba.NameToLabel("label2");
@@ -1609,7 +1703,7 @@ TYPED_TEST(QueryPlanTest, RemoveLabelsFineGrainedFiltering) {
     user.fine_grained_access_handler().label_permissions().Deny({"label2"}, memgraph::auth::kAllLabelPermissions);
     user.fine_grained_access_handler().label_permissions().Grant({"label3"}, memgraph::auth::kAllLabelPermissions);
 
-    auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+    auto storage_dba = db->Access(memgraph::storage::WRITE);
     memgraph::query::DbAccessor dba(storage_dba.get());
     auto label1 = dba.NameToLabel("label1");
     auto label2 = dba.NameToLabel("label2");
@@ -1620,8 +1714,8 @@ TYPED_TEST(QueryPlanTest, RemoveLabelsFineGrainedFiltering) {
 }
 #endif
 
-TYPED_TEST(QueryPlanTest, NodeFilterSet) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(QueryPlanTest, NodeFilterSet) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   // Create a graph such that (v1 {prop: 42}) is connected to v2 and v3.
   auto v1 = dba.InsertVertex();
@@ -1638,9 +1732,9 @@ TYPED_TEST(QueryPlanTest, NodeFilterSet) {
   // twice for 2 edges it has.
   SymbolTable symbol_table;
   // MATCH (n {prop: 42}) -[r]- (m)
-  auto scan_all = MakeScanAll(this->storage, symbol_table, "n");
-  std::get<0>(scan_all.node_->properties_)[this->storage.GetPropertyIx(prop.first)] = LITERAL(42);
-  auto expand = MakeExpand(this->storage,
+  auto scan_all = MakeScanAll(storage, symbol_table, "n");
+  std::get<0>(scan_all.node_->properties_)[storage.GetPropertyIx(prop.first)] = LITERAL(42);
+  auto expand = MakeExpand(storage,
                            symbol_table,
                            scan_all.op_,
                            scan_all.sym_,
@@ -1650,15 +1744,15 @@ TYPED_TEST(QueryPlanTest, NodeFilterSet) {
                            "m",
                            false,
                            memgraph::storage::View::OLD);
-  auto *filter_expr = EQ(this->storage.template Create<PropertyLookup>(scan_all.node_->identifier_,
-                                                                       this->storage.GetPropertyIx(prop.first)),
-                         LITERAL(42));
+  auto *filter_expr =
+      EQ(storage.template Create<PropertyLookup>(scan_all.node_->identifier_, storage.GetPropertyIx(prop.first)),
+         LITERAL(42));
   auto node_filter = std::make_shared<Filter>(expand.op_, std::vector<std::shared_ptr<LogicalOperator>>{}, filter_expr);
   // SET n.prop = n.prop + 1
   auto set_prop = PROPERTY_LOOKUP(dba, IDENT("n")->MapTo(scan_all.sym_), prop);
   auto add = ADD(set_prop, LITERAL(1));
   auto set = std::make_shared<plan::SetProperty>(node_filter, prop.second, set_prop, add);
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   EXPECT_EQ(2, PullAll(*set, &context));
   dba.AdvanceCommand();
   auto prop_eq = TypedValue(*v1.GetProperty(memgraph::storage::View::OLD, prop.second),
@@ -1667,8 +1761,8 @@ TYPED_TEST(QueryPlanTest, NodeFilterSet) {
   EXPECT_TRUE(prop_eq.ValueBool());
 }
 
-TYPED_TEST(QueryPlanTest, FilterRemove) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(QueryPlanTest, FilterRemove) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   // Create a graph such that (v1 {prop: 42}) is connected to v2 and v3.
   auto v1 = dba.InsertVertex();
@@ -1684,9 +1778,9 @@ TYPED_TEST(QueryPlanTest, FilterRemove) {
   // The expected result is two matches, for each edge of v1.
   SymbolTable symbol_table;
   // MATCH (n) -[r]- (m) WHERE n.prop < 43
-  auto scan_all = MakeScanAll(this->storage, symbol_table, "n");
-  std::get<0>(scan_all.node_->properties_)[this->storage.GetPropertyIx(prop.first)] = LITERAL(42);
-  auto expand = MakeExpand(this->storage,
+  auto scan_all = MakeScanAll(storage, symbol_table, "n");
+  std::get<0>(scan_all.node_->properties_)[storage.GetPropertyIx(prop.first)] = LITERAL(42);
+  auto expand = MakeExpand(storage,
                            symbol_table,
                            scan_all.op_,
                            scan_all.sym_,
@@ -1702,15 +1796,15 @@ TYPED_TEST(QueryPlanTest, FilterRemove) {
   // REMOVE n.prop
   auto rem_prop = PROPERTY_LOOKUP(dba, IDENT("n")->MapTo(scan_all.sym_), prop);
   auto rem = std::make_shared<plan::RemoveProperty>(filter, prop.second, rem_prop);
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   EXPECT_EQ(2, PullAll(*rem, &context));
   dba.AdvanceCommand();
   EXPECT_EQ(v1.GetProperty(memgraph::storage::View::OLD, prop.second)->type(),
             memgraph::storage::PropertyValue::Type::Null);
 }
 
-TYPED_TEST(QueryPlanTest, SetRemove) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(QueryPlanTest, SetRemove) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   auto v = dba.InsertVertex();
   auto label1 = dba.NameToLabel("label1");
@@ -1723,24 +1817,24 @@ TYPED_TEST(QueryPlanTest, SetRemove) {
   // The expected result is single (v) as it was at the start.
   SymbolTable symbol_table;
   // MATCH (n) SET n :label1 :label2 REMOVE n :label1 :label2
-  auto scan_all = MakeScanAll(this->storage, symbol_table, "n");
+  auto scan_all = MakeScanAll(storage, symbol_table, "n");
   auto set = std::make_shared<plan::SetLabels>(scan_all.op_, scan_all.sym_, labels);
   auto rem = std::make_shared<plan::RemoveLabels>(set, scan_all.sym_, labels);
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   EXPECT_EQ(1, PullAll(*rem, &context));
   dba.AdvanceCommand();
   EXPECT_FALSE(*v.HasLabel(memgraph::storage::View::OLD, label1));
   EXPECT_FALSE(*v.HasLabel(memgraph::storage::View::OLD, label2));
 }
 
-TYPED_TEST(QueryPlanTest, Merge) {
+TEST_F(QueryPlanTest, Merge) {
   // test setup:
   //  - three nodes, two of them connected with T
   //  - merge input branch matches all nodes
   //  - merge_match branch looks for an expansion (any direction)
   //    and sets some property (for result validation)
   //  - merge_create branch just sets some other property
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   auto v1 = dba.InsertVertex();
   auto v2 = dba.InsertVertex();
@@ -1751,10 +1845,10 @@ TYPED_TEST(QueryPlanTest, Merge) {
   SymbolTable symbol_table;
 
   auto prop = PROPERTY_PAIR(dba, "property");
-  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto n = MakeScanAll(storage, symbol_table, "n");
 
   // merge_match branch
-  auto r_m = MakeExpand(this->storage,
+  auto r_m = MakeExpand(storage,
                         symbol_table,
                         std::make_shared<Once>(),
                         n.sym_,
@@ -1772,7 +1866,7 @@ TYPED_TEST(QueryPlanTest, Merge) {
   auto n_set = std::make_shared<plan::SetProperty>(std::make_shared<Once>(), prop.second, n_p, LITERAL(2));
 
   auto merge = std::make_shared<plan::Merge>(n.op_, m_set, n_set);
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   ASSERT_EQ(3, PullAll(*merge, &context));
   dba.AdvanceCommand();
 
@@ -1787,10 +1881,10 @@ TYPED_TEST(QueryPlanTest, Merge) {
   ASSERT_EQ(v3.GetProperty(memgraph::storage::View::OLD, prop.second)->ValueInt(), 2);
 }
 
-TYPED_TEST(QueryPlanTest, MergeNoInput) {
+TEST_F(QueryPlanTest, MergeNoInput) {
   // merge with no input, creates a single node
 
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   SymbolTable symbol_table;
 
@@ -1800,15 +1894,15 @@ TYPED_TEST(QueryPlanTest, MergeNoInput) {
   auto merge = std::make_shared<plan::Merge>(nullptr, create, create);
 
   EXPECT_EQ(0, CountIterable(dba.Vertices(memgraph::storage::View::OLD)));
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   EXPECT_EQ(1, PullAll(*merge, &context));
   dba.AdvanceCommand();
   EXPECT_EQ(1, CountIterable(dba.Vertices(memgraph::storage::View::OLD)));
 }
 
-TYPED_TEST(QueryPlanTest, SetPropertyWithCaching) {
+TEST_F(QueryPlanTest, SetPropertyWithCaching) {
   // SET (Null).prop = 42
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   SymbolTable symbol_table;
   auto prop = PROPERTY_PAIR(dba, "property");
@@ -1817,13 +1911,13 @@ TYPED_TEST(QueryPlanTest, SetPropertyWithCaching) {
   auto n_prop = PROPERTY_LOOKUP(dba, null, prop);
   auto once = std::make_shared<Once>();
   auto set_op = std::make_shared<plan::SetProperty>(once, prop.second, n_prop, literal);
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   EXPECT_EQ(1, PullAll(*set_op, &context));
 }
 
-TYPED_TEST(QueryPlanTest, SetPropertyOnNull) {
+TEST_F(QueryPlanTest, SetPropertyOnNull) {
   // SET (Null).prop = 42
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   SymbolTable symbol_table;
   auto prop = PROPERTY_PAIR(dba, "property");
@@ -1832,26 +1926,26 @@ TYPED_TEST(QueryPlanTest, SetPropertyOnNull) {
   auto n_prop = PROPERTY_LOOKUP(dba, null, prop);
   auto once = std::make_shared<Once>();
   auto set_op = std::make_shared<plan::SetProperty>(once, prop.second, n_prop, literal);
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   EXPECT_EQ(1, PullAll(*set_op, &context));
 }
 
-TYPED_TEST(QueryPlanTest, SetPropertiesOnNull) {
+TEST_F(QueryPlanTest, SetPropertiesOnNull) {
   // OPTIONAL MATCH (n) SET n = n
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   SymbolTable symbol_table;
-  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto n = MakeScanAll(storage, symbol_table, "n");
   auto n_ident = IDENT("n")->MapTo(n.sym_);
   auto optional = std::make_shared<plan::Optional>(nullptr, n.op_, std::vector<Symbol>{n.sym_});
   auto set_op = std::make_shared<plan::SetProperties>(optional, n.sym_, n_ident, plan::SetProperties::Op::REPLACE);
   EXPECT_EQ(0, CountIterable(dba.Vertices(memgraph::storage::View::OLD)));
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   EXPECT_EQ(1, PullAll(*set_op, &context));
 }
 
-TYPED_TEST(QueryPlanTest, UpdateSetPropertiesFromMap) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(QueryPlanTest, UpdateSetPropertiesFromMap) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   // Add a single vertex. ( {property: 43})
   auto vertex_accessor = dba.InsertVertex();
@@ -1862,19 +1956,19 @@ TYPED_TEST(QueryPlanTest, UpdateSetPropertiesFromMap) {
   EXPECT_EQ(1, CountIterable(dba.Vertices(memgraph::storage::View::OLD)));
   SymbolTable symbol_table;
   // MATCH (n) SET n += {property: "updated", new_property:"a"}
-  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto n = MakeScanAll(storage, symbol_table, "n");
 
   auto prop_property = PROPERTY_PAIR(dba, "property");
   auto prop_new_property = PROPERTY_PAIR(dba, "new_property");
 
   std::unordered_map<PropertyIx, Expression *> prop_map;
-  prop_map.emplace(this->storage.GetPropertyIx(prop_property.first), LITERAL("updated"));
-  prop_map.emplace(this->storage.GetPropertyIx(prop_new_property.first), LITERAL("a"));
-  auto *rhs = this->storage.template Create<MapLiteral>(prop_map);
+  prop_map.emplace(storage.GetPropertyIx(prop_property.first), LITERAL("updated"));
+  prop_map.emplace(storage.GetPropertyIx(prop_new_property.first), LITERAL("a"));
+  auto *rhs = storage.template Create<MapLiteral>(prop_map);
 
   auto op_type{plan::SetProperties::Op::UPDATE};
   auto set_op = std::make_shared<plan::SetProperties>(n.op_, n.sym_, rhs, op_type);
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   PullAll(*set_op, &context);
   dba.AdvanceCommand();
   auto new_properties = vertex_accessor.Properties(memgraph::storage::View::OLD);
@@ -1885,8 +1979,8 @@ TYPED_TEST(QueryPlanTest, UpdateSetPropertiesFromMap) {
   EXPECT_EQ(*new_properties, expected_properties);
 }
 
-TYPED_TEST(QueryPlanTest, SetPropertiesFromMapWithCaching) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(QueryPlanTest, SetPropertiesFromMapWithCaching) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
 
   // Add a single vertex. ({prop1: 43, prop2: 44})
@@ -1900,17 +1994,17 @@ TYPED_TEST(QueryPlanTest, SetPropertiesFromMapWithCaching) {
 
   SymbolTable symbol_table;
   // MATCH (n) SET n += {new_prop1: n.prop1, new_prop2: n.prop2};
-  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto n = MakeScanAll(storage, symbol_table, "n");
   auto prop_new_prop1 = PROPERTY_PAIR(dba, "new_prop1");
   auto prop_new_prop2 = PROPERTY_PAIR(dba, "new_prop2");
   std::unordered_map<PropertyIx, Expression *> prop_map;
-  prop_map.emplace(this->storage.GetPropertyIx(prop_new_prop1.first), LITERAL(43));
-  prop_map.emplace(this->storage.GetPropertyIx(prop_new_prop2.first), LITERAL(44));
-  auto *rhs = this->storage.template Create<MapLiteral>(prop_map);
+  prop_map.emplace(storage.GetPropertyIx(prop_new_prop1.first), LITERAL(43));
+  prop_map.emplace(storage.GetPropertyIx(prop_new_prop2.first), LITERAL(44));
+  auto *rhs = storage.template Create<MapLiteral>(prop_map);
 
   auto op_type{plan::SetProperties::Op::UPDATE};
   auto set_op = std::make_shared<plan::SetProperties>(n.op_, n.sym_, rhs, op_type);
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   PullAll(*set_op, &context);
   dba.AdvanceCommand();
 
@@ -1924,25 +2018,25 @@ TYPED_TEST(QueryPlanTest, SetPropertiesFromMapWithCaching) {
   EXPECT_EQ(*new_properties, expected_properties);
 }
 
-TYPED_TEST(QueryPlanTest, SetLabelsOnNull) {
+TEST_F(QueryPlanTest, SetLabelsOnNull) {
   // OPTIONAL MATCH (n) SET n :label
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   auto label = dba.NameToLabel("label");
   std::vector<StorageLabelType> labels;
   labels.emplace_back(label);
   SymbolTable symbol_table;
-  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto n = MakeScanAll(storage, symbol_table, "n");
   auto optional = std::make_shared<plan::Optional>(nullptr, n.op_, std::vector<Symbol>{n.sym_});
   auto set_op = std::make_shared<plan::SetLabels>(optional, n.sym_, labels);
   EXPECT_EQ(0, CountIterable(dba.Vertices(memgraph::storage::View::OLD)));
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   EXPECT_EQ(1, PullAll(*set_op, &context));
 }
 
-TYPED_TEST(QueryPlanTest, RemovePropertyOnNull) {
+TEST_F(QueryPlanTest, RemovePropertyOnNull) {
   // REMOVE (Null).prop
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   SymbolTable symbol_table;
   auto prop = PROPERTY_PAIR(dba, "property");
@@ -1950,37 +2044,37 @@ TYPED_TEST(QueryPlanTest, RemovePropertyOnNull) {
   auto n_prop = PROPERTY_LOOKUP(dba, null, prop);
   auto once = std::make_shared<Once>();
   auto remove_op = std::make_shared<plan::RemoveProperty>(once, prop.second, n_prop);
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   EXPECT_EQ(1, PullAll(*remove_op, &context));
 }
 
-TYPED_TEST(QueryPlanTest, RemoveLabelsOnNull) {
+TEST_F(QueryPlanTest, RemoveLabelsOnNull) {
   // OPTIONAL MATCH (n) REMOVE n :label
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   auto label = dba.NameToLabel("label");
   std::vector<StorageLabelType> labels;
   labels.emplace_back(label);
   SymbolTable symbol_table;
-  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto n = MakeScanAll(storage, symbol_table, "n");
   auto optional = std::make_shared<plan::Optional>(nullptr, n.op_, std::vector<Symbol>{n.sym_});
   auto remove_op = std::make_shared<plan::RemoveLabels>(optional, n.sym_, labels);
   EXPECT_EQ(0, CountIterable(dba.Vertices(memgraph::storage::View::OLD)));
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   EXPECT_EQ(1, PullAll(*remove_op, &context));
 }
 
-TYPED_TEST(QueryPlanTest, DeleteSetProperty) {
+TEST_F(QueryPlanTest, DeleteSetProperty) {
   // MATCH (n) DELETE n SET n.property = 42 RETURN n
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   // Add a single vertex.
   dba.InsertVertex();
   dba.AdvanceCommand();
   EXPECT_EQ(1, CountIterable(dba.Vertices(memgraph::storage::View::OLD)));
   SymbolTable symbol_table;
-  auto n = MakeScanAll(this->storage, symbol_table, "n");
-  auto n_get = this->storage.template Create<Identifier>("n")->MapTo(n.sym_);
+  auto n = MakeScanAll(storage, symbol_table, "n");
+  auto n_get = storage.template Create<Identifier>("n")->MapTo(n.sym_);
   auto delete_op = std::make_shared<plan::Delete>(n.op_, std::vector<Expression *>{n_get}, false);
   auto prop = PROPERTY_PAIR(dba, "property");
   auto n_prop = PROPERTY_LOOKUP(dba, IDENT("n")->MapTo(n.sym_), prop);
@@ -1988,45 +2082,44 @@ TYPED_TEST(QueryPlanTest, DeleteSetProperty) {
   auto accumulate_op = std::make_shared<plan::Accumulate>(set_op, set_op->ModifiedSymbols(symbol_table), true);
 
   auto prop_lookup = PROPERTY_LOOKUP(dba, IDENT("n")->MapTo(n.sym_), prop);
-  auto n_p =
-      this->storage.template Create<NamedExpression>("n", prop_lookup)->MapTo(symbol_table.CreateSymbol("bla", true));
+  auto n_p = storage.template Create<NamedExpression>("n", prop_lookup)->MapTo(symbol_table.CreateSymbol("bla", true));
   auto produce = MakeProduce(accumulate_op, n_p);
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   ASSERT_THROW(CollectProduce(*produce, &context), QueryRuntimeException);
 }
 
-TYPED_TEST(QueryPlanTest, DeleteSetPropertiesFromMap) {
+TEST_F(QueryPlanTest, DeleteSetPropertiesFromMap) {
   // MATCH (n) DELETE n SET n = {property: 42} return n
   // MATCH (n) DELETE n SET n += {property: 42} return n
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   // Add a single vertex.
   dba.InsertVertex();
   dba.AdvanceCommand();
   EXPECT_EQ(1, CountIterable(dba.Vertices(memgraph::storage::View::OLD)));
   SymbolTable symbol_table;
-  auto n = MakeScanAll(this->storage, symbol_table, "n");
-  auto n_get = this->storage.template Create<Identifier>("n")->MapTo(n.sym_);
+  auto n = MakeScanAll(storage, symbol_table, "n");
+  auto n_get = storage.template Create<Identifier>("n")->MapTo(n.sym_);
   auto delete_op = std::make_shared<plan::Delete>(n.op_, std::vector<Expression *>{n_get}, false);
   auto prop = PROPERTY_PAIR(dba, "property");
   std::unordered_map<PropertyIx, Expression *> prop_map;
-  prop_map.emplace(this->storage.GetPropertyIx(prop.first), LITERAL(42));
-  auto *rhs = this->storage.template Create<MapLiteral>(prop_map);
+  prop_map.emplace(storage.GetPropertyIx(prop.first), LITERAL(42));
+  auto *rhs = storage.template Create<MapLiteral>(prop_map);
   for (auto op_type : {plan::SetProperties::Op::REPLACE, plan::SetProperties::Op::UPDATE}) {
     auto set_op = std::make_shared<plan::SetProperties>(delete_op, n.sym_, rhs, op_type);
     auto accumulate_op = std::make_shared<plan::Accumulate>(set_op, set_op->ModifiedSymbols(symbol_table), false);
     auto prop_lookup = PROPERTY_LOOKUP(dba, IDENT("n")->MapTo(n.sym_), prop);
     auto n_p =
-        this->storage.template Create<NamedExpression>("n", prop_lookup)->MapTo(symbol_table.CreateSymbol("bla", true));
+        storage.template Create<NamedExpression>("n", prop_lookup)->MapTo(symbol_table.CreateSymbol("bla", true));
     auto produce = MakeProduce(accumulate_op, n_p);
-    auto context = MakeContext(this->storage, symbol_table, &dba);
+    auto context = MakeContext(storage, symbol_table, &dba);
     ASSERT_THROW(CollectProduce(*produce, &context), QueryRuntimeException);
   }
 }
 
-TYPED_TEST(QueryPlanTest, DeleteSetPropertiesFrom) {
+TEST_F(QueryPlanTest, DeleteSetPropertiesFrom) {
   // MATCH (n) DELETE n SET n = n RETURN n
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   // Add a single vertex.
   {
@@ -2036,8 +2129,8 @@ TYPED_TEST(QueryPlanTest, DeleteSetPropertiesFrom) {
   dba.AdvanceCommand();
   EXPECT_EQ(1, CountIterable(dba.Vertices(memgraph::storage::View::OLD)));
   SymbolTable symbol_table;
-  auto n = MakeScanAll(this->storage, symbol_table, "n");
-  auto n_get = this->storage.template Create<Identifier>("n")->MapTo(n.sym_);
+  auto n = MakeScanAll(storage, symbol_table, "n");
+  auto n_get = storage.template Create<Identifier>("n")->MapTo(n.sym_);
   auto delete_op = std::make_shared<plan::Delete>(n.op_, std::vector<Expression *>{n_get}, false);
   auto *rhs = IDENT("n")->MapTo(n.sym_);
   auto prop = PROPERTY_PAIR(dba, "property");
@@ -2046,24 +2139,24 @@ TYPED_TEST(QueryPlanTest, DeleteSetPropertiesFrom) {
     auto accumulate_op = std::make_shared<plan::Accumulate>(set_op, set_op->ModifiedSymbols(symbol_table), false);
     auto prop_lookup = PROPERTY_LOOKUP(dba, IDENT("n")->MapTo(n.sym_), prop);
     auto n_p =
-        this->storage.template Create<NamedExpression>("n", prop_lookup)->MapTo(symbol_table.CreateSymbol("bla", true));
+        storage.template Create<NamedExpression>("n", prop_lookup)->MapTo(symbol_table.CreateSymbol("bla", true));
     auto produce = MakeProduce(accumulate_op, n_p);
-    auto context = MakeContext(this->storage, symbol_table, &dba);
+    auto context = MakeContext(storage, symbol_table, &dba);
     ASSERT_THROW(CollectProduce(*produce, &context), QueryRuntimeException);
   }
 }
 
-TYPED_TEST(QueryPlanTest, DeleteRemoveLabels) {
+TEST_F(QueryPlanTest, DeleteRemoveLabels) {
   // MATCH (n) DELETE n REMOVE n :label return n
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   // Add a single vertex.
   dba.InsertVertex();
   dba.AdvanceCommand();
   EXPECT_EQ(1, CountIterable(dba.Vertices(memgraph::storage::View::OLD)));
   SymbolTable symbol_table;
-  auto n = MakeScanAll(this->storage, symbol_table, "n");
-  auto n_get = this->storage.template Create<Identifier>("n")->MapTo(n.sym_);
+  auto n = MakeScanAll(storage, symbol_table, "n");
+  auto n_get = storage.template Create<Identifier>("n")->MapTo(n.sym_);
   auto delete_op = std::make_shared<plan::Delete>(n.op_, std::vector<Expression *>{n_get}, false);
   std::vector<StorageLabelType> labels{dba.NameToLabel("label")};
   auto rem_op = std::make_shared<plan::RemoveLabels>(delete_op, n.sym_, labels);
@@ -2071,24 +2164,23 @@ TYPED_TEST(QueryPlanTest, DeleteRemoveLabels) {
 
   auto prop = PROPERTY_PAIR(dba, "property");
   auto prop_lookup = PROPERTY_LOOKUP(dba, IDENT("n")->MapTo(n.sym_), prop);
-  auto n_p =
-      this->storage.template Create<NamedExpression>("n", prop_lookup)->MapTo(symbol_table.CreateSymbol("bla", true));
+  auto n_p = storage.template Create<NamedExpression>("n", prop_lookup)->MapTo(symbol_table.CreateSymbol("bla", true));
   auto produce = MakeProduce(accumulate_op, n_p);
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   ASSERT_THROW(CollectProduce(*produce, &context), QueryRuntimeException);
 }
 
-TYPED_TEST(QueryPlanTest, DeleteRemoveProperty) {
+TEST_F(QueryPlanTest, DeleteRemoveProperty) {
   // MATCH (n) DELETE n REMOVE n.property RETURN n
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   // Add a single vertex.
   dba.InsertVertex();
   dba.AdvanceCommand();
   EXPECT_EQ(1, CountIterable(dba.Vertices(memgraph::storage::View::OLD)));
   SymbolTable symbol_table;
-  auto n = MakeScanAll(this->storage, symbol_table, "n");
-  auto n_get = this->storage.template Create<Identifier>("n")->MapTo(n.sym_);
+  auto n = MakeScanAll(storage, symbol_table, "n");
+  auto n_get = storage.template Create<Identifier>("n")->MapTo(n.sym_);
   auto delete_op = std::make_shared<plan::Delete>(n.op_, std::vector<Expression *>{n_get}, false);
   auto prop = PROPERTY_PAIR(dba, "property");
   auto n_prop = PROPERTY_LOOKUP(dba, IDENT("n")->MapTo(n.sym_), prop);
@@ -2096,10 +2188,9 @@ TYPED_TEST(QueryPlanTest, DeleteRemoveProperty) {
   auto accumulate_op = std::make_shared<plan::Accumulate>(rem_op, rem_op->ModifiedSymbols(symbol_table), true);
 
   auto prop_lookup = PROPERTY_LOOKUP(dba, IDENT("n")->MapTo(n.sym_), prop);
-  auto n_p =
-      this->storage.template Create<NamedExpression>("n", prop_lookup)->MapTo(symbol_table.CreateSymbol("bla", true));
+  auto n_p = storage.template Create<NamedExpression>("n", prop_lookup)->MapTo(symbol_table.CreateSymbol("bla", true));
   auto produce = MakeProduce(accumulate_op, n_p);
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   ASSERT_THROW(CollectProduce(*produce, &context), QueryRuntimeException);
 }
 
@@ -2107,10 +2198,9 @@ TYPED_TEST(QueryPlanTest, DeleteRemoveProperty) {
 ////     FINE GRAINED AUTHORIZATION      /////
 //////////////////////////////////////////////
 #ifdef MG_ENTERPRISE
-template <typename StorageType>
-class UpdatePropertiesWithAuthFixture : public QueryPlanTest<StorageType> {
+class UpdatePropertiesWithAuthFixture : public QueryPlanTest {
  protected:
-  std::unique_ptr<memgraph::storage::Storage::Accessor> storage_dba{this->db->Access(memgraph::storage::WRITE)};
+  std::unique_ptr<memgraph::storage::Storage::Accessor> storage_dba{db->Access(memgraph::storage::WRITE)};
   memgraph::query::DbAccessor dba{storage_dba.get()};
   SymbolTable symbol_table;
 
@@ -2150,7 +2240,7 @@ class UpdatePropertiesWithAuthFixture : public QueryPlanTest<StorageType> {
 
   void ExecuteSetPropertyOnVertex(memgraph::auth::User user, int new_property_value) {
     // MATCH (n) SET n.prop = 2
-    auto scan_all = MakeScanAll(this->storage, symbol_table, "n");
+    auto scan_all = MakeScanAll(storage, symbol_table, "n");
 
     auto literal = LITERAL(new_property_value);
     auto n_p = PROPERTY_LOOKUP(dba, IDENT("n")->MapTo(scan_all.sym_), entity_prop);
@@ -2162,7 +2252,7 @@ class UpdatePropertiesWithAuthFixture : public QueryPlanTest<StorageType> {
     auto produce = MakeProduce(set_property, output);
 
     memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
-    auto context = MakeContextWithFineGrainedChecker(this->storage, symbol_table, &dba, &auth_checker);
+    auto context = MakeContextWithFineGrainedChecker(storage, symbol_table, &dba, &auth_checker);
 
     PullAll(*produce, &context);
     dba.AdvanceCommand();
@@ -2170,8 +2260,8 @@ class UpdatePropertiesWithAuthFixture : public QueryPlanTest<StorageType> {
 
   void ExecuteSetPropertyOnEdge(memgraph::auth::User user, int new_property_value) {
     // MATCH (n)-[r]->(m) SET r.prop = 2
-    auto scan_all = MakeScanAll(this->storage, symbol_table, "n");
-    auto expand = MakeExpand(this->storage,
+    auto scan_all = MakeScanAll(storage, symbol_table, "n");
+    auto expand = MakeExpand(storage,
                              symbol_table,
                              scan_all.op_,
                              scan_all.sym_,
@@ -2187,7 +2277,7 @@ class UpdatePropertiesWithAuthFixture : public QueryPlanTest<StorageType> {
     auto set_property = std::make_shared<plan::SetProperty>(expand.op_, entity_prop, n_p, literal);
 
     memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
-    auto context = MakeContextWithFineGrainedChecker(this->storage, symbol_table, &dba, &auth_checker);
+    auto context = MakeContextWithFineGrainedChecker(storage, symbol_table, &dba, &auth_checker);
 
     PullAll(*set_property, &context);
     dba.AdvanceCommand();
@@ -2195,12 +2285,12 @@ class UpdatePropertiesWithAuthFixture : public QueryPlanTest<StorageType> {
 
   void ExecuteSetPropertiesOnVertex(memgraph::auth::User user, int new_property_value) {
     // MATCH (n) SET n = {prop: 2};
-    auto scan_all = MakeScanAll(this->storage, symbol_table, "n");
+    auto scan_all = MakeScanAll(storage, symbol_table, "n");
 
     auto prop = PROPERTY_PAIR(dba, entity_prop_name);
     std::unordered_map<PropertyIx, Expression *> prop_map;
-    prop_map.emplace(this->storage.GetPropertyIx(prop.first), LITERAL(new_property_value));
-    auto *rhs = this->storage.template Create<MapLiteral>(prop_map);
+    prop_map.emplace(storage.GetPropertyIx(prop.first), LITERAL(new_property_value));
+    auto *rhs = storage.template Create<MapLiteral>(prop_map);
     auto set_properties =
         std::make_shared<plan::SetProperties>(scan_all.op_, scan_all.sym_, rhs, plan::SetProperties::Op::UPDATE);
 
@@ -2209,7 +2299,7 @@ class UpdatePropertiesWithAuthFixture : public QueryPlanTest<StorageType> {
     auto produce = MakeProduce(set_properties, output);
 
     memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
-    auto context = MakeContextWithFineGrainedChecker(this->storage, symbol_table, &dba, &auth_checker);
+    auto context = MakeContextWithFineGrainedChecker(storage, symbol_table, &dba, &auth_checker);
 
     PullAll(*produce, &context);
     dba.AdvanceCommand();
@@ -2218,12 +2308,12 @@ class UpdatePropertiesWithAuthFixture : public QueryPlanTest<StorageType> {
   void ExecuteReplacePropertiesOnVertex(memgraph::auth::User user, std::string const &prop_name,
                                         int new_property_value) {
     // MATCH (n) SET n = {<prop_name>: <value>};
-    auto scan_all = MakeScanAll(this->storage, symbol_table, "n");
+    auto scan_all = MakeScanAll(storage, symbol_table, "n");
 
     auto prop = PROPERTY_PAIR(dba, prop_name);
     std::unordered_map<PropertyIx, Expression *> prop_map;
-    prop_map.emplace(this->storage.GetPropertyIx(prop.first), LITERAL(new_property_value));
-    auto *rhs = this->storage.template Create<MapLiteral>(prop_map);
+    prop_map.emplace(storage.GetPropertyIx(prop.first), LITERAL(new_property_value));
+    auto *rhs = storage.template Create<MapLiteral>(prop_map);
     auto set_properties =
         std::make_shared<plan::SetProperties>(scan_all.op_, scan_all.sym_, rhs, plan::SetProperties::Op::REPLACE);
 
@@ -2232,7 +2322,7 @@ class UpdatePropertiesWithAuthFixture : public QueryPlanTest<StorageType> {
     auto produce = MakeProduce(set_properties, output);
 
     memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
-    auto context = MakeContextWithFineGrainedChecker(this->storage, symbol_table, &dba, &auth_checker);
+    auto context = MakeContextWithFineGrainedChecker(storage, symbol_table, &dba, &auth_checker);
 
     PullAll(*produce, &context);
     dba.AdvanceCommand();
@@ -2240,8 +2330,8 @@ class UpdatePropertiesWithAuthFixture : public QueryPlanTest<StorageType> {
 
   void ExecuteSetPropertiesOnEdge(memgraph::auth::User user, int new_property_value) {
     // MATCH (n)-[r]->(m) SET r = {prop: 2};
-    auto scan_all = MakeScanAll(this->storage, symbol_table, "n");
-    auto expand = MakeExpand(this->storage,
+    auto scan_all = MakeScanAll(storage, symbol_table, "n");
+    auto expand = MakeExpand(storage,
                              symbol_table,
                              scan_all.op_,
                              scan_all.sym_,
@@ -2254,8 +2344,8 @@ class UpdatePropertiesWithAuthFixture : public QueryPlanTest<StorageType> {
 
     auto prop = PROPERTY_PAIR(dba, entity_prop_name);
     std::unordered_map<PropertyIx, Expression *> prop_map;
-    prop_map.emplace(this->storage.GetPropertyIx(prop.first), LITERAL(new_property_value));
-    auto *rhs = this->storage.template Create<MapLiteral>(prop_map);
+    prop_map.emplace(storage.GetPropertyIx(prop.first), LITERAL(new_property_value));
+    auto *rhs = storage.template Create<MapLiteral>(prop_map);
     auto set_properties =
         std::make_shared<plan::SetProperties>(expand.op_, expand.edge_sym_, rhs, plan::SetProperties::Op::UPDATE);
 
@@ -2264,7 +2354,7 @@ class UpdatePropertiesWithAuthFixture : public QueryPlanTest<StorageType> {
     auto produce = MakeProduce(set_properties, output);
 
     memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
-    auto context = MakeContextWithFineGrainedChecker(this->storage, symbol_table, &dba, &auth_checker);
+    auto context = MakeContextWithFineGrainedChecker(storage, symbol_table, &dba, &auth_checker);
 
     PullAll(*produce, &context);
     dba.AdvanceCommand();
@@ -2272,7 +2362,7 @@ class UpdatePropertiesWithAuthFixture : public QueryPlanTest<StorageType> {
 
   void ExecuteRemovePropertyOnVertex(memgraph::auth::User user) {
     // MATCH (n) REMOVE n.prop
-    auto scan_all = MakeScanAll(this->storage, symbol_table, "n");
+    auto scan_all = MakeScanAll(storage, symbol_table, "n");
 
     auto n_p = PROPERTY_LOOKUP(dba, IDENT("n")->MapTo(scan_all.sym_), entity_prop);
     auto remove_property = std::make_shared<plan::RemoveProperty>(scan_all.op_, entity_prop, n_p);
@@ -2283,7 +2373,7 @@ class UpdatePropertiesWithAuthFixture : public QueryPlanTest<StorageType> {
     auto produce = MakeProduce(remove_property, output);
 
     memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
-    auto context = MakeContextWithFineGrainedChecker(this->storage, symbol_table, &dba, &auth_checker);
+    auto context = MakeContextWithFineGrainedChecker(storage, symbol_table, &dba, &auth_checker);
 
     PullAll(*produce, &context);
     dba.AdvanceCommand();
@@ -2291,8 +2381,8 @@ class UpdatePropertiesWithAuthFixture : public QueryPlanTest<StorageType> {
 
   void ExecuteRemovePropertyOnEdge(memgraph::auth::User user) {
     // MATCH (n)-[r]->(m) REMOVE r.prop
-    auto scan_all = MakeScanAll(this->storage, symbol_table, "n");
-    auto expand = MakeExpand(this->storage,
+    auto scan_all = MakeScanAll(storage, symbol_table, "n");
+    auto expand = MakeExpand(storage,
                              symbol_table,
                              scan_all.op_,
                              scan_all.sym_,
@@ -2307,37 +2397,35 @@ class UpdatePropertiesWithAuthFixture : public QueryPlanTest<StorageType> {
     auto remove_property = std::make_shared<plan::RemoveProperty>(expand.op_, entity_prop, n_p);
 
     memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
-    auto context = MakeContextWithFineGrainedChecker(this->storage, symbol_table, &dba, &auth_checker);
+    auto context = MakeContextWithFineGrainedChecker(storage, symbol_table, &dba, &auth_checker);
 
     PullAll(*remove_property, &context);
     dba.AdvanceCommand();
   };
 };
 
-TYPED_TEST_SUITE(UpdatePropertiesWithAuthFixture, StorageTypes);
-
-TYPED_TEST(UpdatePropertiesWithAuthFixture, SetPropertyWithAuthChecker) {
+TEST_F(UpdatePropertiesWithAuthFixture, SetPropertyWithAuthChecker) {
   // Add a single vertex
-  auto v = this->dba.InsertVertex();
-  ASSERT_TRUE(v.AddLabel(this->vertex_label).has_value());
-  ASSERT_TRUE(v.SetProperty(this->entity_prop, this->entity_prop_value).has_value());
-  this->dba.AdvanceCommand();
+  auto v = dba.InsertVertex();
+  ASSERT_TRUE(v.AddLabel(vertex_label).has_value());
+  ASSERT_TRUE(v.SetProperty(entity_prop, entity_prop_value).has_value());
+  dba.AdvanceCommand();
 
-  EXPECT_EQ(1, CountIterable(this->dba.Vertices(memgraph::storage::View::OLD)));
+  EXPECT_EQ(1, CountIterable(dba.Vertices(memgraph::storage::View::OLD)));
 
   auto test_hypothesis = [&](int expected_property_value) {
-    auto vertex = *this->dba.Vertices(memgraph::storage::View::NEW).begin();
+    auto vertex = *dba.Vertices(memgraph::storage::View::NEW).begin();
     auto maybe_properties = vertex.Properties(memgraph::storage::View::NEW);
     ASSERT_TRUE(maybe_properties.has_value());
     const auto &properties = *maybe_properties;
     EXPECT_EQ(properties.size(), 1);
-    auto maybe_prop = vertex.GetProperty(memgraph::storage::View::NEW, this->entity_prop);
+    auto maybe_prop = vertex.GetProperty(memgraph::storage::View::NEW, entity_prop);
     ASSERT_TRUE(maybe_prop.has_value());
     ASSERT_EQ(maybe_prop->ValueInt(), expected_property_value);
   };
 
   auto test_remove_hypothesis = [&](int properties_size) {
-    auto vertex = *this->dba.Vertices(memgraph::storage::View::NEW).begin();
+    auto vertex = *dba.Vertices(memgraph::storage::View::NEW).begin();
     auto maybe_properties = vertex.Properties(memgraph::storage::View::NEW);
     ASSERT_TRUE(maybe_properties.has_value());
     const auto &properties = *maybe_properties;
@@ -2346,233 +2434,233 @@ TYPED_TEST(UpdatePropertiesWithAuthFixture, SetPropertyWithAuthChecker) {
 
   {
     auto user = memgraph::auth::User{"denied_global"};
-    this->GrantAllPropertyAccess(user);
+    GrantAllPropertyAccess(user);
 
     user.fine_grained_access_handler().label_permissions().DenyGlobal(memgraph::auth::kAllLabelPermissions);
 
-    this->SetVertexProperty(v);
-    this->ExecuteSetPropertyOnVertex(user, 2);
+    SetVertexProperty(v);
+    ExecuteSetPropertyOnVertex(user, 2);
     test_hypothesis(1);
 
-    this->SetVertexProperty(v);
-    this->ExecuteSetPropertiesOnVertex(user, 2);
+    SetVertexProperty(v);
+    ExecuteSetPropertiesOnVertex(user, 2);
     test_hypothesis(1);
 
-    this->SetVertexProperty(v);
-    this->ExecuteRemovePropertyOnVertex(user);
+    SetVertexProperty(v);
+    ExecuteRemovePropertyOnVertex(user);
     test_remove_hypothesis(1);
   }
 
   {
     auto user = memgraph::auth::User{"denied_label"};
-    this->GrantAllPropertyAccess(user);
+    GrantAllPropertyAccess(user);
 
-    user.fine_grained_access_handler().label_permissions().Deny({this->vertex_label_name},
+    user.fine_grained_access_handler().label_permissions().Deny({vertex_label_name},
                                                                 memgraph::auth::kAllLabelPermissions);
 
-    this->SetVertexProperty(v);
-    this->ExecuteSetPropertyOnVertex(user, 2);
+    SetVertexProperty(v);
+    ExecuteSetPropertyOnVertex(user, 2);
     test_hypothesis(1);
 
-    this->SetVertexProperty(v);
-    this->ExecuteSetPropertiesOnVertex(user, 2);
+    SetVertexProperty(v);
+    ExecuteSetPropertiesOnVertex(user, 2);
     test_hypothesis(1);
 
-    this->SetVertexProperty(v);
-    this->ExecuteRemovePropertyOnVertex(user);
+    SetVertexProperty(v);
+    ExecuteRemovePropertyOnVertex(user);
     test_remove_hypothesis(1);
   }
 
   {
     auto user = memgraph::auth::User{"granted_global"};
-    this->GrantAllPropertyAccess(user);
+    GrantAllPropertyAccess(user);
 
     user.fine_grained_access_handler().label_permissions().GrantGlobal(
         static_cast<memgraph::auth::FineGrainedPermission>(memgraph::auth::kVertexLabelUpdatePermissions |
                                                            memgraph::auth::FineGrainedPermission::READ));
 
-    this->SetVertexProperty(v);
-    this->ExecuteSetPropertyOnVertex(user, 2);
+    SetVertexProperty(v);
+    ExecuteSetPropertyOnVertex(user, 2);
     test_hypothesis(2);
 
-    this->SetVertexProperty(v);
-    this->ExecuteSetPropertiesOnVertex(user, 2);
+    SetVertexProperty(v);
+    ExecuteSetPropertiesOnVertex(user, 2);
     test_hypothesis(2);
 
-    this->SetVertexProperty(v);
-    this->ExecuteRemovePropertyOnVertex(user);
+    SetVertexProperty(v);
+    ExecuteRemovePropertyOnVertex(user);
     test_remove_hypothesis(0);
   }
 
   {
     auto user = memgraph::auth::User{"granted_label"};
-    this->GrantAllPropertyAccess(user);
+    GrantAllPropertyAccess(user);
 
     user.fine_grained_access_handler().label_permissions().Grant(
-        {this->vertex_label_name},
+        {vertex_label_name},
         static_cast<memgraph::auth::FineGrainedPermission>(memgraph::auth::kVertexLabelUpdatePermissions |
                                                            memgraph::auth::FineGrainedPermission::READ));
 
-    this->SetVertexProperty(v);
-    this->ExecuteSetPropertyOnVertex(user, 2);
+    SetVertexProperty(v);
+    ExecuteSetPropertyOnVertex(user, 2);
     test_hypothesis(2);
 
-    this->SetVertexProperty(v);
-    this->ExecuteSetPropertiesOnVertex(user, 2);
+    SetVertexProperty(v);
+    ExecuteSetPropertiesOnVertex(user, 2);
     test_hypothesis(2);
 
-    this->SetVertexProperty(v);
-    this->ExecuteRemovePropertyOnVertex(user);
+    SetVertexProperty(v);
+    ExecuteRemovePropertyOnVertex(user);
     test_remove_hypothesis(0);
   }
 
   {
     auto user = memgraph::auth::User{"granted_read_label"};
-    this->GrantAllPropertyAccess(user);
+    GrantAllPropertyAccess(user);
 
-    user.fine_grained_access_handler().label_permissions().Grant({this->vertex_label_name},
+    user.fine_grained_access_handler().label_permissions().Grant({vertex_label_name},
                                                                  memgraph::auth::FineGrainedPermission::READ);
 
-    this->SetVertexProperty(v);
-    ASSERT_THROW(this->ExecuteSetPropertyOnVertex(user, 2), QueryRuntimeException);
+    SetVertexProperty(v);
+    ASSERT_THROW(ExecuteSetPropertyOnVertex(user, 2), QueryRuntimeException);
     test_hypothesis(1);
 
-    this->SetVertexProperty(v);
-    ASSERT_THROW(this->ExecuteSetPropertiesOnVertex(user, 2), QueryRuntimeException);
+    SetVertexProperty(v);
+    ASSERT_THROW(ExecuteSetPropertiesOnVertex(user, 2), QueryRuntimeException);
     test_hypothesis(1);
 
-    this->SetVertexProperty(v);
-    ASSERT_THROW(this->ExecuteRemovePropertyOnVertex(user), QueryRuntimeException);
+    SetVertexProperty(v);
+    ASSERT_THROW(ExecuteRemovePropertyOnVertex(user), QueryRuntimeException);
     test_remove_hypothesis(1);
   }
 
   {
     auto user = memgraph::auth::User{"granted_read_global"};
-    this->GrantAllPropertyAccess(user);
+    GrantAllPropertyAccess(user);
 
     user.fine_grained_access_handler().label_permissions().GrantGlobal(memgraph::auth::FineGrainedPermission::READ);
 
-    this->SetVertexProperty(v);
-    ASSERT_THROW(this->ExecuteSetPropertyOnVertex(user, 2), QueryRuntimeException);
+    SetVertexProperty(v);
+    ASSERT_THROW(ExecuteSetPropertyOnVertex(user, 2), QueryRuntimeException);
     test_hypothesis(1);
 
-    this->SetVertexProperty(v);
-    ASSERT_THROW(this->ExecuteSetPropertiesOnVertex(user, 2), QueryRuntimeException);
+    SetVertexProperty(v);
+    ASSERT_THROW(ExecuteSetPropertiesOnVertex(user, 2), QueryRuntimeException);
     test_hypothesis(1);
 
-    this->SetVertexProperty(v);
-    ASSERT_THROW(this->ExecuteRemovePropertyOnVertex(user), QueryRuntimeException);
+    SetVertexProperty(v);
+    ASSERT_THROW(ExecuteRemovePropertyOnVertex(user), QueryRuntimeException);
     test_remove_hypothesis(1);
   }
 
   {
     auto user = memgraph::auth::User{"granted_update_label_denied_read_global"};
-    this->GrantAllPropertyAccess(user);
+    GrantAllPropertyAccess(user);
 
     user.fine_grained_access_handler().label_permissions().Grant(
-        {this->vertex_label_name},
+        {vertex_label_name},
         static_cast<memgraph::auth::FineGrainedPermission>(memgraph::auth::kVertexLabelUpdatePermissions |
                                                            memgraph::auth::FineGrainedPermission::READ));
     user.fine_grained_access_handler().label_permissions().DenyGlobal(memgraph::auth::kAllLabelPermissions);
 
-    this->SetVertexProperty(v);
-    this->ExecuteSetPropertyOnVertex(user, 2);
+    SetVertexProperty(v);
+    ExecuteSetPropertyOnVertex(user, 2);
     test_hypothesis(2);
 
-    this->SetVertexProperty(v);
-    this->ExecuteSetPropertiesOnVertex(user, 2);
+    SetVertexProperty(v);
+    ExecuteSetPropertiesOnVertex(user, 2);
     test_hypothesis(2);
 
-    this->SetVertexProperty(v);
-    this->ExecuteRemovePropertyOnVertex(user);
+    SetVertexProperty(v);
+    ExecuteRemovePropertyOnVertex(user);
     test_remove_hypothesis(0);
   }
 
   {
     auto user = memgraph::auth::User{"granted_update_global_denied_read_label"};
-    this->GrantAllPropertyAccess(user);
+    GrantAllPropertyAccess(user);
 
-    user.fine_grained_access_handler().label_permissions().Deny({this->vertex_label_name},
+    user.fine_grained_access_handler().label_permissions().Deny({vertex_label_name},
                                                                 memgraph::auth::kAllLabelPermissions);
     user.fine_grained_access_handler().label_permissions().GrantGlobal(
         static_cast<memgraph::auth::FineGrainedPermission>(memgraph::auth::kVertexLabelUpdatePermissions |
                                                            memgraph::auth::FineGrainedPermission::READ));
 
-    this->SetVertexProperty(v);
-    this->ExecuteSetPropertyOnVertex(user, 2);
+    SetVertexProperty(v);
+    ExecuteSetPropertyOnVertex(user, 2);
     test_hypothesis(1);
 
-    this->SetVertexProperty(v);
-    this->ExecuteSetPropertiesOnVertex(user, 2);
+    SetVertexProperty(v);
+    ExecuteSetPropertiesOnVertex(user, 2);
     test_hypothesis(1);
 
-    this->SetVertexProperty(v);
-    this->ExecuteRemovePropertyOnVertex(user);
+    SetVertexProperty(v);
+    ExecuteRemovePropertyOnVertex(user);
     test_remove_hypothesis(1);
   }
 
   {
     auto user = memgraph::auth::User{"granted_create_delete_label_denied_read_global"};
-    this->GrantAllPropertyAccess(user);
+    GrantAllPropertyAccess(user);
 
-    user.fine_grained_access_handler().label_permissions().Grant({this->vertex_label_name},
+    user.fine_grained_access_handler().label_permissions().Grant({vertex_label_name},
                                                                  memgraph::auth::kAllLabelPermissions);
     user.fine_grained_access_handler().label_permissions().DenyGlobal(memgraph::auth::kAllLabelPermissions);
 
-    this->SetVertexProperty(v);
-    this->ExecuteSetPropertyOnVertex(user, 2);
+    SetVertexProperty(v);
+    ExecuteSetPropertyOnVertex(user, 2);
     test_hypothesis(2);
 
-    this->SetVertexProperty(v);
-    this->ExecuteSetPropertiesOnVertex(user, 2);
+    SetVertexProperty(v);
+    ExecuteSetPropertiesOnVertex(user, 2);
     test_hypothesis(2);
 
-    this->SetVertexProperty(v);
-    this->ExecuteRemovePropertyOnVertex(user);
+    SetVertexProperty(v);
+    ExecuteRemovePropertyOnVertex(user);
     test_remove_hypothesis(0);
   }
 
   {
     auto user = memgraph::auth::User{"granted_create_delete_global_denied_read_label"};
-    this->GrantAllPropertyAccess(user);
+    GrantAllPropertyAccess(user);
 
-    user.fine_grained_access_handler().label_permissions().Deny({this->vertex_label_name},
+    user.fine_grained_access_handler().label_permissions().Deny({vertex_label_name},
                                                                 memgraph::auth::kAllLabelPermissions);
     user.fine_grained_access_handler().label_permissions().GrantGlobal(memgraph::auth::kAllLabelPermissions);
 
-    this->SetVertexProperty(v);
-    this->ExecuteSetPropertyOnVertex(user, 2);
+    SetVertexProperty(v);
+    ExecuteSetPropertyOnVertex(user, 2);
     test_hypothesis(1);
 
-    this->SetVertexProperty(v);
-    this->ExecuteSetPropertiesOnVertex(user, 2);
+    SetVertexProperty(v);
+    ExecuteSetPropertiesOnVertex(user, 2);
     test_hypothesis(1);
 
-    this->SetVertexProperty(v);
-    this->ExecuteRemovePropertyOnVertex(user);
+    SetVertexProperty(v);
+    ExecuteRemovePropertyOnVertex(user);
     test_remove_hypothesis(1);
   }
 }
 
-TYPED_TEST(UpdatePropertiesWithAuthFixture, SetPropertyExpandWithAuthChecker) {
+TEST_F(UpdatePropertiesWithAuthFixture, SetPropertyExpandWithAuthChecker) {
   // Add a single vertex
-  auto v1 = this->dba.InsertVertex();
-  ASSERT_TRUE(v1.AddLabel(this->label_1).has_value());
+  auto v1 = dba.InsertVertex();
+  ASSERT_TRUE(v1.AddLabel(label_1).has_value());
 
-  auto v2 = this->dba.InsertVertex();
-  ASSERT_TRUE(v2.AddLabel(this->label_2).has_value());
+  auto v2 = dba.InsertVertex();
+  ASSERT_TRUE(v2.AddLabel(label_2).has_value());
 
   auto edge_type_name = "edge_type";
-  auto edge_type_id = this->dba.NameToEdgeType(edge_type_name);
-  auto edge = this->dba.InsertEdge(&v1, &v2, edge_type_id);
+  auto edge_type_id = dba.NameToEdgeType(edge_type_name);
+  auto edge = dba.InsertEdge(&v1, &v2, edge_type_id);
   ASSERT_TRUE(edge.has_value());
-  ASSERT_TRUE(edge->SetProperty(this->entity_prop, this->entity_prop_value).has_value());
-  this->dba.AdvanceCommand();
+  ASSERT_TRUE(edge->SetProperty(entity_prop, entity_prop_value).has_value());
+  dba.AdvanceCommand();
 
-  EXPECT_EQ(2, CountIterable(this->dba.Vertices(memgraph::storage::View::OLD)));
+  EXPECT_EQ(2, CountIterable(dba.Vertices(memgraph::storage::View::OLD)));
 
   auto test_hypothesis = [&](int expected_property_value) {
-    for (auto vertex : this->dba.Vertices(memgraph::storage::View::NEW)) {
+    for (auto vertex : dba.Vertices(memgraph::storage::View::NEW)) {
       if (vertex.OutEdges(memgraph::storage::View::NEW).has_value()) {
         auto maybe_edges = vertex.OutEdges(memgraph::storage::View::NEW);
         for (auto edge : maybe_edges->edges) {
@@ -2581,7 +2669,7 @@ TYPED_TEST(UpdatePropertiesWithAuthFixture, SetPropertyExpandWithAuthChecker) {
           ASSERT_TRUE(maybe_properties.has_value());
           const auto &properties = *maybe_properties;
           EXPECT_EQ(properties.size(), 1);
-          auto maybe_prop = edge.GetProperty(memgraph::storage::View::NEW, this->entity_prop);
+          auto maybe_prop = edge.GetProperty(memgraph::storage::View::NEW, entity_prop);
           ASSERT_TRUE(maybe_prop.has_value());
           ASSERT_EQ(maybe_prop->ValueInt(), expected_property_value);
         }
@@ -2590,7 +2678,7 @@ TYPED_TEST(UpdatePropertiesWithAuthFixture, SetPropertyExpandWithAuthChecker) {
   };
 
   auto test_remove_hypothesis = [&](int properties_size) {
-    for (auto vertex : this->dba.Vertices(memgraph::storage::View::NEW)) {
+    for (auto vertex : dba.Vertices(memgraph::storage::View::NEW)) {
       if (vertex.OutEdges(memgraph::storage::View::NEW).has_value()) {
         auto maybe_edges = vertex.OutEdges(memgraph::storage::View::NEW);
         for (auto edge : maybe_edges->edges) {
@@ -2606,70 +2694,70 @@ TYPED_TEST(UpdatePropertiesWithAuthFixture, SetPropertyExpandWithAuthChecker) {
 
   {
     auto user = memgraph::auth::User{"denied_global"};
-    this->GrantAllPropertyAccess(user);
+    GrantAllPropertyAccess(user);
 
     user.fine_grained_access_handler().label_permissions().GrantGlobal(memgraph::auth::FineGrainedPermission::READ);
     user.fine_grained_access_handler().edge_type_permissions().DenyGlobal(memgraph::auth::kAllEdgeTypePermissions);
 
-    this->SetEdgeProperty(edge.value());
-    this->ExecuteSetPropertyOnEdge(user, 2);
+    SetEdgeProperty(edge.value());
+    ExecuteSetPropertyOnEdge(user, 2);
     test_hypothesis(1);
 
-    this->SetEdgeProperty(edge.value());
-    this->ExecuteSetPropertiesOnEdge(user, 2);
+    SetEdgeProperty(edge.value());
+    ExecuteSetPropertiesOnEdge(user, 2);
     test_hypothesis(1);
 
-    this->SetEdgeProperty(edge.value());
-    this->ExecuteRemovePropertyOnEdge(user);
+    SetEdgeProperty(edge.value());
+    ExecuteRemovePropertyOnEdge(user);
     test_remove_hypothesis(1);
   }
 
   {
     auto user = memgraph::auth::User{"denied_edge_type"};
-    this->GrantAllPropertyAccess(user);
+    GrantAllPropertyAccess(user);
 
     user.fine_grained_access_handler().label_permissions().GrantGlobal(memgraph::auth::FineGrainedPermission::READ);
     user.fine_grained_access_handler().edge_type_permissions().Deny({edge_type_name},
                                                                     memgraph::auth::kAllEdgeTypePermissions);
 
-    this->SetEdgeProperty(edge.value());
-    this->ExecuteSetPropertyOnEdge(user, 2);
+    SetEdgeProperty(edge.value());
+    ExecuteSetPropertyOnEdge(user, 2);
     test_hypothesis(1);
 
-    this->SetEdgeProperty(edge.value());
-    this->ExecuteSetPropertiesOnEdge(user, 2);
+    SetEdgeProperty(edge.value());
+    ExecuteSetPropertiesOnEdge(user, 2);
     test_hypothesis(1);
 
-    this->SetEdgeProperty(edge.value());
-    this->ExecuteRemovePropertyOnEdge(user);
+    SetEdgeProperty(edge.value());
+    ExecuteRemovePropertyOnEdge(user);
     test_remove_hypothesis(1);
   }
 
   {
     auto user = memgraph::auth::User{"granted_global"};
-    this->GrantAllPropertyAccess(user);
+    GrantAllPropertyAccess(user);
 
     user.fine_grained_access_handler().label_permissions().GrantGlobal(memgraph::auth::FineGrainedPermission::READ);
     user.fine_grained_access_handler().edge_type_permissions().GrantGlobal(
         static_cast<memgraph::auth::FineGrainedPermission>(memgraph::auth::kVertexLabelUpdatePermissions |
                                                            memgraph::auth::FineGrainedPermission::READ));
 
-    this->SetEdgeProperty(edge.value());
-    this->ExecuteSetPropertyOnEdge(user, 2);
+    SetEdgeProperty(edge.value());
+    ExecuteSetPropertyOnEdge(user, 2);
     test_hypothesis(2);
 
-    this->SetEdgeProperty(edge.value());
-    this->ExecuteSetPropertiesOnEdge(user, 2);
+    SetEdgeProperty(edge.value());
+    ExecuteSetPropertiesOnEdge(user, 2);
     test_hypothesis(2);
 
-    this->SetEdgeProperty(edge.value());
-    this->ExecuteRemovePropertyOnEdge(user);
+    SetEdgeProperty(edge.value());
+    ExecuteRemovePropertyOnEdge(user);
     test_remove_hypothesis(0);
   }
 
   {
     auto user = memgraph::auth::User{"granted_edge_type"};
-    this->GrantAllPropertyAccess(user);
+    GrantAllPropertyAccess(user);
 
     user.fine_grained_access_handler().label_permissions().GrantGlobal(memgraph::auth::FineGrainedPermission::READ);
     user.fine_grained_access_handler().edge_type_permissions().Grant(
@@ -2677,22 +2765,22 @@ TYPED_TEST(UpdatePropertiesWithAuthFixture, SetPropertyExpandWithAuthChecker) {
         static_cast<memgraph::auth::FineGrainedPermission>(memgraph::auth::kVertexLabelUpdatePermissions |
                                                            memgraph::auth::FineGrainedPermission::READ));
 
-    this->SetEdgeProperty(edge.value());
-    this->ExecuteSetPropertyOnEdge(user, 2);
+    SetEdgeProperty(edge.value());
+    ExecuteSetPropertyOnEdge(user, 2);
     test_hypothesis(2);
 
-    this->SetEdgeProperty(edge.value());
-    this->ExecuteSetPropertiesOnEdge(user, 2);
+    SetEdgeProperty(edge.value());
+    ExecuteSetPropertiesOnEdge(user, 2);
     test_hypothesis(2);
 
-    this->SetEdgeProperty(edge.value());
-    this->ExecuteRemovePropertyOnEdge(user);
+    SetEdgeProperty(edge.value());
+    ExecuteRemovePropertyOnEdge(user);
     test_remove_hypothesis(0);
   }
 
   {
     auto user = memgraph::auth::User{"granted_update_edge_type_denied_read_global"};
-    this->GrantAllPropertyAccess(user);
+    GrantAllPropertyAccess(user);
 
     user.fine_grained_access_handler().label_permissions().GrantGlobal(memgraph::auth::FineGrainedPermission::READ);
     user.fine_grained_access_handler().edge_type_permissions().Grant(
@@ -2701,63 +2789,63 @@ TYPED_TEST(UpdatePropertiesWithAuthFixture, SetPropertyExpandWithAuthChecker) {
                                                            memgraph::auth::FineGrainedPermission::READ));
     user.fine_grained_access_handler().edge_type_permissions().DenyGlobal(memgraph::auth::kAllEdgeTypePermissions);
 
-    this->SetEdgeProperty(edge.value());
-    this->ExecuteSetPropertyOnEdge(user, 2);
+    SetEdgeProperty(edge.value());
+    ExecuteSetPropertyOnEdge(user, 2);
     test_hypothesis(2);
 
-    this->SetEdgeProperty(edge.value());
-    this->ExecuteSetPropertiesOnEdge(user, 2);
+    SetEdgeProperty(edge.value());
+    ExecuteSetPropertiesOnEdge(user, 2);
     test_hypothesis(2);
 
-    this->SetEdgeProperty(edge.value());
-    this->ExecuteRemovePropertyOnEdge(user);
+    SetEdgeProperty(edge.value());
+    ExecuteRemovePropertyOnEdge(user);
     test_remove_hypothesis(0);
   }
 
   {
     auto user = memgraph::auth::User{"granted_read_edge_type"};
-    this->GrantAllPropertyAccess(user);
+    GrantAllPropertyAccess(user);
 
     user.fine_grained_access_handler().label_permissions().GrantGlobal(memgraph::auth::FineGrainedPermission::READ);
     user.fine_grained_access_handler().edge_type_permissions().Grant({edge_type_name},
                                                                      memgraph::auth::FineGrainedPermission::READ);
 
-    this->SetEdgeProperty(edge.value());
-    ASSERT_THROW(this->ExecuteSetPropertyOnEdge(user, 2), QueryRuntimeException);
+    SetEdgeProperty(edge.value());
+    ASSERT_THROW(ExecuteSetPropertyOnEdge(user, 2), QueryRuntimeException);
     test_hypothesis(1);
 
-    this->SetEdgeProperty(edge.value());
-    ASSERT_THROW(this->ExecuteSetPropertiesOnEdge(user, 2), QueryRuntimeException);
+    SetEdgeProperty(edge.value());
+    ASSERT_THROW(ExecuteSetPropertiesOnEdge(user, 2), QueryRuntimeException);
     test_hypothesis(1);
 
-    this->SetEdgeProperty(edge.value());
-    ASSERT_THROW(this->ExecuteRemovePropertyOnEdge(user), QueryRuntimeException);
+    SetEdgeProperty(edge.value());
+    ASSERT_THROW(ExecuteRemovePropertyOnEdge(user), QueryRuntimeException);
     test_remove_hypothesis(1);
   }
 
   {
     auto user = memgraph::auth::User{"granted_read_global"};
-    this->GrantAllPropertyAccess(user);
+    GrantAllPropertyAccess(user);
 
     user.fine_grained_access_handler().label_permissions().GrantGlobal(memgraph::auth::FineGrainedPermission::READ);
     user.fine_grained_access_handler().edge_type_permissions().GrantGlobal(memgraph::auth::FineGrainedPermission::READ);
 
-    this->SetEdgeProperty(edge.value());
-    ASSERT_THROW(this->ExecuteSetPropertyOnEdge(user, 2), QueryRuntimeException);
+    SetEdgeProperty(edge.value());
+    ASSERT_THROW(ExecuteSetPropertyOnEdge(user, 2), QueryRuntimeException);
     test_hypothesis(1);
 
-    this->SetEdgeProperty(edge.value());
-    ASSERT_THROW(this->ExecuteSetPropertiesOnEdge(user, 2), QueryRuntimeException);
+    SetEdgeProperty(edge.value());
+    ASSERT_THROW(ExecuteSetPropertiesOnEdge(user, 2), QueryRuntimeException);
     test_hypothesis(1);
 
-    this->SetEdgeProperty(edge.value());
-    ASSERT_THROW(this->ExecuteRemovePropertyOnEdge(user), QueryRuntimeException);
+    SetEdgeProperty(edge.value());
+    ASSERT_THROW(ExecuteRemovePropertyOnEdge(user), QueryRuntimeException);
     test_remove_hypothesis(1);
   }
 
   {
     auto user = memgraph::auth::User{"granted_update_global_denied_read_edge_type"};
-    this->GrantAllPropertyAccess(user);
+    GrantAllPropertyAccess(user);
 
     user.fine_grained_access_handler().label_permissions().GrantGlobal(memgraph::auth::FineGrainedPermission::READ);
     user.fine_grained_access_handler().edge_type_permissions().Deny({edge_type_name},
@@ -2766,79 +2854,79 @@ TYPED_TEST(UpdatePropertiesWithAuthFixture, SetPropertyExpandWithAuthChecker) {
         static_cast<memgraph::auth::FineGrainedPermission>(memgraph::auth::kVertexLabelUpdatePermissions |
                                                            memgraph::auth::FineGrainedPermission::READ));
 
-    this->SetEdgeProperty(edge.value());
-    this->ExecuteSetPropertyOnEdge(user, 2);
+    SetEdgeProperty(edge.value());
+    ExecuteSetPropertyOnEdge(user, 2);
     test_hypothesis(1);
 
-    this->SetEdgeProperty(edge.value());
-    this->ExecuteSetPropertiesOnEdge(user, 2);
+    SetEdgeProperty(edge.value());
+    ExecuteSetPropertiesOnEdge(user, 2);
     test_hypothesis(1);
 
-    this->SetEdgeProperty(edge.value());
-    this->ExecuteRemovePropertyOnEdge(user);
+    SetEdgeProperty(edge.value());
+    ExecuteRemovePropertyOnEdge(user);
     test_remove_hypothesis(1);
   }
 
   {
     auto user = memgraph::auth::User{"granted_create_delete_edge_type_denied_read_global"};
-    this->GrantAllPropertyAccess(user);
+    GrantAllPropertyAccess(user);
 
     user.fine_grained_access_handler().label_permissions().GrantGlobal(memgraph::auth::FineGrainedPermission::READ);
     user.fine_grained_access_handler().edge_type_permissions().Grant({edge_type_name},
                                                                      memgraph::auth::kAllEdgeTypePermissions);
     user.fine_grained_access_handler().edge_type_permissions().DenyGlobal(memgraph::auth::kAllEdgeTypePermissions);
 
-    this->SetEdgeProperty(edge.value());
-    this->ExecuteSetPropertyOnEdge(user, 2);
+    SetEdgeProperty(edge.value());
+    ExecuteSetPropertyOnEdge(user, 2);
     test_hypothesis(2);
 
-    this->SetEdgeProperty(edge.value());
-    this->ExecuteSetPropertiesOnEdge(user, 2);
+    SetEdgeProperty(edge.value());
+    ExecuteSetPropertiesOnEdge(user, 2);
     test_hypothesis(2);
 
-    this->SetEdgeProperty(edge.value());
-    this->ExecuteRemovePropertyOnEdge(user);
+    SetEdgeProperty(edge.value());
+    ExecuteRemovePropertyOnEdge(user);
     test_remove_hypothesis(0);
   }
 
   {
     auto user = memgraph::auth::User{"granted_create_delete_global_denied_read_edge_type"};
-    this->GrantAllPropertyAccess(user);
+    GrantAllPropertyAccess(user);
 
     user.fine_grained_access_handler().label_permissions().GrantGlobal(memgraph::auth::FineGrainedPermission::READ);
     user.fine_grained_access_handler().edge_type_permissions().Deny({edge_type_name},
                                                                     memgraph::auth::kAllEdgeTypePermissions);
     user.fine_grained_access_handler().edge_type_permissions().GrantGlobal(memgraph::auth::kAllEdgeTypePermissions);
 
-    this->SetEdgeProperty(edge.value());
-    this->ExecuteSetPropertyOnEdge(user, 2);
+    SetEdgeProperty(edge.value());
+    ExecuteSetPropertyOnEdge(user, 2);
     test_hypothesis(1);
 
-    this->SetEdgeProperty(edge.value());
-    this->ExecuteSetPropertiesOnEdge(user, 2);
+    SetEdgeProperty(edge.value());
+    ExecuteSetPropertiesOnEdge(user, 2);
     test_hypothesis(1);
 
-    this->SetEdgeProperty(edge.value());
-    this->ExecuteRemovePropertyOnEdge(user);
+    SetEdgeProperty(edge.value());
+    ExecuteRemovePropertyOnEdge(user);
     test_remove_hypothesis(1);
   }
 }
 
-TYPED_TEST(UpdatePropertiesWithAuthFixture, SetPropertyPbacOnVertex) {
-  auto v = this->dba.InsertVertex();
-  ASSERT_TRUE(v.AddLabel(this->vertex_label).has_value());
-  ASSERT_TRUE(v.SetProperty(this->entity_prop, this->entity_prop_value).has_value());
-  this->dba.AdvanceCommand();
+TEST_F(UpdatePropertiesWithAuthFixture, SetPropertyPbacOnVertex) {
+  auto v = dba.InsertVertex();
+  ASSERT_TRUE(v.AddLabel(vertex_label).has_value());
+  ASSERT_TRUE(v.SetProperty(entity_prop, entity_prop_value).has_value());
+  dba.AdvanceCommand();
 
   auto const test_hypothesis = [&](int expected_property_value) {
-    auto vertex = *this->dba.Vertices(memgraph::storage::View::NEW).begin();
-    auto maybe_prop = vertex.GetProperty(memgraph::storage::View::NEW, this->entity_prop);
+    auto vertex = *dba.Vertices(memgraph::storage::View::NEW).begin();
+    auto maybe_prop = vertex.GetProperty(memgraph::storage::View::NEW, entity_prop);
     ASSERT_TRUE(maybe_prop.has_value());
     ASSERT_EQ(maybe_prop->ValueInt(), expected_property_value);
   };
 
   auto const test_remove_hypothesis = [&](int properties_size) {
-    auto vertex = *this->dba.Vertices(memgraph::storage::View::NEW).begin();
+    auto vertex = *dba.Vertices(memgraph::storage::View::NEW).begin();
     auto maybe_properties = vertex.Properties(memgraph::storage::View::NEW);
     ASSERT_TRUE(maybe_properties.has_value());
     EXPECT_EQ(maybe_properties->size(), properties_size);
@@ -2857,16 +2945,16 @@ TYPED_TEST(UpdatePropertiesWithAuthFixture, SetPropertyPbacOnVertex) {
   {
     auto user = make_user_with_lbac();
 
-    this->SetVertexProperty(v);
-    ASSERT_THROW(this->ExecuteSetPropertyOnVertex(user, 2), QueryRuntimeException);
+    SetVertexProperty(v);
+    ASSERT_THROW(ExecuteSetPropertyOnVertex(user, 2), QueryRuntimeException);
     test_hypothesis(1);
 
-    this->SetVertexProperty(v);
-    ASSERT_THROW(this->ExecuteSetPropertiesOnVertex(user, 2), QueryRuntimeException);
+    SetVertexProperty(v);
+    ASSERT_THROW(ExecuteSetPropertiesOnVertex(user, 2), QueryRuntimeException);
     test_hypothesis(1);
 
-    this->SetVertexProperty(v);
-    ASSERT_THROW(this->ExecuteRemovePropertyOnVertex(user), QueryRuntimeException);
+    SetVertexProperty(v);
+    ASSERT_THROW(ExecuteRemovePropertyOnVertex(user), QueryRuntimeException);
     test_remove_hypothesis(1);
   }
 
@@ -2875,31 +2963,31 @@ TYPED_TEST(UpdatePropertiesWithAuthFixture, SetPropertyPbacOnVertex) {
     auto user = make_user_with_lbac();
     user.property_access_handler().label_properties().GrantGlobal("*", memgraph::auth::PropertyPermissionType::WRITE);
 
-    this->SetVertexProperty(v);
-    this->ExecuteSetPropertyOnVertex(user, 2);
+    SetVertexProperty(v);
+    ExecuteSetPropertyOnVertex(user, 2);
     test_hypothesis(2);
 
-    this->SetVertexProperty(v);
-    this->ExecuteSetPropertiesOnVertex(user, 2);
+    SetVertexProperty(v);
+    ExecuteSetPropertiesOnVertex(user, 2);
     test_hypothesis(2);
 
-    this->SetVertexProperty(v);
-    this->ExecuteRemovePropertyOnVertex(user);
+    SetVertexProperty(v);
+    ExecuteRemovePropertyOnVertex(user);
     test_remove_hypothesis(0);
 
     // Restore prop for subsequent tests
-    ASSERT_TRUE(v.SetProperty(this->entity_prop, this->entity_prop_value).has_value());
-    this->dba.AdvanceCommand();
+    ASSERT_TRUE(v.SetProperty(entity_prop, entity_prop_value).has_value());
+    dba.AdvanceCommand();
   }
 
   // REPLACE: node has "prop", setting "prop2". WRITE only on prop2 - throw (existing prop not writable)
   {
     auto user = make_user_with_lbac();
     user.property_access_handler().label_properties().Grant(
-        {"*"}, this->entity_prop_2_name, memgraph::auth::PropertyPermissionType::WRITE);
+        {"*"}, entity_prop_2_name, memgraph::auth::PropertyPermissionType::WRITE);
 
-    this->SetVertexProperty(v);
-    ASSERT_THROW(this->ExecuteReplacePropertiesOnVertex(user, this->entity_prop_2_name, 42), QueryRuntimeException);
+    SetVertexProperty(v);
+    ASSERT_THROW(ExecuteReplacePropertiesOnVertex(user, entity_prop_2_name, 42), QueryRuntimeException);
     test_hypothesis(1);
   }
 
@@ -2907,10 +2995,10 @@ TYPED_TEST(UpdatePropertiesWithAuthFixture, SetPropertyPbacOnVertex) {
   {
     auto user = make_user_with_lbac();
     user.property_access_handler().label_properties().Grant(
-        {"*"}, this->entity_prop_name, memgraph::auth::PropertyPermissionType::WRITE);
+        {"*"}, entity_prop_name, memgraph::auth::PropertyPermissionType::WRITE);
 
-    this->SetVertexProperty(v);
-    ASSERT_THROW(this->ExecuteReplacePropertiesOnVertex(user, this->entity_prop_2_name, 42), QueryRuntimeException);
+    SetVertexProperty(v);
+    ASSERT_THROW(ExecuteReplacePropertiesOnVertex(user, entity_prop_2_name, 42), QueryRuntimeException);
     test_hypothesis(1);
   }
 
@@ -2919,28 +3007,28 @@ TYPED_TEST(UpdatePropertiesWithAuthFixture, SetPropertyPbacOnVertex) {
     auto user = make_user_with_lbac();
     user.property_access_handler().label_properties().GrantGlobal("*", memgraph::auth::PropertyPermissionType::WRITE);
 
-    this->SetVertexProperty(v);
-    this->ExecuteReplacePropertiesOnVertex(user, this->entity_prop_2_name, 42);
-    auto vertex = *this->dba.Vertices(memgraph::storage::View::NEW).begin();
-    auto maybe_prop = vertex.GetProperty(memgraph::storage::View::NEW, this->entity_prop_2);
+    SetVertexProperty(v);
+    ExecuteReplacePropertiesOnVertex(user, entity_prop_2_name, 42);
+    auto vertex = *dba.Vertices(memgraph::storage::View::NEW).begin();
+    auto maybe_prop = vertex.GetProperty(memgraph::storage::View::NEW, entity_prop_2);
     ASSERT_TRUE(maybe_prop.has_value());
     ASSERT_EQ(maybe_prop->ValueInt(), 42);
-    auto maybe_old = vertex.GetProperty(memgraph::storage::View::NEW, this->entity_prop);
+    auto maybe_old = vertex.GetProperty(memgraph::storage::View::NEW, entity_prop);
     ASSERT_TRUE(maybe_old.has_value());
     ASSERT_TRUE(maybe_old->IsNull());
   }
 }
 
 // `n[key]` runs the property permission check on the id the key evaluated to, for a node and an edge.
-TYPED_TEST(UpdatePropertiesWithAuthFixture, DynamicKeyPbacOnVertexAndEdge) {
-  auto from = this->dba.InsertVertex();
-  auto to = this->dba.InsertVertex();
-  ASSERT_TRUE(from.AddLabel(this->vertex_label).has_value());
-  ASSERT_TRUE(from.SetProperty(this->entity_prop, this->entity_prop_value).has_value());
-  auto edge = this->dba.InsertEdge(&from, &to, this->dba.NameToEdgeType("edge_type"));
+TEST_F(UpdatePropertiesWithAuthFixture, DynamicKeyPbacOnVertexAndEdge) {
+  auto from = dba.InsertVertex();
+  auto to = dba.InsertVertex();
+  ASSERT_TRUE(from.AddLabel(vertex_label).has_value());
+  ASSERT_TRUE(from.SetProperty(entity_prop, entity_prop_value).has_value());
+  auto edge = dba.InsertEdge(&from, &to, dba.NameToEdgeType("edge_type"));
   ASSERT_TRUE(edge.has_value());
-  ASSERT_TRUE(edge->SetProperty(this->entity_prop, this->entity_prop_value).has_value());
-  this->dba.AdvanceCommand();
+  ASSERT_TRUE(edge->SetProperty(entity_prop, entity_prop_value).has_value());
+  dba.AdvanceCommand();
 
   // WRITE only on `write_prop`: the dynamic key "prop" must be checked as `prop`, not skipped or misresolved.
   auto const make_user = [&](std::string const &write_prop) {
@@ -2959,9 +3047,9 @@ TYPED_TEST(UpdatePropertiesWithAuthFixture, DynamicKeyPbacOnVertexAndEdge) {
     return user;
   };
   auto const run = [&](memgraph::auth::User const &user, bool on_edge, bool remove) {
-    auto scan_all = MakeScanAll(this->storage, this->symbol_table, "n");
-    auto expand = MakeExpand(this->storage,
-                             this->symbol_table,
+    auto scan_all = MakeScanAll(storage, symbol_table, "n");
+    auto expand = MakeExpand(storage,
+                             symbol_table,
                              scan_all.op_,
                              scan_all.sym_,
                              "r",
@@ -2971,33 +3059,33 @@ TYPED_TEST(UpdatePropertiesWithAuthFixture, DynamicKeyPbacOnVertexAndEdge) {
                              false,
                              memgraph::storage::View::OLD);
     auto *subject = on_edge ? IDENT("r")->MapTo(expand.edge_sym_) : IDENT("n")->MapTo(scan_all.sym_);
-    StorageProperty key{LITERAL(this->entity_prop_name)};
+    StorageProperty key{LITERAL(entity_prop_name)};
     std::shared_ptr<LogicalOperator> op;
     if (remove) {
       op = std::make_shared<plan::RemoveProperty>(expand.op_, key, subject);
     } else {
       op = std::make_shared<plan::SetProperty>(expand.op_, key, subject, LITERAL(2));
     }
-    memgraph::glue::FineGrainedAuthChecker auth_checker{user, &this->dba};
-    auto context = MakeContextWithFineGrainedChecker(this->storage, this->symbol_table, &this->dba, &auth_checker);
+    memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
+    auto context = MakeContextWithFineGrainedChecker(storage, symbol_table, &dba, &auth_checker);
     PullAll(*op, &context);
-    this->dba.AdvanceCommand();
+    dba.AdvanceCommand();
   };
   auto const value_of = [&](bool on_edge) {
-    auto vertex = this->dba.FindVertex(from.Gid(), memgraph::storage::View::NEW);
-    if (!on_edge) return *vertex->GetProperty(memgraph::storage::View::NEW, this->entity_prop);
+    auto vertex = dba.FindVertex(from.Gid(), memgraph::storage::View::NEW);
+    if (!on_edge) return *vertex->GetProperty(memgraph::storage::View::NEW, entity_prop);
     auto edges = vertex->OutEdges(memgraph::storage::View::NEW);
-    return *(*edges->edges.begin()).GetProperty(memgraph::storage::View::NEW, this->entity_prop);
+    return *(*edges->edges.begin()).GetProperty(memgraph::storage::View::NEW, entity_prop);
   };
 
   for (bool const on_edge : {false, true}) {
     SCOPED_TRACE(on_edge ? "edge" : "node");
-    auto const denied = make_user(this->entity_prop_2_name);
+    auto const denied = make_user(entity_prop_2_name);
     EXPECT_THROW(run(denied, on_edge, /*remove=*/false), QueryRuntimeException);
     EXPECT_THROW(run(denied, on_edge, /*remove=*/true), QueryRuntimeException);
     EXPECT_EQ(value_of(on_edge).ValueInt(), 1);
 
-    auto const allowed = make_user(this->entity_prop_name);
+    auto const allowed = make_user(entity_prop_name);
     run(allowed, on_edge, /*remove=*/false);
     EXPECT_EQ(value_of(on_edge).ValueInt(), 2);
     run(allowed, on_edge, /*remove=*/true);
@@ -3005,31 +3093,31 @@ TYPED_TEST(UpdatePropertiesWithAuthFixture, DynamicKeyPbacOnVertexAndEdge) {
   }
 }
 
-TYPED_TEST(UpdatePropertiesWithAuthFixture, RemoveNestedPropertyPbacOnVertex) {
+TEST_F(UpdatePropertiesWithAuthFixture, RemoveNestedPropertyPbacOnVertex) {
   // Create a vertex with a map property: prop = {inner: 42}
-  auto v = this->dba.InsertVertex();
-  ASSERT_TRUE(v.AddLabel(this->vertex_label).has_value());
-  auto inner_prop_id = this->dba.NameToProperty("inner");
+  auto v = dba.InsertVertex();
+  ASSERT_TRUE(v.AddLabel(vertex_label).has_value());
+  auto inner_prop_id = dba.NameToProperty("inner");
   {
     memgraph::storage::PropertyValue::map_t map_val;
     map_val.emplace(inner_prop_id, memgraph::storage::PropertyValue(42));
-    ASSERT_TRUE(v.SetProperty(this->entity_prop, memgraph::storage::PropertyValue(std::move(map_val))).has_value());
+    ASSERT_TRUE(v.SetProperty(entity_prop, memgraph::storage::PropertyValue(std::move(map_val))).has_value());
   }
-  this->dba.AdvanceCommand();
+  dba.AdvanceCommand();
 
   auto const execute_remove_nested = [&](memgraph::auth::User &user) {
-    auto scan_all = MakeScanAll(this->storage, this->symbol_table, "n");
-    std::vector<memgraph::storage::PropertyId> path{this->entity_prop, inner_prop_id};
-    auto n_p = PROPERTY_LOOKUP(this->dba, IDENT("n")->MapTo(scan_all.sym_), path);
+    auto scan_all = MakeScanAll(storage, symbol_table, "n");
+    std::vector<memgraph::storage::PropertyId> path{entity_prop, inner_prop_id};
+    auto n_p = PROPERTY_LOOKUP(dba, IDENT("n")->MapTo(scan_all.sym_), path);
     auto remove_nested = std::make_shared<plan::RemoveNestedProperty>(scan_all.op_, std::move(path), n_p);
-    auto output = NEXPR("n", IDENT("n")->MapTo(scan_all.sym_))
-                      ->MapTo(this->symbol_table.CreateSymbol("named_expression_1", true));
+    auto output =
+        NEXPR("n", IDENT("n")->MapTo(scan_all.sym_))->MapTo(symbol_table.CreateSymbol("named_expression_1", true));
     auto produce = MakeProduce(remove_nested, output);
 
-    memgraph::glue::FineGrainedAuthChecker auth_checker{user, &this->dba};
-    auto context = MakeContextWithFineGrainedChecker(this->storage, this->symbol_table, &this->dba, &auth_checker);
+    memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
+    auto context = MakeContextWithFineGrainedChecker(storage, symbol_table, &dba, &auth_checker);
     PullAll(*produce, &context);
-    this->dba.AdvanceCommand();
+    dba.AdvanceCommand();
   };
 
   // Create a user with LBAC of READ | SET_PROPERTY
@@ -3050,16 +3138,16 @@ TYPED_TEST(UpdatePropertiesWithAuthFixture, RemoveNestedPropertyPbacOnVertex) {
   ASSERT_NO_THROW(execute_remove_nested(user));
 }
 
-TYPED_TEST(UpdatePropertiesWithAuthFixture, SetPropertiesFromVertexMasksDeniedRead) {
+TEST_F(UpdatePropertiesWithAuthFixture, SetPropertiesFromVertexMasksDeniedRead) {
   // SET n = m where m is a vertex: denied source properties are seen as `null`.
-  auto src = this->dba.InsertVertex();
-  ASSERT_TRUE(src.AddLabel(this->vertex_label).has_value());
-  ASSERT_TRUE(src.SetProperty(this->entity_prop, this->entity_prop_value).has_value());
+  auto src = dba.InsertVertex();
+  ASSERT_TRUE(src.AddLabel(vertex_label).has_value());
+  ASSERT_TRUE(src.SetProperty(entity_prop, entity_prop_value).has_value());
 
-  auto dst = this->dba.InsertVertex();
-  ASSERT_TRUE(dst.AddLabel(this->vertex_label).has_value());
-  ASSERT_TRUE(dst.SetProperty(this->entity_prop, memgraph::storage::PropertyValue(99)).has_value());
-  this->dba.AdvanceCommand();
+  auto dst = dba.InsertVertex();
+  ASSERT_TRUE(dst.AddLabel(vertex_label).has_value());
+  ASSERT_TRUE(dst.SetProperty(entity_prop, memgraph::storage::PropertyValue(99)).has_value());
+  dba.AdvanceCommand();
 
   auto const make_user_write_only = [&]() {
     memgraph::auth::User user{"set_vertex_no_read"};
@@ -3071,19 +3159,19 @@ TYPED_TEST(UpdatePropertiesWithAuthFixture, SetPropertiesFromVertexMasksDeniedRe
   };
 
   auto const execute_set = [&](memgraph::auth::User &user, plan::SetProperties::Op op) {
-    auto scan_n = MakeScanAll(this->storage, this->symbol_table, "n");
-    auto scan_m = MakeScanAll(this->storage, this->symbol_table, "m", scan_n.op_);
+    auto scan_n = MakeScanAll(storage, symbol_table, "n");
+    auto scan_m = MakeScanAll(storage, symbol_table, "m", scan_n.op_);
     auto *m_ident = IDENT("m")->MapTo(scan_m.sym_);
     auto set_props = std::make_shared<plan::SetProperties>(scan_m.op_, scan_n.sym_, m_ident, op);
 
-    memgraph::glue::FineGrainedAuthChecker auth_checker{user, &this->dba};
-    auto context = MakeContextWithFineGrainedChecker(this->storage, this->symbol_table, &this->dba, &auth_checker);
+    memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
+    auto context = MakeContextWithFineGrainedChecker(storage, symbol_table, &dba, &auth_checker);
     PullAll(*set_props, &context);
-    this->dba.AdvanceCommand();
+    dba.AdvanceCommand();
   };
 
   auto const assert_all_vertices_empty = [&]() {
-    for (auto v : this->dba.Vertices(memgraph::storage::View::NEW)) {
+    for (auto v : dba.Vertices(memgraph::storage::View::NEW)) {
       auto maybe_props = v.Properties(memgraph::storage::View::NEW);
       ASSERT_TRUE(maybe_props.has_value());
       EXPECT_TRUE(maybe_props->empty());
@@ -3091,11 +3179,11 @@ TYPED_TEST(UpdatePropertiesWithAuthFixture, SetPropertiesFromVertexMasksDeniedRe
   };
 
   auto const restore_properties = [&]() {
-    for (auto v : this->dba.Vertices(memgraph::storage::View::NEW)) {
-      ASSERT_TRUE(v.SetProperty(this->entity_prop, memgraph::storage::PropertyValue(99)).has_value());
+    for (auto v : dba.Vertices(memgraph::storage::View::NEW)) {
+      ASSERT_TRUE(v.SetProperty(entity_prop, memgraph::storage::PropertyValue(99)).has_value());
     }
-    ASSERT_TRUE(src.SetProperty(this->entity_prop, this->entity_prop_value).has_value());
-    this->dba.AdvanceCommand();
+    ASSERT_TRUE(src.SetProperty(entity_prop, entity_prop_value).has_value());
+    dba.AdvanceCommand();
   };
 
   // REPLACE (SET n = m): clears dst, copies nulled source props — dst ends up empty
@@ -3109,43 +3197,43 @@ TYPED_TEST(UpdatePropertiesWithAuthFixture, SetPropertiesFromVertexMasksDeniedRe
   assert_all_vertices_empty();
 }
 
-TYPED_TEST(UpdatePropertiesWithAuthFixture, SetPropertiesUpdateDeniedSourcePropertyRemovesTarget) {
+TEST_F(UpdatePropertiesWithAuthFixture, SetPropertiesUpdateDeniedSourcePropertyRemovesTarget) {
   // src(:Src) has {prop: 2, prop2: 3}, dst(:Dst) has {prop: 5, prop2: 7}
   // User can READ prop, but not prop2.
   // SET dst += src should:
   //   - copy prop (readable): dst.prop becomes src.prop, i.e, 2
   //   - null prop2 (denied, redacted to null): dst.prop2 becomes null, i.e., removed
-  auto const src_label = this->dba.NameToLabel("Src");
-  auto const dst_label = this->dba.NameToLabel("Dst");
+  auto const src_label = dba.NameToLabel("Src");
+  auto const dst_label = dba.NameToLabel("Dst");
 
-  auto src = this->dba.InsertVertex();
+  auto src = dba.InsertVertex();
   ASSERT_TRUE(src.AddLabel(src_label).has_value());
-  ASSERT_TRUE(src.SetProperty(this->entity_prop, memgraph::storage::PropertyValue(2)).has_value());
-  ASSERT_TRUE(src.SetProperty(this->entity_prop_2, memgraph::storage::PropertyValue(3)).has_value());
+  ASSERT_TRUE(src.SetProperty(entity_prop, memgraph::storage::PropertyValue(2)).has_value());
+  ASSERT_TRUE(src.SetProperty(entity_prop_2, memgraph::storage::PropertyValue(3)).has_value());
 
-  auto dst = this->dba.InsertVertex();
+  auto dst = dba.InsertVertex();
   ASSERT_TRUE(dst.AddLabel(dst_label).has_value());
-  ASSERT_TRUE(dst.SetProperty(this->entity_prop, memgraph::storage::PropertyValue(5)).has_value());
-  ASSERT_TRUE(dst.SetProperty(this->entity_prop_2, memgraph::storage::PropertyValue(7)).has_value());
-  this->dba.AdvanceCommand();
+  ASSERT_TRUE(dst.SetProperty(entity_prop, memgraph::storage::PropertyValue(5)).has_value());
+  ASSERT_TRUE(dst.SetProperty(entity_prop_2, memgraph::storage::PropertyValue(7)).has_value());
+  dba.AdvanceCommand();
 
   memgraph::auth::User user{"partial_read"};
   user.fine_grained_access_handler().label_permissions().GrantGlobal(static_cast<memgraph::auth::FineGrainedPermission>(
       memgraph::auth::kVertexLabelUpdatePermissions | memgraph::auth::FineGrainedPermission::READ));
   user.property_access_handler().label_properties().GrantGlobal("*", memgraph::auth::kAllPropertyPermissionTypes);
-  user.property_access_handler().label_properties().DenyGlobal(this->entity_prop_2_name,
+  user.property_access_handler().label_properties().DenyGlobal(entity_prop_2_name,
                                                                memgraph::auth::PropertyPermissionType::READ);
 
   // MATCH (dst:Dst), (src:Src) SET dst += src
-  auto scan_dst = MakeScanAll(this->storage, this->symbol_table, "dst");
-  std::vector<LabelIx> dst_labels{this->storage.GetLabelIx(this->dba.LabelToName(dst_label))};
-  auto *dst_filter_expr = this->storage.template Create<LabelsTest>(scan_dst.node_->identifier_, dst_labels);
+  auto scan_dst = MakeScanAll(storage, symbol_table, "dst");
+  std::vector<LabelIx> dst_labels{storage.GetLabelIx(dba.LabelToName(dst_label))};
+  auto *dst_filter_expr = storage.template Create<LabelsTest>(scan_dst.node_->identifier_, dst_labels);
   auto dst_filter =
       std::make_shared<Filter>(scan_dst.op_, std::vector<std::shared_ptr<LogicalOperator>>{}, dst_filter_expr);
 
-  auto scan_src = MakeScanAll(this->storage, this->symbol_table, "src", dst_filter);
-  std::vector<LabelIx> src_labels{this->storage.GetLabelIx(this->dba.LabelToName(src_label))};
-  auto *src_filter_expr = this->storage.template Create<LabelsTest>(scan_src.node_->identifier_, src_labels);
+  auto scan_src = MakeScanAll(storage, symbol_table, "src", dst_filter);
+  std::vector<LabelIx> src_labels{storage.GetLabelIx(dba.LabelToName(src_label))};
+  auto *src_filter_expr = storage.template Create<LabelsTest>(scan_src.node_->identifier_, src_labels);
   auto src_filter =
       std::make_shared<Filter>(scan_src.op_, std::vector<std::shared_ptr<LogicalOperator>>{}, src_filter_expr);
 
@@ -3153,16 +3241,16 @@ TYPED_TEST(UpdatePropertiesWithAuthFixture, SetPropertiesUpdateDeniedSourcePrope
   auto set_props =
       std::make_shared<plan::SetProperties>(src_filter, scan_dst.sym_, src_ident, plan::SetProperties::Op::UPDATE);
 
-  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &this->dba};
-  auto context = MakeContextWithFineGrainedChecker(this->storage, this->symbol_table, &this->dba, &auth_checker);
+  memgraph::glue::FineGrainedAuthChecker auth_checker{user, &dba};
+  auto context = MakeContextWithFineGrainedChecker(storage, symbol_table, &dba, &auth_checker);
   PullAll(*set_props, &context);
-  this->dba.AdvanceCommand();
+  dba.AdvanceCommand();
 
   // prop should be 2 (copied from src), prop2 should be removed
   auto maybe_props = dst.Properties(memgraph::storage::View::NEW);
   ASSERT_TRUE(maybe_props.has_value());
-  EXPECT_FALSE(maybe_props->contains(this->entity_prop_2)) << "denied source property should remove target value";
-  auto it = maybe_props->find(this->entity_prop);
+  EXPECT_FALSE(maybe_props->contains(entity_prop_2)) << "denied source property should remove target value";
+  auto it = maybe_props->find(entity_prop);
   ASSERT_NE(it, maybe_props->end());
   EXPECT_EQ(it->second.ValueInt(), 2);
 }
@@ -3294,12 +3382,11 @@ TEST_F(SetPropertiesIndexedPropertyFixture, ReplacePropertiesChecksTheIndexedPro
 }
 #endif
 
-template <typename StorageType>
 class DynamicExpandFixture : public testing::Test {
  protected:
   const std::string testSuite = "query_plan_create_set_remove_delete_dynamic_expand";
   memgraph::storage::Config config = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
-  std::unique_ptr<memgraph::storage::Storage> db{new StorageType(config)};
+  std::unique_ptr<memgraph::storage::Storage> db{new memgraph::storage::InMemoryStorage(config)};
   std::unique_ptr<memgraph::storage::Storage::Accessor> storage_dba{db->Access(memgraph::storage::WRITE)};
   memgraph::query::DbAccessor dba{storage_dba.get()};
   SymbolTable symbol_table;
@@ -3334,19 +3421,16 @@ class DynamicExpandFixture : public testing::Test {
   void TearDown() override {}
 };
 
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
-TYPED_TEST_SUITE(DynamicExpandFixture, StorageTypes);
-
-TYPED_TEST(DynamicExpandFixture, Expand) {
+TEST_F(DynamicExpandFixture, Expand) {
   using ExpandCursor = memgraph::query::plan::Expand::ExpandCursor;
 
-  auto scan_node_by_label = MakeScanAllByLabel(this->storage, this->symbol_table, "n", this->node_label);
+  auto scan_node_by_label = MakeScanAllByLabel(storage, symbol_table, "n", node_label);
   auto scan_supernode_by_label =
-      MakeScanAllByLabel(this->storage, this->symbol_table, "s", this->supernode_label, scan_node_by_label.op_);
+      MakeScanAllByLabel(storage, symbol_table, "s", supernode_label, scan_node_by_label.op_);
 
   auto once = std::make_shared<Once>();
 
-  auto edge_sym = this->symbol_table.CreateSymbol("r", true);
+  auto edge_sym = symbol_table.CreateSymbol("r", true);
   auto my_expand = std::make_shared<Expand>(scan_supernode_by_label.op_,
                                             scan_supernode_by_label.sym_,
                                             scan_node_by_label.sym_,
@@ -3356,54 +3440,54 @@ TYPED_TEST(DynamicExpandFixture, Expand) {
                                             true,
                                             memgraph::storage::View::OLD);
 
-  auto context = MakeContext(this->storage, this->symbol_table, &this->dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
 
   Frame frame{context.symbol_table.max_position()};
   auto frame_writer = FrameWriter(frame, nullptr, context.evaluation_context.memory);
-  frame_writer.Write(scan_supernode_by_label.sym_, this->v4);
-  frame_writer.Write(scan_node_by_label.sym_, this->v1);
+  frame_writer.Write(scan_supernode_by_label.sym_, v4);
+  frame_writer.Write(scan_node_by_label.sym_, v1);
 
   auto *mem = memgraph::utils::NewDeleteResource();
   auto initial_cursor_ptr = MakeUniqueCursorPtr<ExpandCursor>(mem, *my_expand, -1, -1, mem, TestMetricHandles());
   auto *initial_cursor = dynamic_cast<ExpandCursor *>(initial_cursor_ptr.get());
   auto expansion_info = initial_cursor->GetExpansionInfo(frame);
 
-  ASSERT_EQ(expansion_info.input_node.value(), this->v4);
+  ASSERT_EQ(expansion_info.input_node.value(), v4);
   ASSERT_EQ(expansion_info.direction, EdgeAtom::Direction::OUT);
-  ASSERT_EQ(expansion_info.existing_node.value(), this->v1);
+  ASSERT_EQ(expansion_info.existing_node.value(), v1);
 
   auto expanded_first_cursor_ptr = MakeUniqueCursorPtr<ExpandCursor>(mem, *my_expand, 1, -1, mem, TestMetricHandles());
   auto *expanded_first_cursor = dynamic_cast<ExpandCursor *>(expanded_first_cursor_ptr.get());
   expansion_info = expanded_first_cursor->GetExpansionInfo(frame);
 
-  ASSERT_EQ(expansion_info.input_node.value(), this->v1);
+  ASSERT_EQ(expansion_info.input_node.value(), v1);
   ASSERT_EQ(expansion_info.direction, EdgeAtom::Direction::IN);
-  ASSERT_EQ(expansion_info.existing_node.value(), this->v4);
+  ASSERT_EQ(expansion_info.existing_node.value(), v4);
 
   auto expanded_both_take_first_cursor_ptr =
       MakeUniqueCursorPtr<ExpandCursor>(mem, *my_expand, 1, 100, mem, TestMetricHandles());
   auto *expanded_both_take_first = dynamic_cast<ExpandCursor *>(expanded_both_take_first_cursor_ptr.get());
   expansion_info = expanded_both_take_first->GetExpansionInfo(frame);
 
-  ASSERT_EQ(expansion_info.input_node.value(), this->v4);
+  ASSERT_EQ(expansion_info.input_node.value(), v4);
   ASSERT_EQ(expansion_info.direction, EdgeAtom::Direction::OUT);
-  ASSERT_EQ(expansion_info.existing_node.value(), this->v1);
+  ASSERT_EQ(expansion_info.existing_node.value(), v1);
 
   auto expanded_both_take_second_cursor_ptr =
       MakeUniqueCursorPtr<ExpandCursor>(mem, *my_expand, 100, 1, mem, TestMetricHandles());
   auto *expanded_both_take_second = dynamic_cast<ExpandCursor *>(expanded_both_take_second_cursor_ptr.get());
   expansion_info = expanded_both_take_second->GetExpansionInfo(frame);
 
-  ASSERT_EQ(expansion_info.input_node.value(), this->v1);
+  ASSERT_EQ(expansion_info.input_node.value(), v1);
   ASSERT_EQ(expansion_info.direction, EdgeAtom::Direction::IN);
-  ASSERT_EQ(expansion_info.existing_node.value(), this->v4);
+  ASSERT_EQ(expansion_info.existing_node.value(), v4);
 
   auto expanded_equal_take_second_cursror_ptr =
       MakeUniqueCursorPtr<ExpandCursor>(mem, *my_expand, 5, 5, mem, TestMetricHandles());
   auto *expanded_equal_take_second = dynamic_cast<ExpandCursor *>(expanded_equal_take_second_cursror_ptr.get());
   expansion_info = expanded_equal_take_second->GetExpansionInfo(frame);
 
-  ASSERT_EQ(expansion_info.input_node.value(), this->v1);
+  ASSERT_EQ(expansion_info.input_node.value(), v1);
   ASSERT_EQ(expansion_info.direction, EdgeAtom::Direction::IN);
-  ASSERT_EQ(expansion_info.existing_node.value(), this->v4);
+  ASSERT_EQ(expansion_info.existing_node.value(), v4);
 }

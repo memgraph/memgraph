@@ -1174,10 +1174,23 @@ class LabelsTest : public Expression {
   DEFVISITABLE(ExpressionVisitor<TypedValue const *>);
   DEFVISITABLE(ExpressionVisitor<void>);
 
+  /// Calls `fn` with the subject, then with each dynamic label's expression, in written order.
+  template <typename Fn>
+  void ForEachOperand(const Fn &fn) const {
+    fn(expression_);
+    if (const auto *term = Term()) term->ForEachDynamic([&](const LabelTerm::Dynamic &leaf) { fn(leaf.expression); });
+  }
+
+  /// The same operands, as the slots that hold them, for a caller that puts a different expression in one.
+  /// A walk that only reads wants `ForEachOperand`, and asking for this says at the call which one it is.
+  template <typename Fn>
+  void ForEachOperandToRewrite(const Fn &fn) {
+    fn(expression_);
+    if (auto *term = Term()) term->ForEachDynamicToRewrite([&](LabelTerm::Dynamic &leaf) { fn(leaf.expression); });
+  }
+
   bool Accept(HierarchicalTreeVisitor &visitor) override {
-    if (visitor.PreVisit(*this)) {
-      expression_->Accept(visitor);
-    }
+    if (visitor.PreVisit(*this)) ForEachOperand([&](Expression *operand) { operand->Accept(visitor); });
     return visitor.PostVisit(*this);
   }
 
@@ -1195,6 +1208,8 @@ class LabelsTest : public Expression {
 
   /// The label expression this tests whole, or nullptr for plain labels.
   const LabelTerm *Term() const { return std::get_if<LabelTerm>(&test_); }
+
+  LabelTerm *Term() { return std::get_if<LabelTerm>(&test_); }
 
   Expression *expression_{nullptr};
   /// Plain labels, which index selection reads and filter collection merges into, or a label expression they
@@ -1227,20 +1242,6 @@ class LabelsTest : public Expression {
       cnf.labels = std::move(labels);
     } else {
       cnf.or_labels.push_back(std::move(labels));
-    }
-  }
-
-  LabelsTest(Expression *expression, const std::vector<QueryLabelType> &labels) : expression_(expression) {
-    auto &cnf = std::get<LabelCnf>(test_);
-    cnf.labels.reserve(labels.size());
-    for (const auto &label : labels) {
-      if (const auto *label_ix = std::get_if<LabelIx>(&label)) {
-        cnf.labels.push_back(*label_ix);
-      } else {
-        throw SemanticException(
-            "A label named by an expression can only be written by CREATE, not matched or tested. For a "
-            "label whose name contains a dot, put the name in backticks.");
-      }
     }
   }
 
@@ -1775,6 +1776,10 @@ class NodeAtom : public memgraph::query::PatternAtom {
 
   bool Accept(HierarchicalTreeVisitor &visitor) override {
     if (visitor.PreVisit(*this)) {
+      // SymbolGenerator visits label expressions itself, after the node's symbol; other walkers need no order.
+      if (label_term_) {
+        label_term_->ForEachDynamic([&](const LabelTerm::Dynamic &leaf) { leaf.expression->Accept(visitor); });
+      }
       if (auto *properties = std::get_if<std::unordered_map<PropertyIx, Expression *>>(&properties_)) {
         bool cont = identifier_->Accept(visitor);
         for (auto &property : *properties) {
@@ -2986,6 +2991,9 @@ class SetLabels : public memgraph::query::Clause {
   bool Accept(HierarchicalTreeVisitor &visitor) override {
     if (visitor.PreVisit(*this)) {
       identifier_->Accept(visitor);
+      for (auto &label : labels_) {
+        if (auto *expression = std::get_if<Expression *>(&label)) (*expression)->Accept(visitor);
+      }
     }
     return visitor.PostVisit(*this);
   }
@@ -3056,6 +3064,9 @@ class RemoveLabels : public memgraph::query::Clause {
   bool Accept(HierarchicalTreeVisitor &visitor) override {
     if (visitor.PreVisit(*this)) {
       identifier_->Accept(visitor);
+      for (auto &label : labels_) {
+        if (auto *expression = std::get_if<Expression *>(&label)) (*expression)->Accept(visitor);
+      }
     }
     return visitor.PostVisit(*this);
   }

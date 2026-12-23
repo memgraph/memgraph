@@ -10,7 +10,9 @@
 // licenses/APL.txt.
 
 #include "query/interpret/awesome_memgraph_functions.hpp"
+
 #include "query/interpret/property_as_value.hpp"
+#include "query/name_cache.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -46,6 +48,7 @@
 #include "utils/temporal.hpp"
 #include "utils/uuid.hpp"
 
+#include <uni_algo/case.h>
 #include <boost/unordered/unordered_flat_map.hpp>
 
 namespace memgraph::query {
@@ -582,7 +585,7 @@ TypedValue PropertySize(const TypedValue *args, int64_t nargs, const FunctionCon
   auto *dba = ctx.db_accessor;
 
   const auto &property_name = args[1].ValueString();
-  const auto maybe_property_id = dba->NameToPropertyIfExists(property_name);
+  const auto maybe_property_id = NameResolver{dba, ctx.name_cache}.ToPropertyIfExists(property_name);
 
   if (!maybe_property_id) {
     return TypedValue(0, ctx.memory);
@@ -1598,17 +1601,13 @@ TypedValue Reverse(const TypedValue *args, int64_t nargs, const FunctionContext 
 
 TypedValue ToLower(const TypedValue *args, int64_t nargs, const FunctionContext &ctx) {
   return CallStringFunction(args, nargs, ctx.memory, "toLower", [&](const auto &str) {
-    TypedValue::TString res(ctx.memory);
-    utils::ToLowerCase(&res, str);
-    return res;
+    return una::cases::to_lowercase_utf8<char>(str, TypedValue::TString::allocator_type{ctx.memory});
   });
 }
 
 TypedValue ToUpper(const TypedValue *args, int64_t nargs, const FunctionContext &ctx) {
   return CallStringFunction(args, nargs, ctx.memory, "toUpper", [&](const auto &str) {
-    TypedValue::TString res(ctx.memory);
-    utils::ToUpperCase(&res, str);
-    return res;
+    return una::cases::to_uppercase_utf8<char>(str, TypedValue::TString::allocator_type{ctx.memory});
   });
 }
 

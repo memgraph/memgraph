@@ -924,12 +924,12 @@ class VectorEdgeIndexRecoveryTest : public testing::Test {
     // Initialize the active indices store with a valid ActiveIndices object
     // so that ActiveIndicesUpdater assertions pass during recovery.
     active_indices_store_.WithLock([&](ActiveIndicesPtr &ai) {
-      ai = std::make_shared<ActiveIndices>(std::make_shared<InMemoryLabelIndex::ActiveIndices>(),
-                                           std::make_shared<InMemoryLabelPropertyIndex::ActiveIndices>(),
-                                           std::make_shared<InMemoryEdgeTypeIndex::ActiveIndices>(),
-                                           std::make_shared<InMemoryEdgeTypePropertyIndex::ActiveIndices>(),
-                                           std::make_shared<InMemoryEdgePropertyIndex::ActiveIndices>(),
-                                           std::make_shared<InMemoryVertexPropertyIndex::ActiveIndices>(),
+      ai = std::make_shared<ActiveIndices>(std::make_shared<LabelIndex::ActiveIndices>(),
+                                           std::make_shared<LabelPropertyIndex::ActiveIndices>(),
+                                           std::make_shared<EdgeTypeIndex::ActiveIndices>(),
+                                           std::make_shared<EdgeTypePropertyIndex::ActiveIndices>(),
+                                           std::make_shared<EdgePropertyIndex::ActiveIndices>(),
+                                           std::make_shared<VertexPropertyIndex::ActiveIndices>(),
                                            std::make_shared<memgraph::storage::TextIndex::ActiveIndices>(),
                                            std::make_shared<memgraph::storage::TextEdgeIndex::ActiveIndices>(),
                                            std::make_shared<memgraph::storage::PointIndexStorage::ActiveIndices>(),

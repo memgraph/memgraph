@@ -87,12 +87,18 @@ class InMemoryStorage final : public Storage {
 
   friend std::optional<durability::SnapshotDurabilityInfo> GetLatestSnapshot(const InMemoryStorage *main_storage);
 
-  friend class InMemoryLabelIndex;
-  friend class InMemoryLabelPropertyIndex;
-  friend class InMemoryEdgeTypeIndex;
-  friend class InMemoryEdgeTypePropertyIndex;
-  friend class InMemoryEdgePropertyIndex;
-  friend class InMemoryVertexPropertyIndex;
+  friend class LabelIndex;
+  friend struct LabelIndexActiveIndices;
+  friend class LabelPropertyIndex;
+  friend struct LabelPropertyIndexActiveIndices;
+  friend class EdgeTypeIndex;
+  friend struct EdgeTypeIndexActiveIndices;
+  friend class EdgeTypePropertyIndex;
+  friend struct EdgeTypePropertyIndexActiveIndices;
+  friend class EdgePropertyIndex;
+  friend struct EdgePropertyIndexActiveIndices;
+  friend class VertexPropertyIndex;
+  friend struct VertexPropertyIndexActiveIndices;
   friend class InMemoryUniqueConstraints;
 
  public:
@@ -327,12 +333,9 @@ class InMemoryStorage final : public Storage {
       return transaction_.active_indices_->label_properties_->ApproximateVertexCount(label, properties, values);
     }
 
-    /// Return approximate number of vertices with the given label and value for
-    /// the given properties in the range defined by provided upper and lower
-    /// bounds.
-    uint64_t ApproximateVertexCount(LabelId label, std::span<PropertyPath const> properties,
-                                    std::span<PropertyValueRange const> bounds) const override {
-      return transaction_.active_indices_->label_properties_->ApproximateVertexCount(label, properties, bounds);
+    IndexScanEstimate EstimateIndexScan(LabelId label, std::span<PropertyPath const> properties,
+                                        std::span<PropertyValueRange const> bounds) const override {
+      return transaction_.active_indices_->label_properties_->EstimateIndexScan(label, properties, bounds);
     }
 
     uint64_t ApproximateVertexCount(PropertyId property) const override {
@@ -404,13 +407,12 @@ class InMemoryStorage final : public Storage {
     }
 
     std::optional<storage::LabelIndexStats> GetIndexStats(const storage::LabelId &label) const override {
-      return static_cast<InMemoryLabelIndex *>(storage_->indices_.label_index_.get())->GetIndexStats(label);
+      return storage_->indices_.label_index_->GetIndexStats(label);
     }
 
     auto GetIndexStats(const storage::LabelId &label, std::span<storage::PropertyPath const> properties) const
         -> std::optional<storage::LabelPropertyIndexStats> override {
-      return static_cast<InMemoryLabelPropertyIndex *>(storage_->indices_.label_property_index_.get())
-          ->GetIndexStats(std::pair(label, properties));
+      return storage_->indices_.label_property_index_->GetIndexStats(std::pair(label, properties));
     }
 
     void SetIndexStats(const storage::LabelId &label, const LabelIndexStats &stats) override;
@@ -458,10 +460,6 @@ class InMemoryStorage final : public Storage {
 
     bool EdgePropertyIndexReady(PropertyId property) const override {
       return transaction_.active_indices_->edge_property_->IndexReady(property);
-    }
-
-    bool VertexPropertyIndexExists(PropertyId property) const override {
-      return transaction_.active_indices_->vertex_property_->IndexExists(property);
     }
 
     bool VertexPropertyIndexReady(PropertyId property) const override {

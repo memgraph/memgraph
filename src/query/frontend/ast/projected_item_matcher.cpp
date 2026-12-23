@@ -15,6 +15,7 @@
 #include <array>
 #include <optional>
 #include <ranges>
+#include <variant>
 #include <vector>
 
 #include "query/frontend/ast/ast_storage.hpp"
@@ -27,6 +28,7 @@
 #include "query/frontend/ast/query/where.hpp"
 #include "query/interpret/awesome_memgraph_functions.hpp"
 #include "utils/typeinfo.hpp"
+#include "utils/variant_helpers.hpp"
 
 namespace memgraph::query::frontend {
 namespace {
@@ -83,19 +85,20 @@ std::vector<Expression **> ValuesByKey(MapElements &elements) {
 // and its reordering are two different tests here and one of them loses a match it could have had.
 bool SameLabelTerm(LabelTerm const &lhs, LabelTerm const &rhs) {
   if (lhs.node.index() != rhs.node.index()) return false;
-  if (auto const *label = lhs.As<LabelTerm::Label>()) return label->label == rhs.As<LabelTerm::Label>()->label;
-  if (lhs.As<LabelTerm::Wildcard>()) return true;
-  if (auto const *conjunction = lhs.As<LabelTerm::And>()) {
-    return std::ranges::equal(conjunction->operands, rhs.As<LabelTerm::And>()->operands, SameLabelTerm);
-  }
-  if (auto const *disjunction = lhs.As<LabelTerm::Or>()) {
-    return std::ranges::equal(disjunction->operands, rhs.As<LabelTerm::Or>()->operands, SameLabelTerm);
-  }
-  if (auto const *negation = lhs.As<LabelTerm::Not>()) {
-    return SameLabelTerm(*negation->operand, *rhs.As<LabelTerm::Not>()->operand);
-  }
-  // What remains is a label named by an expression, which this does not compare.
-  return false;
+  auto const same_operands = [](auto const &l, auto const &r) {
+    return std::ranges::equal(l.operands, r.operands, SameLabelTerm);
+  };
+  return std::visit(
+      utils::Overloaded{
+          [&](LabelTerm::Label const &l) { return l.label == rhs.As<LabelTerm::Label>()->label; },
+          // A label named by an expression: its expression is a child (`LabelsTestChildren`), compared there.
+          [&](LabelTerm::Dynamic const &l) { return l.spelling == rhs.As<LabelTerm::Dynamic>()->spelling; },
+          [](LabelTerm::Wildcard const &) { return true; },
+          [&](LabelTerm::And const &l) { return same_operands(l, *rhs.As<LabelTerm::And>()); },
+          [&](LabelTerm::Or const &l) { return same_operands(l, *rhs.As<LabelTerm::Or>()); },
+          [&](LabelTerm::Not const &l) { return SameLabelTerm(*l.operand, *rhs.As<LabelTerm::Not>()->operand); },
+      },
+      lhs.node);
 }
 
 bool SameKeys(MapElements const &lhs, MapElements const &rhs) {
@@ -120,11 +123,17 @@ std::vector<Expression **> BinaryChildren(Expression &expr) {
   return {&op.expression1_, &op.expression2_};
 }
 
-// Every unary operator, a property lookup, a label test and an all-properties lookup each read one expression, and
+// Every unary operator, a property lookup and an all-properties lookup each read one expression, and
 // each names it the same.
 template <typename TKind>
 std::vector<Expression **> OneChild(Expression &expr) {
   return {&static_cast<TKind &>(expr).expression_};
+}
+
+std::vector<Expression **> LabelsTestChildren(Expression &expr) {
+  std::vector<Expression **> children;
+  static_cast<LabelsTest &>(expr).ForEachOperandToRewrite([&](Expression *&operand) { children.push_back(&operand); });
+  return children;
 }
 
 template <typename TKind, auto TMember>
@@ -247,7 +256,7 @@ auto const kRules = std::array{
 
     KindRules{
         .kind = &PropertyLookup::kType, .children = OneChild<PropertyLookup>, .same_own_fields = SamePropertyLookup},
-    KindRules{.kind = &LabelsTest::kType, .children = OneChild<LabelsTest>, .same_own_fields = SameLabelsTest},
+    KindRules{.kind = &LabelsTest::kType, .children = LabelsTestChildren, .same_own_fields = SameLabelsTest},
     KindRules{
         .kind = &AllPropertiesLookup::kType, .children = OneChild<AllPropertiesLookup>, .same_own_fields = NoOwnFields},
     KindRules{.kind = &IfOperator::kType, .children = IfChildren, .same_own_fields = NoOwnFields},

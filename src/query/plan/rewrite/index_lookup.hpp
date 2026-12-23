@@ -69,7 +69,7 @@ template <typename TDbAccessor>
 auto EstimateInListSum(TDbAccessor *db, storage::LabelId label, std::vector<storage::PropertyPath> const &properties,
                        ListLiteral const &list, size_t slot, std::vector<storage::PropertyValueRange> &pvrs,
                        Parameters const &parameters) -> std::optional<double> {
-  auto *mapper = db->GetStorageAccessor()->GetNameIdMapper();
+  auto *mapper = db->GetNameIdMapper();
   double sum = 0.0;
   for (auto *elem : list.elements_) {
     auto resolved = ExpressionRange::Equal(elem).ResolveAtPlantime(parameters, mapper);
@@ -78,6 +78,87 @@ auto EstimateInListSum(TDbAccessor *db, storage::LabelId label, std::vector<stor
     sum += db->VerticesCount(label, properties, pvrs);
   }
   return sum;
+}
+
+/// The slots whose range is an `IN` list unresolved at plan time, left open so each can be counted on its own.
+/// Shared, because the estimate and the Unwind factor above it must agree on which slots those are.
+inline auto TakeUnresolvedInSlots(std::vector<ExpressionRange> const &expression_ranges,
+                                  std::vector<std::optional<storage::PropertyValueRange>> &maybe_ranges)
+    -> std::vector<size_t> {
+  std::vector<size_t> in_slots;
+  for (size_t slot = 0; slot != expression_ranges.size(); ++slot) {
+    if (maybe_ranges[slot] || !expression_ranges[slot].membership_list_) continue;
+    in_slots.push_back(slot);
+    maybe_ranges[slot] = storage::PropertyValueRange::IsNotNull();
+  }
+  return in_slots;
+}
+
+/// Rows a label-properties scan yields when an `IN` list on it is only known once the query runs. Each list is
+/// counted element by element; several are combined by assuming they vary independently, which the clamp to the
+/// whole range keeps honest. Absent when no estimate can be made, so each caller supplies its own fallback.
+///
+/// Neither floored nor divided here: whether an Unwind above the scan has already multiplied the cardinality by
+/// the list length differs between the callers, so it belongs with the caller that knows.
+template <typename TDbAccessor>
+auto EstimateInListRows(TDbAccessor *db, storage::LabelId label, std::vector<storage::PropertyPath> const &properties,
+                        std::vector<ExpressionRange> const &expression_ranges,
+                        std::vector<std::optional<storage::PropertyValueRange>> maybe_ranges,
+                        Parameters const &parameters) -> std::optional<double> {
+  auto const in_slots = TakeUnresolvedInSlots(expression_ranges, maybe_ranges);
+  if (in_slots.empty()) return std::nullopt;
+  // A slot that is neither resolved nor an IN list leaves the whole shape unknown.
+  if (ranges::any_of(maybe_ranges, [](auto const &pvr) { return pvr == std::nullopt; })) return std::nullopt;
+
+  auto pvrs = maybe_ranges | ranges::views::transform([](auto const &opt) { return *opt; }) | ranges::to_vector;
+  if (in_slots.size() == 1) {
+    return EstimateInListSum(db,
+                             label,
+                             properties,
+                             *expression_ranges[in_slots.front()].membership_list_,
+                             in_slots.front(),
+                             pvrs,
+                             parameters);
+  }
+
+  auto const total = db->VerticesCount(label, properties, pvrs);
+  if (total == 0) return 0.0;
+  double result = 1.0;
+  for (auto slot : in_slots) {
+    auto const marginal =
+        EstimateInListSum(db, label, properties, *expression_ranges[slot].membership_list_, slot, pvrs, parameters);
+    if (!marginal) return std::nullopt;
+    result *= *marginal;
+    // The next list is counted with this one open again, as the others already are.
+    pvrs[slot] = storage::PropertyValueRange::IsNotNull();
+  }
+  result /= std::pow(static_cast<double>(total), static_cast<double>(in_slots.size() - 1));
+  return std::min(result, static_cast<double>(total));
+}
+
+/// The range a property filter stands for. An `IN` carries its list separately, since the scan reads one element
+/// per input row rather than the list.
+inline auto FilterToExpressionRange(FilterInfo const &filter, ListLiteral *membership_list = nullptr)
+    -> ExpressionRange {
+  DMG_ASSERT(filter.property_filter);
+  switch (filter.property_filter->type_) {
+    case PropertyFilter::Type::EQUAL:
+      return ExpressionRange::Equal(filter.property_filter->value_);
+    case PropertyFilter::Type::IN:
+      return ExpressionRange::In(filter.property_filter->value_, membership_list);
+    case PropertyFilter::Type::REGEX_MATCH:
+      return ExpressionRange::RegexMatch(filter.property_filter->value_);
+    case PropertyFilter::Type::STARTS_WITH:
+      return ExpressionRange::StartsWith(filter.property_filter->value_);
+    case PropertyFilter::Type::CONTAINS:
+      return ExpressionRange::Contains(filter.property_filter->value_);
+    case PropertyFilter::Type::ENDS_WITH:
+      return ExpressionRange::EndsWith(filter.property_filter->value_);
+    case PropertyFilter::Type::RANGE:
+      return ExpressionRange::Range(filter.property_filter->lower_bound_, filter.property_filter->upper_bound_);
+    case PropertyFilter::Type::IS_NOT_NULL:
+      return ExpressionRange::IsNotNull();
+  }
 }
 
 /// Holds a given query's index hints after sorting them by type
@@ -1331,8 +1412,12 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
       return to_score(found.filters) < to_score(candidate_filters);
     };
 
+    auto const counted_rows = RowsAdmittedByEach(candidate_label_properties_indices | rv::values);
+
+    std::size_t candidate_index = 0;
     for (const auto &[key, candidate] : candidate_label_properties_indices) {
       const auto &[label_ix, prop_ixs] = key;
+      auto const at = candidate_index++;
 
       auto const &storage_label = candidate.info_.label_;
       auto const &storage_properties = candidate.info_.properties_;
@@ -1346,7 +1431,7 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
       // 6. The index with fewer vertices is better (minor tie-breaker)
       // 7. The index with more optimized filter type is better (final tie-breaker)
 
-      int64_t vertex_count = db_->VerticesCount(storage_label, storage_properties);
+      int64_t vertex_count = counted_rows ? (*counted_rows)[at] : db_->VerticesCount(storage_label, storage_properties);
       std::optional<storage::LabelPropertyIndexStats> new_stats = db_->GetIndexStats(storage_label, storage_properties);
       auto const make_label_property_index = [&]() -> LabelPropertyIndex {
         return {
@@ -1379,8 +1464,11 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
         continue;
       }
 
-      if (int cmp_res = compare_indices(found, new_stats, vertex_count);
-          cmp_res == -1 ||
+      // An average group size says how many rows one equality yields. Where every candidate's bounds could
+      // be counted, that count already says how many rows this scan yields, whatever the filter is, so it
+      // decides. Statistics rank only what no count could reach, which is a list read an element per row.
+      int const cmp_res = counted_rows ? 0 : compare_indices(found, new_stats, vertex_count);
+      if (cmp_res == -1 ||
           (cmp_res == 0 && (vertex_count < found->vertex_count ||
                             (vertex_count == found->vertex_count && is_better_type(candidate.filters_, *found))))) {
         found = make_label_property_index();
@@ -1398,6 +1486,52 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
       }
     }
     return found;
+  }
+
+  /// What each candidate's bounds admit, in the order given, or absent if even one could not be counted.
+  /// Ranking is all or nothing: every candidate by what its bounds admit, or every candidate by what its
+  /// index holds. Mixing the two compares unlike numbers, and the candidate that cannot be counted loses
+  /// every time. Absent is a different answer from an empty list, which is what no candidates would give.
+  auto RowsAdmittedByEach(std::ranges::range auto &&candidates) -> std::optional<std::vector<int64_t>> {
+    std::vector<int64_t> admitted;
+    for (auto const &candidate : candidates) {
+      auto const estimate =
+          RowsAdmittedByCandidate(candidate.info_.label_, candidate.info_.properties_, candidate.filters_);
+      if (!estimate) return std::nullopt;
+      admitted.push_back(*estimate);
+    }
+    return admitted;
+  }
+
+  /// How many entries this candidate's own filters admit, which is what its scan would read. How many the index
+  /// holds says nothing about that: a bound admitting one entry of a large index beats one admitting most of a
+  /// small index. Absent when a value is not known until the query runs, and for a list.
+  ///
+  /// A list could be counted here, element by element, the way the scan's cost already is. Measured, it moved
+  /// no shape's execution and added a count per element per candidate to every planning run, so a list is left
+  /// to the statistics instead. They are the right question for one: a list is a set of equalities, which is
+  /// what an average group size describes.
+  auto RowsAdmittedByCandidate(storage::LabelId label, std::vector<storage::PropertyPath> const &properties,
+                               std::vector<FilterInfo> const &filters) -> std::optional<int64_t> {
+    if (filters.size() > properties.size()) return std::nullopt;
+    if (std::ranges::any_of(filters, [](FilterInfo const &f) {
+          return !f.property_filter || f.property_filter->type_ == PropertyFilter::Type::IN;
+        })) {
+      return std::nullopt;
+    }
+    auto *mapper = db_->GetNameIdMapper();
+    std::vector<storage::PropertyValueRange> ranges;
+    ranges.reserve(properties.size());
+    for (auto const &filter : filters) {
+      auto resolved = FilterToExpressionRange(filter).ResolveAtPlantime(parameters_, mapper);
+      if (!resolved) return std::nullopt;
+      ranges.push_back(*std::move(resolved));
+    }
+    // The scan is given one range per filter and checks no slot past them, so a slot no filter covers is left
+    // out here too, rather than padded with a range that would drop the entries holding no value there.
+    // Counting the index whole instead would make an index the query covers in part look worse than one it
+    // covers entirely.
+    return db_->VerticesCount(label, properties, ranges);
   }
 
   // Find the best index group for the given symbol. Firstly, we prioritize the group with most index hints.
@@ -1431,11 +1565,13 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
         std::optional<LabelPropertiesIndexCandidate> best_label_property_index;
         bool best_has_hint = false;
         auto indices = indices_with_label(label);
+        auto const counted_rows = RowsAdmittedByEach(indices);
+        std::size_t at = 0;
 
         // Try to find the best LabelPropertyIndex
         for (const auto &label_prop : indices) {
           auto storage_properties = label_prop.info_.properties_;
-          auto vertex_count = db_->VerticesCount(label_id, storage_properties);
+          auto vertex_count = counted_rows ? (*counted_rows)[at++] : db_->VerticesCount(label_id, storage_properties);
           bool has_hint = index_hints_.HasLabelPropertiesIndex(db_, label_id, storage_properties);
           if (vertex_count < best_vertex_count || (has_hint && !best_has_hint)) {
             if (!best_has_hint && has_hint) {
@@ -1585,47 +1721,13 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
 
           return db_->VerticesCount(scan_op->label_, scan_op->properties_, propertyvalue_ranges);
         }
-        // Collect unresolved IN slots and batch-set to IsNotNull.
-        std::vector<size_t> in_slots;
-        for (size_t i = 0; i < scan_op->expression_ranges_.size(); ++i) {
-          if (maybe_propertyvalue_ranges[i] || !scan_op->expression_ranges_[i].membership_list_) continue;
-          in_slots.push_back(i);
-          maybe_propertyvalue_ranges[i] = storage::PropertyValueRange::IsNotNull();
-        }
-        if (in_slots.empty()) return db_->VerticesCount(scan_op->label_, scan_op->properties_) * CardParam::kFilter;
-        // If non-IN slots are still unresolved, fall back.
-        if (ranges::any_of(maybe_propertyvalue_ranges, [](auto const &pvr) { return pvr == std::nullopt; }))
-          return db_->VerticesCount(scan_op->label_, scan_op->properties_) * CardParam::kFilter;
-        auto pvrs = maybe_propertyvalue_ranges | ranges::views::transform([](auto const &opt) { return *opt; }) |
-                    ranges::to_vector;
-        if (in_slots.size() == 1) {
-          auto sum = EstimateInListSum(db_,
-                                       scan_op->label_,
-                                       scan_op->properties_,
-                                       *scan_op->expression_ranges_[in_slots[0]].membership_list_,
-                                       in_slots[0],
-                                       pvrs,
-                                       parameters_);
-          return sum.value_or(db_->VerticesCount(scan_op->label_, scan_op->properties_) * CardParam::kFilter);
-        }
-        // Multiple IN slots: independence assumption.
-        auto const total = db_->VerticesCount(scan_op->label_, scan_op->properties_, pvrs);
-        if (total == 0) return 0.0;
-        double result = 1.0;
-        for (auto slot : in_slots) {
-          auto marginal = EstimateInListSum(db_,
-                                            scan_op->label_,
-                                            scan_op->properties_,
-                                            *scan_op->expression_ranges_[slot].membership_list_,
-                                            slot,
-                                            pvrs,
-                                            parameters_);
-          if (!marginal) return db_->VerticesCount(scan_op->label_, scan_op->properties_) * CardParam::kFilter;
-          result *= *marginal;
-          pvrs[slot] = storage::PropertyValueRange::IsNotNull();
-        }
-        result /= std::pow(static_cast<double>(total), static_cast<double>(in_slots.size() - 1));
-        return std::min(result, static_cast<double>(total));
+        auto const rows = EstimateInListRows(db_,
+                                             scan_op->label_,
+                                             scan_op->properties_,
+                                             scan_op->expression_ranges_,
+                                             std::move(maybe_propertyvalue_ranges),
+                                             parameters_);
+        return rows.value_or(db_->VerticesCount(scan_op->label_, scan_op->properties_) * CardParam::kFilter);
       });
       return static_cast<double>(cardinality);
     }
@@ -1813,34 +1915,8 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
       return true;
     };
 
-    auto const to_expression_range = [&](auto &&filter, ListLiteral *membership_list = nullptr) -> ExpressionRange {
-      DMG_ASSERT(filter.property_filter);
-      switch (filter.property_filter->type_) {
-        case PropertyFilter::Type::EQUAL: {
-          return ExpressionRange::Equal(filter.property_filter->value_);
-        }
-        case PropertyFilter::Type::IN: {
-          return ExpressionRange::In(filter.property_filter->value_, membership_list);
-        }
-        case PropertyFilter::Type::REGEX_MATCH: {
-          return ExpressionRange::RegexMatch(filter.property_filter->value_);
-        }
-        case PropertyFilter::Type::STARTS_WITH: {
-          return ExpressionRange::StartsWith(filter.property_filter->value_);
-        }
-        case PropertyFilter::Type::CONTAINS: {
-          return ExpressionRange::Contains(filter.property_filter->value_);
-        }
-        case PropertyFilter::Type::ENDS_WITH: {
-          return ExpressionRange::EndsWith(filter.property_filter->value_);
-        }
-        case PropertyFilter::Type::RANGE: {
-          return ExpressionRange::Range(filter.property_filter->lower_bound_, filter.property_filter->upper_bound_);
-        }
-        case PropertyFilter::Type::IS_NOT_NULL: {
-          return ExpressionRange::IsNotNull();
-        }
-      }
+    auto const to_expression_range = [](auto &&filter, ListLiteral *membership_list = nullptr) -> ExpressionRange {
+      return FilterToExpressionRange(filter, membership_list);
     };
 
     // Lower an `x IN list` filter to a per-element index scan: chain

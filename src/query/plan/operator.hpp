@@ -21,8 +21,6 @@
 #include <variant>
 #include <vector>
 
-#include <boost/unordered/unordered_flat_map.hpp>
-
 #include "query/common.hpp"
 #include "query/frontend/semantic/symbol.hpp"
 #include "query/parameters.hpp"
@@ -415,16 +413,6 @@ using StorageLabelType = std::variant<storage::LabelId, Expression *>;
 /// A property named in the query, or the key expression of `n[key]` evaluated per row.
 using StorageProperty = std::variant<storage::PropertyId, Expression *>;
 using StorageEdgeType = std::variant<storage::EdgeTypeId, Expression *>;
-
-struct PropertyKeyHash {
-  using is_transparent = void;
-
-  size_t operator()(std::string_view name) const { return std::hash<std::string_view>{}(name); }
-};
-
-/// The property names a cursor has resolved, and their ids. Names are never unmapped, so an entry stays valid
-/// for the cursor's life. Lookups are heterogeneous, so a name held as anything string-like needs no copy.
-using PropertyKeyIds = boost::unordered_flat_map<std::string, storage::PropertyId, PropertyKeyHash, std::equal_to<>>;
 
 struct NodeCreationInfo {
   static const utils::TypeInfo kType;
@@ -1549,7 +1537,6 @@ class SetProperty : public memgraph::query::plan::LogicalOperator {
    private:
     const SetProperty &self_;
     const UniqueCursorPtr input_cursor_;
-    PropertyKeyIds key_ids_;
   };
 };
 
@@ -1646,7 +1633,6 @@ class SetProperties : public memgraph::query::plan::LogicalOperator {
    private:
     const SetProperties &self_;
     const UniqueCursorPtr input_cursor_;
-    PropertyKeyIds cached_name_id_{};
   };
 };
 
@@ -1736,7 +1722,6 @@ class RemoveProperty : public memgraph::query::plan::LogicalOperator {
    private:
     const RemoveProperty &self_;
     const UniqueCursorPtr input_cursor_;
-    PropertyKeyIds key_ids_;
   };
 };
 

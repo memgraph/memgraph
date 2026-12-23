@@ -77,7 +77,6 @@ std::vector<std::vector<TypedValue>> CollectRows(LogicalOperator &plan, Executio
   return rows;
 }
 
-template <typename StorageType>
 class ParallelExecution : public ::testing::Test {
  public:
   void SetUp() override {
@@ -101,7 +100,7 @@ class ParallelExecution : public ::testing::Test {
     return context;
   }
 
-  std::unique_ptr<memgraph::storage::Storage> db{new StorageType()};
+  std::unique_ptr<memgraph::storage::Storage> db{new memgraph::storage::InMemoryStorage()};
   AstStorage storage;
   memgraph::utils::PriorityThreadPool pool{kBranches, 1};
 
@@ -109,11 +108,8 @@ class ParallelExecution : public ::testing::Test {
   int32_t saved_num_workers_{0};
 };
 
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
-TYPED_TEST_SUITE(ParallelExecution, StorageTypes);
-
-TYPED_TEST(ParallelExecution, OrderByLimitBelowTheProjectionTakesTheTopRowsInOrder) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(ParallelExecution, OrderByLimitBelowTheProjectionTakesTheTopRowsInOrder) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   auto label = dba.NameToLabel("P");
   auto prop_a = dba.NameToProperty("a");
@@ -140,7 +136,7 @@ TYPED_TEST(ParallelExecution, OrderByLimitBelowTheProjectionTakesTheTopRowsInOrd
                                                    ORDER_BY(PROPERTY_LOOKUP(dba, "n", prop_b)),
                                                    LIMIT(LITERAL(kLimit)))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto plan = PlanQuery(query, this->storage, symbol_table, &dba);
+  auto plan = PlanQuery(query, storage, symbol_table, &dba);
 
   // Without this shape the row assertions below prove nothing.
   auto *produce = dynamic_cast<Produce *>(plan.get());
@@ -149,7 +145,7 @@ TYPED_TEST(ParallelExecution, OrderByLimitBelowTheProjectionTakesTheTopRowsInOrd
   ASSERT_NE(limit, nullptr);
   ASSERT_NE(dynamic_cast<OrderByParallel *>(limit->input_.get()), nullptr);
 
-  auto context = this->MakeParallelContext(symbol_table, &dba);
+  auto context = MakeParallelContext(symbol_table, &dba);
   auto results = CollectProduce(*produce, &context);
 
   ASSERT_EQ(results.size(), kLimit);
@@ -159,8 +155,8 @@ TYPED_TEST(ParallelExecution, OrderByLimitBelowTheProjectionTakesTheTopRowsInOrd
   }
 }
 
-TYPED_TEST(ParallelExecution, OrderBySkipLimitBelowTheProjectionTakesTheMiddleRowsInOrder) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(ParallelExecution, OrderBySkipLimitBelowTheProjectionTakesTheMiddleRowsInOrder) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   auto label = dba.NameToLabel("P");
   auto prop_a = dba.NameToProperty("a");
@@ -188,7 +184,7 @@ TYPED_TEST(ParallelExecution, OrderBySkipLimitBelowTheProjectionTakesTheMiddleRo
                                                    SKIP(LITERAL(kSkip)),
                                                    LIMIT(LITERAL(kLimit)))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto plan = PlanQuery(query, this->storage, symbol_table, &dba);
+  auto plan = PlanQuery(query, storage, symbol_table, &dba);
 
   auto *produce = dynamic_cast<Produce *>(plan.get());
   ASSERT_NE(produce, nullptr);
@@ -198,7 +194,7 @@ TYPED_TEST(ParallelExecution, OrderBySkipLimitBelowTheProjectionTakesTheMiddleRo
   ASSERT_NE(skip, nullptr);
   ASSERT_NE(dynamic_cast<OrderByParallel *>(skip->input_.get()), nullptr);
 
-  auto context = this->MakeParallelContext(symbol_table, &dba);
+  auto context = MakeParallelContext(symbol_table, &dba);
   auto results = CollectProduce(*produce, &context);
 
   ASSERT_EQ(results.size(), kLimit);
@@ -208,8 +204,8 @@ TYPED_TEST(ParallelExecution, OrderBySkipLimitBelowTheProjectionTakesTheMiddleRo
   }
 }
 
-TYPED_TEST(ParallelExecution, OrderByLimitBelowTheProjectionSortsWhenBranchesHaveNoRows) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(ParallelExecution, OrderByLimitBelowTheProjectionSortsWhenBranchesHaveNoRows) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   auto label = dba.NameToLabel("P");
   auto prop_a = dba.NameToProperty("a");
@@ -234,11 +230,11 @@ TYPED_TEST(ParallelExecution, OrderByLimitBelowTheProjectionSortsWhenBranchesHav
                                                    ORDER_BY(PROPERTY_LOOKUP(dba, "n", prop_b)),
                                                    LIMIT(LITERAL(10)))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto plan = PlanQuery(query, this->storage, symbol_table, &dba);
+  auto plan = PlanQuery(query, storage, symbol_table, &dba);
 
   auto *produce = dynamic_cast<Produce *>(plan.get());
   ASSERT_NE(produce, nullptr);
-  auto context = this->MakeParallelContext(symbol_table, &dba);
+  auto context = MakeParallelContext(symbol_table, &dba);
   auto results = CollectProduce(*produce, &context);
 
   ASSERT_EQ(results.size(), kRows);
@@ -248,8 +244,8 @@ TYPED_TEST(ParallelExecution, OrderByLimitBelowTheProjectionSortsWhenBranchesHav
   }
 }
 
-TYPED_TEST(ParallelExecution, OrderByLimitBelowTheProjectionRestoresEverythingTheProjectionReads) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(ParallelExecution, OrderByLimitBelowTheProjectionRestoresEverythingTheProjectionReads) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   auto label_p = dba.NameToLabel("P");
   auto label_q = dba.NameToLabel("Q");
@@ -287,7 +283,7 @@ TYPED_TEST(ParallelExecution, OrderByLimitBelowTheProjectionRestoresEverythingTh
              ORDER_BY(PROPERTY_LOOKUP(dba, "n", prop_b)),
              LIMIT(LITERAL(kLimit)))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto plan = PlanQuery(query, this->storage, symbol_table, &dba);
+  auto plan = PlanQuery(query, storage, symbol_table, &dba);
 
   auto *produce = dynamic_cast<Produce *>(plan.get());
   ASSERT_NE(produce, nullptr);
@@ -295,7 +291,7 @@ TYPED_TEST(ParallelExecution, OrderByLimitBelowTheProjectionRestoresEverythingTh
   ASSERT_NE(limit, nullptr);
   ASSERT_NE(dynamic_cast<OrderByParallel *>(limit->input_.get()), nullptr);
 
-  auto context = this->MakeParallelContext(symbol_table, &dba);
+  auto context = MakeParallelContext(symbol_table, &dba);
   auto results = CollectProduce(*produce, &context);
 
   ASSERT_EQ(results.size(), kLimit);
@@ -306,8 +302,8 @@ TYPED_TEST(ParallelExecution, OrderByLimitBelowTheProjectionRestoresEverythingTh
   }
 }
 
-TYPED_TEST(ParallelExecution, OrderByLimitBelowTheProjectionKeepsTheSmallestKeysWhenKeysRepeat) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(ParallelExecution, OrderByLimitBelowTheProjectionKeepsTheSmallestKeysWhenKeysRepeat) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   auto label = dba.NameToLabel("P");
   auto prop_b = dba.NameToProperty("b");
@@ -331,11 +327,11 @@ TYPED_TEST(ParallelExecution, OrderByLimitBelowTheProjectionKeepsTheSmallestKeys
                                                    ORDER_BY(PROPERTY_LOOKUP(dba, "n", prop_b)),
                                                    LIMIT(LITERAL(kLimit)))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto plan = PlanQuery(query, this->storage, symbol_table, &dba);
+  auto plan = PlanQuery(query, storage, symbol_table, &dba);
 
   auto *produce = dynamic_cast<Produce *>(plan.get());
   ASSERT_NE(produce, nullptr);
-  auto context = this->MakeParallelContext(symbol_table, &dba);
+  auto context = MakeParallelContext(symbol_table, &dba);
   auto results = CollectProduce(*produce, &context);
 
   // Every key has the same number of rows, so the limit takes whole groups of keys.
@@ -347,8 +343,8 @@ TYPED_TEST(ParallelExecution, OrderByLimitBelowTheProjectionKeepsTheSmallestKeys
   }
 }
 
-TYPED_TEST(ParallelExecution, OrderByLimitOverAnAggregateGivesEachGroupItsOwnValue) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(ParallelExecution, OrderByLimitOverAnAggregateGivesEachGroupItsOwnValue) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   auto label = dba.NameToLabel("P");
   auto prop_g = dba.NameToProperty("g");
@@ -376,9 +372,9 @@ TYPED_TEST(ParallelExecution, OrderByLimitOverAnAggregateGivesEachGroupItsOwnVal
       PARALLEL_QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n", "P"))),
                                   RETURN(as_g, as_s, ORDER_BY(IDENT("s"), Ordering::DESC), LIMIT(LITERAL(kLimit)))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto plan = PlanQuery(query, this->storage, symbol_table, &dba);
+  auto plan = PlanQuery(query, storage, symbol_table, &dba);
 
-  auto context = this->MakeParallelContext(symbol_table, &dba);
+  auto context = MakeParallelContext(symbol_table, &dba);
   auto results = CollectRows(*plan, &context);
 
   ASSERT_EQ(results.size(), kLimit);
@@ -390,8 +386,8 @@ TYPED_TEST(ParallelExecution, OrderByLimitOverAnAggregateGivesEachGroupItsOwnVal
   }
 }
 
-TYPED_TEST(ParallelExecution, OrderByLimitOverAProjectedBranchEvaluatesTheBranchPerRow) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(ParallelExecution, OrderByLimitOverAProjectedBranchEvaluatesTheBranchPerRow) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   auto label = dba.NameToLabel("P");
   auto edge_type = dba.NameToEdgeType("E");
@@ -427,9 +423,9 @@ TYPED_TEST(ParallelExecution, OrderByLimitOverAProjectedBranchEvaluatesTheBranch
                                                    ORDER_BY(PROPERTY_LOOKUP(dba, "n", prop_b)),
                                                    LIMIT(LITERAL(kLimit)))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto plan = PlanQuery(query, this->storage, symbol_table, &dba);
+  auto plan = PlanQuery(query, storage, symbol_table, &dba);
 
-  auto context = this->MakeParallelContext(symbol_table, &dba);
+  auto context = MakeParallelContext(symbol_table, &dba);
   auto results = CollectRows(*plan, &context);
 
   ASSERT_EQ(results.size(), kLimit);

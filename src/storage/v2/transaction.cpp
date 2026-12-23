@@ -11,6 +11,14 @@
 
 #include "storage/v2/transaction.hpp"
 #include "storage/v2/async_indexer.hpp"
+// The label and edge-type snapshots are read here, so those indexes are needed and not just
+// their names. The rest arrive with them through the composite.
+#include "storage/v2/inmemory/edge_property_index.hpp"
+#include "storage/v2/inmemory/edge_type_index.hpp"
+#include "storage/v2/inmemory/edge_type_property_index.hpp"
+#include "storage/v2/inmemory/label_index.hpp"
+#include "storage/v2/inmemory/label_property_index.hpp"
+#include "storage/v2/inmemory/vertex_property_index.hpp"
 
 namespace memgraph::storage {
 

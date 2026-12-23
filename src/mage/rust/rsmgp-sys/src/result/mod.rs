@@ -242,6 +242,9 @@ pub enum Error {
     UnableToInsertResultValue,
 
     // VALUE
+    #[snafu(display("Value type is not representable by this library."))]
+    UnsupportedValueType,
+
     #[snafu(display("Unable to create new CString."))]
     UnableToCreateCString,
 

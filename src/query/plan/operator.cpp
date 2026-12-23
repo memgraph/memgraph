@@ -13,6 +13,7 @@
 #include <concepts>
 #include <range/v3/all.hpp>
 #include "metrics/prometheus_metrics.hpp"
+#include "query/plan/operator_evaluation.hpp"
 #include "query/relations/comparability.hpp"
 #include "query/relations/equality.hpp"
 #include "query/relations/orderability.hpp"
@@ -62,6 +63,7 @@
 #include "query/graph.hpp"
 #include "query/interpret/eval.hpp"
 #include "query/interpret/property_as_value.hpp"
+#include "query/name_cache.hpp"
 #include "query/parallel_state.hpp"
 #include "query/parse_config_map.hpp"
 #include "query/path.hpp"
@@ -327,7 +329,7 @@ auto ExpressionRange::Evaluate(ExpressionEvaluator &evaluator) const -> storage:
         return storage::PropertyValueRange::Invalid(*lower_bound, *upper_bound);
       }
 
-      // InMemoryLabelPropertyIndex::Iterable is responsible to make sure an unset lower/upper
+      // LabelPropertyIndex::Iterable is responsible to make sure an unset lower/upper
       // bound will be limited to the stretch of the order the other bound is compared over
       return storage::PropertyValueRange::Bounded(lower_bound, upper_bound);
     }
@@ -421,7 +423,9 @@ std::optional<storage::ExternalPropertyValue> ConstExternalPropertyValue(const E
   if (auto *literal = utils::Downcast<const PrimitiveLiteral>(expression)) {
     return literal->value_;
   } else if (auto *param_lookup = utils::Downcast<const ParameterLookup>(expression)) {
-    return parameters.AtTokenPosition(param_lookup->token_position_);
+    // A parameter the caller has not bound is not known at plan time, which is what the absent result says.
+    if (auto const *value = parameters.MaybeAtTokenPosition(param_lookup->token_position_)) return *value;
+    return std::nullopt;
   }
   return std::nullopt;
 }
@@ -499,7 +503,7 @@ auto ExpressionRange::ResolveAtPlantime(Parameters const &params, storage::NameI
         return storage::PropertyValueRange::Invalid(*lower_bound, *upper_bound);
       }
 
-      // InMemoryLabelPropertyIndex::Iterable is responsible to make sure an unset lower/upper
+      // LabelPropertyIndex::Iterable is responsible to make sure an unset lower/upper
       // bound will be limited to the stretch of the order the other bound is compared over
       return storage::PropertyValueRange::Bounded(lower_bound, upper_bound);
     }
@@ -610,47 +614,125 @@ auto MakeThrowingAborter(ExecutionContext const &context) -> std::function<void(
   return [stopping_context = context.stopping_context]() { ThrowIfAborting(stopping_context); };
 }
 
-std::vector<storage::LabelId> EvaluateLabels(const std::vector<StorageLabelType> &labels,
-                                             ExpressionEvaluator &evaluator, DbAccessor *dba) {
-  std::vector<storage::LabelId> result;
-  result.reserve(labels.size());
-  for (const auto &label : labels) {
-    if (const auto *label_atom = std::get_if<storage::LabelId>(&label)) {
-      result.emplace_back(*label_atom);
-    } else {
-      const auto value = std::get<Expression *>(label)->Accept(evaluator);
-      if (value.IsString()) {
-        result.emplace_back(dba->NameToLabel(value.ValueString()));
-      } else if (value.IsList()) {
-        for (const auto &label : value.ValueList()) {
-          result.emplace_back(dba->NameToLabel(label.ValueString()));
-        }
-      } else {
-        throw QueryRuntimeException(
-            fmt::format("Expected to evaluate labels of String or List[String] type, got {}.", value.type()));
-      }
+namespace {
+
+/// Walks the labels a CREATE, SET or REMOVE names on one row, calling `on_id` for a label the query spelled
+/// out and `on_name` for one an expression names. A wrong type always raises; a null or empty name raises for
+/// a node subject and names nothing otherwise.
+template <typename OnId, typename OnName>
+void ForEachRowLabel(const std::vector<StorageLabelType> &labels, bool node_subject, ExpressionEvaluator &evaluator,
+                     const OnId &on_id, const OnName &on_name) {
+  auto named = [&](std::optional<std::string_view> name) {
+    if (name && !name->empty()) {
+      on_name(*name);
+    } else if (node_subject) {
+      throw QueryRuntimeException(name ? kEmptyLabelName : kNullLabelName);
     }
+  };
+  for (const auto &label : labels) {
+    std::visit(utils::Overloaded{
+                   [&](storage::LabelId id) { on_id(id); },
+                   [&](Expression *expression) { ForEachDynamicLabelName(expression->Accept(evaluator), named); },
+               },
+               label);
   }
-  return result;
 }
 
+/// The label ids a write puts on one row, every name interned like the static spelling, REMOVE too.
+std::vector<storage::LabelId> EvaluateLabels(const std::vector<StorageLabelType> &labels, bool node_subject,
+                                             ExpressionEvaluator &evaluator, ExecutionContext const &context) {
+  std::vector<storage::LabelId> ids;
+  ids.reserve(labels.size());
+  ForEachRowLabel(
+      labels,
+      node_subject,
+      evaluator,
+      [&](storage::LabelId id) { ids.emplace_back(id); },
+      [&](std::string_view name) { ids.emplace_back(NameToLabel(context, name)); });
+  return ids;
+}
+
+/// The labels a write puts on one row, once the permissions allow it. Where no check runs the names go
+/// straight to ids; where one does, it reads the names and only an allowed write interns them.
+std::vector<storage::LabelId> EvaluateAllowedLabels(const std::vector<StorageLabelType> &labels, bool node_subject,
+                                                    ExpressionEvaluator &evaluator, ExecutionContext &context,
+                                                    [[maybe_unused]] AuthQuery::FineGrainedPrivilege privilege,
+                                                    [[maybe_unused]] std::string_view refusal) {
+#ifdef MG_ENTERPRISE
+  if (license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker) {
+    // Only a label an expression names can be interned here, so a write that spells all of its labels out
+    // has nothing to protect and is decided from the ids it already holds.
+    const bool any_named_by_expression = std::ranges::any_of(
+        labels, [](const StorageLabelType &label) { return std::holds_alternative<Expression *>(label); });
+    if (!any_named_by_expression) {
+      auto ids = EvaluateLabels(labels, node_subject, evaluator, context);
+      if (!context.auth_checker->Has(std::span<storage::LabelId const>{ids}, privilege)) {
+        throw QueryRuntimeException(refusal);
+      }
+      return ids;
+    }
+
+    // A label the query spelled out is already interned, so it keeps its id and only lends its name to the
+    // decision. A label an expression names has no id yet, and gets one only once the decision allows it.
+    std::vector<std::string> names;
+    std::vector<storage::LabelId> ids;
+    names.reserve(labels.size());
+    ids.reserve(labels.size());
+    ForEachRowLabel(
+        labels,
+        node_subject,
+        evaluator,
+        [&](storage::LabelId id) {
+          ids.emplace_back(id);
+          names.emplace_back(context.db_accessor->LabelToName(id));
+        },
+        [&](std::string_view name) {
+          ids.emplace_back(storage::kInvalidLabelId);
+          names.emplace_back(name);
+        });
+    if (!context.auth_checker->Has(std::span<std::string const>{names}, privilege)) {
+      throw QueryRuntimeException(refusal);
+    }
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+      if (ids[i] == storage::kInvalidLabelId) ids[i] = NameToLabel(context, names[i]);
+    }
+    return ids;
+  }
+#endif
+  return EvaluateLabels(labels, node_subject, evaluator, context);
+}
+
+/// Storage answers a label write with whether it changed anything: adding a label the node already carries, or
+/// removing one it never had, is no error and no change. A write that changed nothing counts for nothing and
+/// notifies nobody, so both records are made here and cannot drift apart.
+template <typename RegisterTrigger>
+void RecordLabelWrite(ExecutionContext &context, bool changed, ExecutionStats::Key counter,
+                      const RegisterTrigger &register_trigger) {
+  if (!changed) return;
+  context.execution_stats[counter] += 1;
+  if (context.trigger_context_collector) register_trigger(*context.trigger_context_collector);
+}
+
+/// The trigger for a label a CREATE writes: a new vertex is reported whole, not label by label.
+constexpr auto kNoLabelTrigger = [](TriggerContextCollector &) {};
+
+}  // namespace
+
 storage::EdgeTypeId EvaluateEdgeType(const StorageEdgeType &edge_type, ExpressionEvaluator &evaluator,
-                                     DbAccessor *dba) {
+                                     ExecutionContext const &context) {
   if (const auto *edge_type_id = std::get_if<storage::EdgeTypeId>(&edge_type)) {
     return *edge_type_id;
   }
 
   auto edge_type_name = std::get<Expression *>(edge_type)->Accept(evaluator);
-  return dba->NameToEdgeType(edge_type_name.ValueString());
+  return NameToEdgeType(context, edge_type_name.ValueString());
 }
 
-/// Keeps the name-id mapper off the per-row path once a cursor has resolved a name.
-storage::PropertyId InternProperty(std::string_view name, DbAccessor &dba, PropertyKeyIds &interned) {
-  if (const auto it = interned.find(name); it != interned.end()) [[likely]]
-    return it->second;
-  const auto id = dba.NameToProperty(name);
-  interned.emplace(name, id);
-  return id;
+/// The cache this query resolves its per-row property names through. Bound on first
+/// use because a context is built before it has an accessor. A parallel branch runs on
+/// its own copy of the context, so no two threads reach one cache.
+storage::PropertyId PropertyOfName(std::string_view name, ExecutionContext &context) {
+  return NameToProperty(context, name);
 }
 
 /// Thread-safe shared state for parallel Distinct execution.
@@ -831,7 +913,7 @@ VertexAccessor const &CreateLocalVertex(const NodeCreationInfo &node_info, Frame
   auto new_node = dba.InsertVertex();
   context.execution_stats[ExecutionStats::Key::CREATED_NODES] += 1;
   for (const auto &label : labels) {
-    auto maybe_error = std::invoke([&] { return new_node.AddLabel(label); });
+    auto const maybe_error = std::invoke([&] { return new_node.AddLabel(label); });
     if (!maybe_error) {
       switch (maybe_error.error()) {
         case storage::Error::SERIALIZATION_ERROR:
@@ -845,7 +927,7 @@ VertexAccessor const &CreateLocalVertex(const NodeCreationInfo &node_info, Frame
           throw QueryRuntimeException("Unexpected error when setting a label.");
       }
     }
-    context.execution_stats[ExecutionStats::Key::CREATED_LABELS] += 1;
+    RecordLabelWrite(context, *maybe_error, ExecutionStats::Key::CREATED_LABELS, kNoLabelTrigger);
   }
   // TODO: PropsSetChecked allocates a PropertyValue, make it use context.memory
   // when we update PropertyValue with custom allocator.
@@ -859,7 +941,7 @@ VertexAccessor const &CreateLocalVertex(const NodeCreationInfo &node_info, Frame
   } else {
     auto property_map = evaluator.Visit(*std::get<ParameterLookup *>(node_info.properties));
     for (const auto &[key, value] : property_map.ValueMap()) {
-      properties.emplace(dba.NameToProperty(key),
+      properties.emplace(NameToProperty(context, key),
                          value.ToPropertyValue(context.db_accessor->GetStorageAccessor()->GetNameIdMapper()));
     }
   }
@@ -925,15 +1007,12 @@ bool CreateNode::CreateNodeCursor::Pull(Frame &frame, ExecutionContext &context)
       ExpressionEvaluator{&frame, context, storage::View::NEW, nullptr, &context.number_of_hops};
 
   if (input_cursor_->Pull(frame, context)) {
-    // we have to resolve the labels before we can check for permissions
-    auto labels = EvaluateLabels(self_.node_info_.labels, evaluator, context.db_accessor);
-
-#ifdef MG_ENTERPRISE
-    if (license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker &&
-        !context.auth_checker->Has(labels, memgraph::query::AuthQuery::FineGrainedPrivilege::CREATE)) {
-      throw QueryRuntimeException("Creating node failed: missing CREATE permission on labels.");
-    }
-#endif
+    auto labels = EvaluateAllowedLabels(self_.node_info_.labels,
+                                        /*node_subject=*/true,
+                                        evaluator,
+                                        context,
+                                        memgraph::query::AuthQuery::FineGrainedPrivilege::CREATE,
+                                        "Creating node failed: missing CREATE permission on labels.");
 
     auto const &created_vertex = CreateLocalVertex(self_.node_info_, &frame, context, labels, evaluator);
     if (context.trigger_context_collector) {
@@ -1018,7 +1097,7 @@ EdgeAccessor CreateEdge(const EdgeCreationInfo &edge_info, const storage::EdgeTy
     } else {
       auto property_map = evaluator->Visit(*std::get<ParameterLookup *>(edge_info.properties));
       for (const auto &[key, value] : property_map.ValueMap()) {
-        properties.emplace(dba->NameToProperty(key),
+        properties.emplace(NameToProperty(context, key),
                            value.ToPropertyValue(context.db_accessor->GetStorageAccessor()->GetNameIdMapper()));
       }
     }
@@ -1074,20 +1153,24 @@ bool CreateExpand::CreateExpandCursor::Pull(Frame &frame, ExecutionContext &cont
   ExpressionEvaluator evaluator =
       ExpressionEvaluator{&frame, context, storage::View::NEW, nullptr, &context.number_of_hops};
 
-  auto labels = EvaluateLabels(self_.node_info_.labels, evaluator, context.db_accessor);
-  auto edge_type = EvaluateEdgeType(self_.edge_info_.edge_type, evaluator, context.db_accessor);
+  auto edge_type = EvaluateEdgeType(self_.edge_info_.edge_type, evaluator, context);
 
 #ifdef MG_ENTERPRISE
-  if (license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker) {
-    if (!context.auth_checker->Has(edge_type, memgraph::query::AuthQuery::FineGrainedPrivilege::CREATE)) {
-      throw QueryRuntimeException("Creating edge failed: missing CREATE permission on edge type.");
-    }
-    if (!self_.existing_node_ &&
-        !context.auth_checker->Has(labels, memgraph::query::AuthQuery::FineGrainedPrivilege::CREATE)) {
-      throw QueryRuntimeException("Creating node failed: missing CREATE permission on labels.");
-    }
+  if (license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker &&
+      !context.auth_checker->Has(edge_type, memgraph::query::AuthQuery::FineGrainedPrivilege::CREATE)) {
+    throw QueryRuntimeException("Creating edge failed: missing CREATE permission on edge type.");
   }
 #endif
+
+  // An existing node is not being labelled, so nothing is checked and nothing of its own is written.
+  auto labels = self_.existing_node_
+                    ? EvaluateLabels(self_.node_info_.labels, /*node_subject=*/true, evaluator, context)
+                    : EvaluateAllowedLabels(self_.node_info_.labels,
+                                            /*node_subject=*/true,
+                                            evaluator,
+                                            context,
+                                            memgraph::query::AuthQuery::FineGrainedPrivilege::CREATE,
+                                            "Creating node failed: missing CREATE permission on labels.");
   // get the origin vertex
   TypedValue const &vertex_value = frame[self_.input_symbol_];
   ExpectType(self_.input_symbol_, vertex_value, TypedValue::Type::Vertex);
@@ -5728,7 +5811,7 @@ bool Filter::FilterCursor::Pull(Frame &frame, ExecutionContext &context) {
   // Like all filters, newly set values should not affect filtering of old
   // nodes and edges.
   ExpressionEvaluator evaluator{
-      &frame, context, storage::View::OLD, context.frame_change_collector, &context.number_of_hops};
+      &frame, context, kEvaluatedAt<Filter>, context.frame_change_collector, &context.number_of_hops};
 
   while (input_cursor_->Pull(frame, context)) {
     for (const auto &pattern_filter_cursor : pattern_filter_cursors_) {
@@ -5880,7 +5963,7 @@ bool Produce::ProduceCursor::Pull(Frame &frame, ExecutionContext &context) {
   if (input_cursor_->Pull(frame, context)) {
     // Produce should always yield the latest results.
     ExpressionEvaluator evaluator{
-        &frame, context, storage::View::NEW, context.frame_change_collector, &context.number_of_hops};
+        &frame, context, kEvaluatedAt<Produce>, context.frame_change_collector, &context.number_of_hops};
 
     for (auto *named_expr : self_.named_expressions_) {
       named_expr->Accept(evaluator);
@@ -6320,8 +6403,7 @@ std::optional<PropertyIx> ClonePropertyIx(const std::optional<PropertyIx> &prope
 /// The id this row writes: the static id, or `n[key]` evaluated now and interned like the static spelling
 /// (type checked before the null skip, emptiness after). Empty only for a null subject.
 std::optional<storage::PropertyId> PropertyOfRow(const StorageProperty &property, const TypedValue &subject,
-                                                 ExpressionEvaluator &evaluator, DbAccessor &dba,
-                                                 PropertyKeyIds &key_ids) {
+                                                 ExpressionEvaluator &evaluator, ExecutionContext &context) {
   if (const auto *id = std::get_if<storage::PropertyId>(&property)) [[likely]] {
     return *id;
   }
@@ -6330,7 +6412,7 @@ std::optional<storage::PropertyId> PropertyOfRow(const StorageProperty &property
   if (subject.IsNull()) return std::nullopt;
   const std::string_view name = key.ValueString();
   if (name.empty()) throw QueryRuntimeException("A dynamic property key must not be empty.");
-  return InternProperty(name, dba, key_ids);
+  return PropertyOfName(name, context);
 }
 }  // namespace
 
@@ -6394,7 +6476,7 @@ bool SetProperty::SetPropertyCursor::Pull(Frame &frame, ExecutionContext &contex
       ExpressionEvaluator{&frame, context, storage::View::NEW, nullptr, &context.number_of_hops};
 
   TypedValue lhs = self_.subject_->Accept(evaluator);
-  const auto maybe_property_id = PropertyOfRow(self_.property_, lhs, evaluator, *context.db_accessor, key_ids_);
+  const auto maybe_property_id = PropertyOfRow(self_.property_, lhs, evaluator, context);
   const TypedValue rhs = self_.rhs_->Accept(evaluator);  // before the null skip, as master: rhs errors surface on null
   if (!maybe_property_id) return true;
   const auto property_id = *maybe_property_id;
@@ -6713,10 +6795,10 @@ concept AccessorWithProperties =
 template <typename TRecordAccessor, typename CheckFn>
 void CheckPropertyPermissionsForSetProperties(TypedValue const &rhs, SetProperties::Op op,
                                               TRecordAccessor const &record, ExecutionContext &context,
-                                              PropertyKeyIds &cached_name_id, CheckFn const &check_prop) {
+                                              CheckFn const &check_prop) {
   auto check_map_keys = [&](auto const &map) {
     for (auto const &[key, _] : map) {
-      check_prop(InternProperty(key, *context.db_accessor, cached_name_id));
+      check_prop(PropertyOfName(key, context));
     }
   };
 
@@ -6763,7 +6845,7 @@ void CheckPropertyPermissionsForSetProperties(TypedValue const &rhs, SetProperti
 ///     RecordAccessor<Edge>
 template <AccessorWithProperties TRecordAccessor>
 void SetPropertiesOnRecord(TRecordAccessor *record, const TypedValue &rhs, SetProperties::Op op,
-                           ExecutionContext *context, PropertyKeyIds &cached_name_id) {
+                           ExecutionContext *context) {
   using PropertiesMap = std::map<storage::PropertyId, storage::PropertyValue>;
   std::optional<PropertiesMap> old_values;
   const bool should_register_change =
@@ -6881,7 +6963,7 @@ void SetPropertiesOnRecord(TRecordAccessor *record, const TypedValue &rhs, SetPr
     case TypedValue::Type::Map: {
       PropertiesMap new_properties;
       for (const auto &[string_key, value] : rhs.ValueMap()) {
-        new_properties.emplace(InternProperty(string_key, *context->db_accessor, cached_name_id),
+        new_properties.emplace(PropertyOfName(string_key, *context),
                                value.ToPropertyValue(context->db_accessor->GetStorageAccessor()->GetNameIdMapper()));
       }
       update_props(new_properties);
@@ -6942,13 +7024,12 @@ bool SetProperties::SetPropertiesCursor::Pull(Frame &frame, ExecutionContext &co
                   "Setting node properties failed: missing SET PROPERTY permission on property.");
             }
           };
-          CheckPropertyPermissionsForSetProperties(
-              rhs, self_.op_, lhs.ValueVertex(), context, cached_name_id_, check_prop);
+          CheckPropertyPermissionsForSetProperties(rhs, self_.op_, lhs.ValueVertex(), context, check_prop);
         }
       }
 #endif
       auto set_properties_on_record = [&](TypedValue &vertex) {
-        SetPropertiesOnRecord(&vertex.ValueVertex(), rhs, self_.op_, &context, cached_name_id_);
+        SetPropertiesOnRecord(&vertex.ValueVertex(), rhs, self_.op_, &context);
       };
       frame_writer.Modify(self_.input_symbol_, set_properties_on_record);
       break;
@@ -6968,11 +7049,11 @@ bool SetProperties::SetPropertiesCursor::Pull(Frame &frame, ExecutionContext &co
             throw QueryRuntimeException("Setting edge properties failed: missing SET PROPERTY permission on property.");
           }
         };
-        CheckPropertyPermissionsForSetProperties(rhs, self_.op_, lhs.ValueEdge(), context, cached_name_id_, check_prop);
+        CheckPropertyPermissionsForSetProperties(rhs, self_.op_, lhs.ValueEdge(), context, check_prop);
       }
 #endif
       auto set_properties_on_record = [&](TypedValue &edge) {
-        SetPropertiesOnRecord(&edge.ValueEdge(), rhs, self_.op_, &context, cached_name_id_);
+        SetPropertiesOnRecord(&edge.ValueEdge(), rhs, self_.op_, &context);
       };
       frame_writer.Modify(self_.input_symbol_, set_properties_on_record);
       break;
@@ -7035,15 +7116,13 @@ bool SetLabels::SetLabelsCursor::Pull(Frame &frame, ExecutionContext &context) {
   auto frame_writer = frame.GetFrameWriter(context.frame_change_collector, context.evaluation_context.memory);
 
   if (!input_cursor_->Pull(frame, context)) return false;
-  auto labels = EvaluateLabels(self_.labels_, evaluator, context.db_accessor);
-
-#ifdef MG_ENTERPRISE
-  // Check CREATE on the labels being added (target check)
-  if (license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker &&
-      !context.auth_checker->Has(labels, memgraph::query::AuthQuery::FineGrainedPrivilege::CREATE)) {
-    throw QueryRuntimeException("Adding label failed: missing CREATE permission on target labels.");
-  }
-#endif
+  // The target check, on the labels being added.
+  const auto labels = EvaluateAllowedLabels(self_.labels_,
+                                            frame[self_.input_symbol_].IsVertex(),
+                                            evaluator,
+                                            context,
+                                            memgraph::query::AuthQuery::FineGrainedPrivilege::CREATE,
+                                            "Adding label failed: missing CREATE permission on target labels.");
 
   auto add_label = [&](TypedValue &vertex_value) {
     // Skip setting labels on Null (can occur in optional match).
@@ -7076,9 +7155,10 @@ bool SetLabels::SetLabelsCursor::Pull(Frame &frame, ExecutionContext &context) {
         }
       }
 
-      if (context.trigger_context_collector && *maybe_value) {
-        context.trigger_context_collector->RegisterSetVertexLabel(vertex, label);
-      }
+      RecordLabelWrite(
+          context, *maybe_value, ExecutionStats::Key::CREATED_LABELS, [&](TriggerContextCollector &collector) {
+            collector.RegisterSetVertexLabel(vertex, label);
+          });
     }
     return true;
   };
@@ -7138,7 +7218,7 @@ bool RemoveProperty::RemovePropertyCursor::Pull(Frame &frame, ExecutionContext &
       ExpressionEvaluator{&frame, context, storage::View::NEW, nullptr, &context.number_of_hops};
 
   TypedValue lhs = self_.subject_->Accept(evaluator);
-  const auto maybe_property_id = PropertyOfRow(self_.property_, lhs, evaluator, *context.db_accessor, key_ids_);
+  const auto maybe_property_id = PropertyOfRow(self_.property_, lhs, evaluator, context);
   if (!maybe_property_id) return true;
   const auto property_id = *maybe_property_id;
 
@@ -7405,15 +7485,13 @@ bool RemoveLabels::RemoveLabelsCursor::Pull(Frame &frame, ExecutionContext &cont
   auto frame_writer = frame.GetFrameWriter(context.frame_change_collector, context.evaluation_context.memory);
 
   if (!input_cursor_->Pull(frame, context)) return false;
-  auto labels = EvaluateLabels(self_.labels_, evaluator, context.db_accessor);
-
-#ifdef MG_ENTERPRISE
-  // Check DELETE on the target labels being removed
-  if (license::global_license_checker.IsEnterpriseValidFast() && context.auth_checker &&
-      !context.auth_checker->Has(labels, memgraph::query::AuthQuery::FineGrainedPrivilege::DELETE)) {
-    throw QueryRuntimeException("Removing label failed: missing DELETE permission on target labels.");
-  }
-#endif
+  // The target check, on the labels being removed.
+  const auto labels = EvaluateAllowedLabels(self_.labels_,
+                                            frame[self_.input_symbol_].IsVertex(),
+                                            evaluator,
+                                            context,
+                                            memgraph::query::AuthQuery::FineGrainedPrivilege::DELETE,
+                                            "Removing label failed: missing DELETE permission on target labels.");
 
   auto remove_label = [&](TypedValue &vertex_value) {
     // Skip removing labels on Null (can occur in optional match).
@@ -7432,7 +7510,7 @@ bool RemoveLabels::RemoveLabelsCursor::Pull(Frame &frame, ExecutionContext &cont
 #endif
 
     for (auto label : labels) {
-      auto maybe_value = vertex.RemoveLabel(label);
+      auto const maybe_value = vertex.RemoveLabel(label);
       if (!maybe_value) {
         switch (maybe_value.error()) {
           case storage::Error::SERIALIZATION_ERROR:
@@ -7447,10 +7525,10 @@ bool RemoveLabels::RemoveLabelsCursor::Pull(Frame &frame, ExecutionContext &cont
         }
       }
 
-      context.execution_stats[ExecutionStats::Key::DELETED_LABELS] += 1;
-      if (context.trigger_context_collector && *maybe_value) {
-        context.trigger_context_collector->RegisterRemovedVertexLabel(vertex, label);
-      }
+      RecordLabelWrite(
+          context, *maybe_value, ExecutionStats::Key::DELETED_LABELS, [&](TriggerContextCollector &collector) {
+            collector.RegisterRemovedVertexLabel(vertex, label);
+          });
     }
     return true;
   };
@@ -8006,7 +8084,7 @@ class AggregateCursor : public Cursor {
       throw QueryRuntimeException("Aggregation expects a current DB transaction.");
     }
     ExpressionEvaluator evaluator =
-        ExpressionEvaluator{frame, *context, storage::View::NEW, nullptr, &context->number_of_hops};
+        ExpressionEvaluator{frame, *context, kEvaluatedAt<Aggregate>, nullptr, &context->number_of_hops};
 
     bool pulled = false;
     while (input_cursor_->Pull(*frame, *context)) {

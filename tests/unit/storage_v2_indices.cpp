@@ -14,6 +14,16 @@
 #include <gtest/gtest.h>
 #include <gtest/internal/gtest-type-util.h>
 
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <functional>
+#include <memory>
+#include <random>
+#include <tuple>
+
+#include <fmt/format.h>
+
 #include "dbms/constants.hpp"
 #include "flags/general.hpp"
 #include "storage/v2/id_types.hpp"
@@ -25,6 +35,7 @@
 #include "storage_test_utils.hpp"
 #include "tests/test_commit_args_helper.hpp"
 #include "tests/unit/ddl_abort_helpers.hpp"
+#include "utils/skip_list.hpp"
 
 // NOLINTNEXTLINE(google-build-using-namespace)
 using namespace memgraph::storage;
@@ -1423,6 +1434,59 @@ TYPED_TEST(IndexTest, LabelPropertyIndexFiltering) {
   }
 }
 
+// The rows an exclusive bound admits on a composite index, against a set written out by hand rather than
+// against another estimate of the same scan. A scan seeks past the run of entries equal to an exclusive
+// bound instead of walking and rejecting them, and the key it seeks with ends at the first exclusive slot,
+// so a key that ended one slot earlier would drop rows a later slot still admits.
+TYPED_TEST(IndexTest, CompositeIndexExclusiveBoundsAdmitTheSameRowsInBothOrders) {
+  for (auto const order : {IndexOrder::ASC, IndexOrder::DESC}) {
+    this->SetUp();
+    std::vector const ab{PropertyPath{this->prop_a}, PropertyPath{this->prop_b}};
+    {
+      auto acc = this->CreateIndexAccessor();
+      ASSERT_TRUE(acc->CreateIndex(this->label1, ab, order).has_value());
+      ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    }
+    // id: (a, b). Ids run in creation order, so each expectation below names its vertices directly.
+    std::vector<std::pair<int64_t, int64_t>> const rows{
+        {4, 1}, {4, 7}, {5, 1}, {5, 3}, {5, 7}, {5, 9}, {6, 1}, {6, 3}, {6, 7}, {7, 3}};
+    {
+      auto acc = this->storage->Access(memgraph::storage::WRITE);
+      for (auto const &[a, b] : rows) {
+        auto v = this->CreateVertex(acc.get());
+        ASSERT_NO_ERROR(v.AddLabel(this->label1));
+        ASSERT_NO_ERROR(v.SetProperty(this->prop_a, PropertyValue(a)));
+        ASSERT_NO_ERROR(v.SetProperty(this->prop_b, PropertyValue(b)));
+      }
+      ASSERT_NO_ERROR(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()));
+    }
+
+    // The accessor has to be gone before TearDown frees the storage it reads through.
+    {
+      auto acc = this->storage->Access(memgraph::storage::READ);
+      auto const ids = [&](std::array<PropertyValueRange, 2> const &ranges) {
+        return this->GetIds(acc->Vertices(this->label1, ab, ranges, View::OLD, order));
+      };
+      auto const above = [](int64_t v) {
+        return pvr::Range(memgraph::utils::MakeBoundExclusive(PropertyValue(v)), std::nullopt);
+      };
+      auto const at_least = [](int64_t v) {
+        return pvr::Range(memgraph::utils::MakeBoundInclusive(PropertyValue(v)), std::nullopt);
+      };
+
+      // a >= 5 AND b > 3: the seek key is (5, 3) and ends at slot b. Vertices 4 and 5 hold a == 5 and a b the
+      // bound admits, so a key ending at slot a would lose them.
+      EXPECT_THAT(ids({at_least(5), above(3)}), UnorderedElementsAre(4, 5, 8));
+      // a > 5: the key ends at slot a, so the whole run of a == 5 goes.
+      EXPECT_THAT(ids({above(5), pvr::IsNotNull()}), UnorderedElementsAre(6, 7, 8, 9));
+      EXPECT_THAT(ids({above(5), above(3)}), UnorderedElementsAre(8));
+      EXPECT_THAT(ids({at_least(5), at_least(3)}), UnorderedElementsAre(3, 4, 5, 7, 8, 9));
+      EXPECT_THAT(ids({above(4), pvr::Equal(PropertyValue(3))}), UnorderedElementsAre(3, 7, 9));
+    }
+    this->TearDown();
+  }
+}
+
 TYPED_TEST(IndexTest, ListOrderingNumericLists) {
   {
     auto acc = this->CreateIndexAccessor();
@@ -1492,11 +1556,12 @@ TYPED_TEST(IndexTest, LabelPropertyIndexCountEstimate) {
               i);
   }
 
-  EXPECT_EQ(acc->ApproximateVertexCount(this->label1,
-                                        std::array{PropertyPath{this->prop_val}},
-                                        std::array{memgraph::storage::PropertyValueRange::Bounded(
-                                            memgraph::utils::MakeBoundInclusive(PropertyValue(2)),
-                                            memgraph::utils::MakeBoundInclusive(PropertyValue(6)))}),
+  EXPECT_EQ(acc->EstimateIndexScan(this->label1,
+                                   std::array{PropertyPath{this->prop_val}},
+                                   std::array{memgraph::storage::PropertyValueRange::Bounded(
+                                       memgraph::utils::MakeBoundInclusive(PropertyValue(2)),
+                                       memgraph::utils::MakeBoundInclusive(PropertyValue(6)))})
+                .rows,
             2 + 3 + 4 + 5 + 6);
 }
 
@@ -1529,17 +1594,17 @@ TYPED_TEST(IndexTest, LabelPropertyCompositeIndexCountEstimate) {
               i);
   }
 
-  EXPECT_EQ(
-      acc->ApproximateVertexCount(
-          this->label1,
-          std::array{PropertyPath{this->prop_a}, PropertyPath{this->prop_b}},
-          std::array{
-              memgraph::storage::PropertyValueRange::Bounded(memgraph::utils::MakeBoundInclusive(PropertyValue(2)),
-                                                             memgraph::utils::MakeBoundInclusive(PropertyValue(6))),
+  EXPECT_EQ(acc->EstimateIndexScan(this->label1,
+                                   std::array{PropertyPath{this->prop_a}, PropertyPath{this->prop_b}},
+                                   std::array{memgraph::storage::PropertyValueRange::Bounded(
+                                                  memgraph::utils::MakeBoundInclusive(PropertyValue(2)),
+                                                  memgraph::utils::MakeBoundInclusive(PropertyValue(6))),
 
-              memgraph::storage::PropertyValueRange::Bounded(memgraph::utils::MakeBoundInclusive(PropertyValue(4)),
-                                                             memgraph::utils::MakeBoundInclusive(PropertyValue(10)))}),
-      14);
+                                              memgraph::storage::PropertyValueRange::Bounded(
+                                                  memgraph::utils::MakeBoundInclusive(PropertyValue(4)),
+                                                  memgraph::utils::MakeBoundInclusive(PropertyValue(10)))})
+                .rows,
+            14);
 }
 
 TYPED_TEST(IndexTest, LabelPropertyNestedIndexCountEstimate) {
@@ -1566,12 +1631,452 @@ TYPED_TEST(IndexTest, LabelPropertyNestedIndexCountEstimate) {
               i);
   }
 
-  EXPECT_EQ(acc->ApproximateVertexCount(this->label1,
-                                        std::array{PropertyPath{this->prop_a, this->prop_b}},
-                                        std::array{memgraph::storage::PropertyValueRange::Bounded(
-                                            memgraph::utils::MakeBoundInclusive(PropertyValue(2)),
-                                            memgraph::utils::MakeBoundInclusive(PropertyValue(6)))}),
+  EXPECT_EQ(acc->EstimateIndexScan(this->label1,
+                                   std::array{PropertyPath{this->prop_a, this->prop_b}},
+                                   std::array{memgraph::storage::PropertyValueRange::Bounded(
+                                       memgraph::utils::MakeBoundInclusive(PropertyValue(2)),
+                                       memgraph::utils::MakeBoundInclusive(PropertyValue(6)))})
+                .rows,
             2 + 3 + 4 + 5 + 6);
+}
+
+namespace count_estimate {
+using memgraph::utils::MakeBoundExclusive;
+using memgraph::utils::MakeBoundInclusive;
+
+void Seed(uint32_t seed) { memgraph::utils::detail::thread_local_mt19937().seed(seed); }
+
+// Sets the properties before the label, so each vertex holds exactly one entry in every index.
+void AddVertices(Storage *storage, LabelId label, int64_t n,
+                 std::function<void(VertexAccessor &, int64_t)> const &set_properties) {
+  auto acc = storage->Access(memgraph::storage::WRITE);
+  for (int64_t i = 0; i < n; ++i) {
+    auto vertex = acc->CreateVertex();
+    set_properties(vertex, i);
+    MG_ASSERT(vertex.AddLabel(label).has_value());
+  }
+  MG_ASSERT(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+}
+
+void CreateLabelPropertyIndex(Storage *storage, LabelId label, std::vector<PropertyPath> properties,
+                              IndexOrder order = IndexOrder::ASC) {
+  auto acc = storage->ReadOnlyAccess();
+  MG_ASSERT(acc->CreateIndex(label, std::move(properties), order).has_value());
+  MG_ASSERT(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
+}
+
+struct Counts {
+  uint64_t estimate;
+  uint64_t exact;
+};
+
+// The estimate next to the row count of the scan the planner costs.
+Counts Count(Storage *storage, LabelId label, std::vector<PropertyPath> const &properties,
+             std::vector<PropertyValueRange> const &ranges, IndexOrder order = IndexOrder::ASC) {
+  auto acc = storage->Access(memgraph::storage::READ);
+  uint64_t exact = 0;
+  for ([[maybe_unused]] auto const &vertex : acc->Vertices(label, properties, ranges, View::OLD, order)) ++exact;
+  return {.estimate = acc->EstimateIndexScan(label, properties, ranges).rows, .exact = exact};
+}
+
+PropertyValueRange Between(int64_t lo, int64_t hi) {
+  return PropertyValueRange::Bounded(MakeBoundInclusive(PropertyValue(lo)), MakeBoundInclusive(PropertyValue(hi)));
+}
+
+PropertyValueRange Below(int64_t hi) {
+  return PropertyValueRange::Bounded(std::nullopt, MakeBoundExclusive(PropertyValue(hi)));
+}
+
+PropertyValueRange Above(int64_t lo) {
+  return PropertyValueRange::Bounded(MakeBoundExclusive(PropertyValue(lo)), std::nullopt);
+}
+
+PropertyValueRange Eq(int64_t v) { return Between(v, v); }
+
+PropertyValueRange AtLeast(int64_t lo) {
+  return PropertyValueRange::Bounded(MakeBoundInclusive(PropertyValue(lo)), std::nullopt);
+}
+
+PropertyValueRange AtMost(int64_t hi) {
+  return PropertyValueRange::Bounded(std::nullopt, MakeBoundInclusive(PropertyValue(hi)));
+}
+}  // namespace count_estimate
+
+// An index small enough to be walked on layer 0 is counted exactly, so the estimate has to agree with the scan on
+// every combination of bounds. The walk skips the slots its seek range already decides, and this is what says it
+// skips only those: a slot wrongly treated as decided stops rejecting the entries it should, and the count comes
+// out above the scan's.
+TYPED_TEST(IndexTest, LabelPropertyIndexCountEstimateAgreesWithTheScanOnEveryBoundShape) {
+  using namespace count_estimate;  // NOLINT(google-build-using-namespace)
+  std::vector const abc{PropertyPath{this->prop_a}, PropertyPath{this->prop_b}, PropertyPath{this->prop_c}};
+  CreateLabelPropertyIndex(this->storage.get(), this->label1, abc);
+  CreateLabelPropertyIndex(this->storage.get(), this->label2, abc, IndexOrder::DESC);
+  Seed(11);
+  auto const set = [&](VertexAccessor &v, int64_t i) {
+    MG_ASSERT(v.SetProperty(this->prop_a, PropertyValue(i % 5)).has_value());
+    MG_ASSERT(v.SetProperty(this->prop_b, PropertyValue(i % 7)).has_value());
+    MG_ASSERT(v.SetProperty(this->prop_c, PropertyValue(i % 3)).has_value());
+  };
+  // Under the threshold at which the descent samples, so the walk reaches layer 0 and counts exactly.
+  AddVertices(this->storage.get(), this->label1, 300, set);
+  AddVertices(this->storage.get(), this->label2, 300, set);
+
+  // Inclusive and exclusive forms of each shape, since only the inclusive ones can be left to the seek range.
+  std::vector<std::pair<char const *, PropertyValueRange>> const options{
+      {"none", PropertyValueRange::IsNotNull()},
+      {"eq", Eq(2)},
+      {"between", Between(1, 3)},
+      {"above", Above(1)},
+      {"below", Below(3)},
+      {"atleast", AtLeast(1)},
+      {"atmost", AtMost(3)},
+  };
+
+  auto *s = this->storage.get();
+  for (auto const &[n0, r0] : options) {
+    for (auto const &[n1, r1] : options) {
+      for (auto const &[n2, r2] : options) {
+        std::vector const ranges{r0, r1, r2};
+        auto const asc = Count(s, this->label1, abc, ranges);
+        auto const desc = Count(s, this->label2, abc, ranges, IndexOrder::DESC);
+        // An exact walk still reports one row for an empty range, so that a plan is not costed at zero.
+        auto const want_asc = std::max<uint64_t>(asc.exact, 1);
+        auto const want_desc = std::max<uint64_t>(desc.exact, 1);
+        EXPECT_EQ(asc.estimate, want_asc) << "ASC " << n0 << "/" << n1 << "/" << n2;
+        EXPECT_EQ(desc.estimate, want_desc) << "DESC " << n0 << "/" << n1 << "/" << n2;
+      }
+    }
+  }
+}
+
+// A query covering only the leading slot of a composite index gives the scan one range, and the scan checks
+// no slot past the ranges it was given. An entry holding no value in the uncovered slot is still a row, so a
+// count taken with the same short range has to keep it.
+TYPED_TEST(IndexTest, LabelPropertyIndexCountEstimateLeavesAnUncoveredSlotAlone) {
+  using namespace count_estimate;  // NOLINT(google-build-using-namespace)
+  std::vector const ab{PropertyPath{this->prop_a}, PropertyPath{this->prop_b}};
+  CreateLabelPropertyIndex(this->storage.get(), this->label1, ab);
+  CreateLabelPropertyIndex(this->storage.get(), this->label2, ab, IndexOrder::DESC);
+  Seed(29);
+  // Two vertices in five leave prop_b unset, so their entry holds no value in the slot no range covers.
+  auto const set = [&](VertexAccessor &v, int64_t i) {
+    MG_ASSERT(v.SetProperty(this->prop_a, PropertyValue(i % 10)).has_value());
+    if (i % 5 >= 2) MG_ASSERT(v.SetProperty(this->prop_b, PropertyValue(i % 7)).has_value());
+  };
+  AddVertices(this->storage.get(), this->label1, 300, set);
+  AddVertices(this->storage.get(), this->label2, 300, set);
+
+  auto *s = this->storage.get();
+  std::vector const leading_only{Between(2, 5)};
+  auto const asc = Count(s, this->label1, ab, leading_only);
+  auto const desc = Count(s, this->label2, ab, leading_only, IndexOrder::DESC);
+  // Vacuous unless the scan actually yields rows whose uncovered slot holds nothing.
+  ASSERT_EQ(asc.exact, 120);
+  EXPECT_EQ(asc.estimate, asc.exact);
+  EXPECT_EQ(desc.estimate, desc.exact);
+
+  // Padding the uncovered slot asks a narrower question than the scan does, and a caller ranking indexes by
+  // this number would read the index as more selective than it is.
+  std::vector const padded{Between(2, 5), PropertyValueRange::IsNotNull()};
+  EXPECT_LT(Count(s, this->label1, ab, padded).exact, asc.exact);
+}
+
+// An exclusive leading slot skips its whole run, whatever the later slots hold: 9900 entries on (5, 0..9).
+TYPED_TEST(IndexTest, LabelPropertyIndexCountEstimateExclusiveLeadingSlot) {
+  using namespace count_estimate;  // NOLINT(google-build-using-namespace)
+  std::vector const ab{PropertyPath{this->prop_a}, PropertyPath{this->prop_b}};
+  CreateLabelPropertyIndex(this->storage.get(), this->label1, ab);
+  CreateLabelPropertyIndex(this->storage.get(), this->label2, ab, IndexOrder::DESC);
+  Seed(23);
+  auto const set = [&](VertexAccessor &v, int64_t i) {
+    auto const a = i < 9'900 ? 5 : (i < 9'950 ? 4 : 6);
+    MG_ASSERT(v.SetProperty(this->prop_a, PropertyValue(a)).has_value());
+    MG_ASSERT(v.SetProperty(this->prop_b, PropertyValue(i < 9'900 ? i % 10 : 3)).has_value());
+  };
+  AddVertices(this->storage.get(), this->label1, 10'000, set);
+  AddVertices(this->storage.get(), this->label2, 10'000, set);
+  auto *s = this->storage.get();
+
+  // With two exclusive slots the key ends at the first: (5, 3..9) and (5, 0..3) fail slot a too.
+  for (auto const &c : {Count(s, this->label1, ab, {Above(5), Eq(3)}),
+                        Count(s, this->label1, ab, {Below(5), Eq(3)}),
+                        Count(s, this->label1, ab, {Above(5), Above(2)}),
+                        Count(s, this->label1, ab, {Below(5), Below(4)}),
+                        Count(s, this->label2, ab, {Above(5), Eq(3)}, IndexOrder::DESC),
+                        Count(s, this->label2, ab, {Below(5), Eq(3)}, IndexOrder::DESC),
+                        Count(s, this->label2, ab, {Above(5), Above(2)}, IndexOrder::DESC),
+                        Count(s, this->label2, ab, {Below(5), Below(4)}, IndexOrder::DESC)}) {
+    EXPECT_EQ(c.exact, 50);
+    EXPECT_EQ(c.estimate, 50);
+  }
+}
+
+// A one-sided bound counts only its own type, as the scan reads it.
+TYPED_TEST(IndexTest, LabelPropertyIndexCountEstimateClosesBoundsByType) {
+  using namespace count_estimate;  // NOLINT(google-build-using-namespace)
+  std::vector const a{PropertyPath{this->prop_a}};
+  CreateLabelPropertyIndex(this->storage.get(), this->label1, a);
+  AddVertices(this->storage.get(), this->label1, 400, [&](VertexAccessor &v, int64_t i) {
+    MG_ASSERT(
+        v.SetProperty(this->prop_a, i < 320 ? PropertyValue(i) : PropertyValue(fmt::format("s{}", i))).has_value());
+  });
+  auto const c = Count(this->storage.get(), this->label1, a, {Below(1000)});
+  EXPECT_EQ(c.exact, 320);
+  EXPECT_EQ(c.estimate, 320);
+}
+
+// A selective later slot makes the rows and the entries walked differ by an order of magnitude.
+TYPED_TEST(IndexTest, IndexScanEstimateSeparatesRowsFromEntriesScanned) {
+  using namespace count_estimate;  // NOLINT(google-build-using-namespace)
+  std::vector const ab{PropertyPath{this->prop_a}, PropertyPath{this->prop_b}};
+  CreateLabelPropertyIndex(this->storage.get(), this->label1, ab);
+  // Under the exact-walk limit, so both numbers are counts rather than estimates.
+  AddVertices(this->storage.get(), this->label1, 400, [&](VertexAccessor &v, int64_t i) {
+    MG_ASSERT(v.SetProperty(this->prop_a, PropertyValue(i % 40)).has_value());
+    MG_ASSERT(v.SetProperty(this->prop_b, PropertyValue(i / 40)).has_value());
+  });
+  auto acc = this->storage->Access(memgraph::storage::READ);
+  // a spans the whole index, b picks one value in ten: the walk runs from (0,3) to (39,3).
+  auto const est = acc->EstimateIndexScan(this->label1, ab, std::vector{Between(0, 39), Eq(3)});
+  EXPECT_EQ(est.rows, 40);
+  EXPECT_EQ(est.entries, 391);
+}
+
+// IS NOT NULL on a trailing slot leaves out the entries whose slot is null, as the scan does: (2, null) and
+// (3, null) lie inside the walk, so the bound check must reject them.
+TYPED_TEST(IndexTest, LabelPropertyIndexCountEstimateIsNotNullSkipsNullSlots) {
+  using namespace count_estimate;  // NOLINT(google-build-using-namespace)
+  std::vector const ab{PropertyPath{this->prop_a}, PropertyPath{this->prop_b}};
+  CreateLabelPropertyIndex(this->storage.get(), this->label1, ab);
+  AddVertices(this->storage.get(), this->label1, 400, [&](VertexAccessor &v, int64_t i) {
+    MG_ASSERT(v.SetProperty(this->prop_a, PropertyValue(i % 10)).has_value());
+    if (i % 3 != 0) MG_ASSERT(v.SetProperty(this->prop_b, PropertyValue(i)).has_value());
+  });
+  auto const c = Count(this->storage.get(), this->label1, ab, {Between(2, 4), PropertyValueRange::IsNotNull()});
+  EXPECT_EQ(c.exact, 80);  // 120 entries with a in 2..4, 40 of them with a null b
+  EXPECT_EQ(c.estimate, 80);
+}
+
+// The estimate reports what the index holds, and separately whether the bounds could ever be satisfied. An
+// empty range and an impossible one both count zero rows, and only the second is empty for good. A caller
+// costing a plan treats them differently, so the two have to arrive apart.
+TYPED_TEST(IndexTest, LabelPropertyIndexCountEstimateSeparatesEmptyFromImpossible) {
+  using namespace count_estimate;  // NOLINT(google-build-using-namespace)
+  std::vector const a{PropertyPath{this->prop_a}};
+  CreateLabelPropertyIndex(this->storage.get(), this->label1, a);
+  AddVertices(this->storage.get(), this->label1, 100, [&](VertexAccessor &v, int64_t i) {
+    MG_ASSERT(v.SetProperty(this->prop_a, PropertyValue(i % 10)).has_value());
+  });
+  auto acc = this->storage->Access(memgraph::storage::READ);
+
+  // Walked exactly, since 100 entries is under the exact-walk limit, and nothing holds 999.
+  auto const empty = acc->EstimateIndexScan(this->label1, a, std::vector{Eq(999)});
+  EXPECT_EQ(empty.rows, 0);
+  EXPECT_TRUE(empty.satisfiable);
+
+  auto const impossible = acc->EstimateIndexScan(this->label1, a, std::vector{PropertyValueRange::Empty()});
+  EXPECT_EQ(impossible.rows, 0);
+  EXPECT_FALSE(impossible.satisfiable);
+}
+
+// Scaling a sample by its layer can land above the number of entries the sample was drawn from. The
+// index knows how many it holds, so an estimate above that is a nonsense the index itself rules out.
+TYPED_TEST(IndexTest, LabelPropertyIndexCountEstimateNeverExceedsTheIndex) {
+  using namespace count_estimate;  // NOLINT(google-build-using-namespace)
+  constexpr int64_t kEntries = 20000;
+  std::vector const a{PropertyPath{this->prop_a}};
+  for (uint32_t seed = 0; seed < 10; ++seed) {
+    this->SetUp();  // a fresh storage, so each seed draws its own heights
+    CreateLabelPropertyIndex(this->storage.get(), this->label1, a);
+    Seed(seed);
+    AddVertices(this->storage.get(), this->label1, kEntries, [&](VertexAccessor &v, int64_t i) {
+      MG_ASSERT(v.SetProperty(this->prop_a, PropertyValue(i)).has_value());
+    });
+    auto const c = Count(this->storage.get(), this->label1, a, {PropertyValueRange::IsNotNull()});
+    EXPECT_LE(c.estimate, kEntries) << "seed " << seed;
+  }
+}
+
+// A range that matches no value estimates 0, as the scan returns no row.
+TYPED_TEST(IndexTest, LabelPropertyIndexCountEstimateInvalidRange) {
+  using namespace count_estimate;  // NOLINT(google-build-using-namespace)
+  std::vector const a{PropertyPath{this->prop_a}};
+  std::vector const ab{PropertyPath{this->prop_a}, PropertyPath{this->prop_b}};
+  CreateLabelPropertyIndex(this->storage.get(), this->label1, a);
+  CreateLabelPropertyIndex(this->storage.get(), this->label1, ab);
+  AddVertices(this->storage.get(), this->label1, 100, [&](VertexAccessor &v, int64_t i) {
+    MG_ASSERT(v.SetProperty(this->prop_a, PropertyValue(i % 10)).has_value());
+    MG_ASSERT(v.SetProperty(this->prop_b, PropertyValue(i)).has_value());
+  });
+  auto *s = this->storage.get();
+  auto const mixed =
+      PropertyValueRange::Bounded(MakeBoundInclusive(PropertyValue(1)), MakeBoundInclusive(PropertyValue("a")));
+  for (auto const &c : {Count(s, this->label1, a, {PropertyValueRange::Empty()}),
+                        Count(s, this->label1, a, {mixed}),
+                        Count(s, this->label1, ab, {Eq(1), PropertyValueRange::Empty()})}) {
+    EXPECT_EQ(c.exact, 0);
+    EXPECT_EQ(c.estimate, 0);
+  }
+}
+
+// Up to 500 entries the count walks every entry, so every shape is exact.
+TYPED_TEST(IndexTest, LabelPropertyIndexCountEstimateSmallIndexExact) {
+  using namespace count_estimate;  // NOLINT(google-build-using-namespace)
+  std::vector const a{PropertyPath{this->prop_a}};
+  std::vector const bc{PropertyPath{this->prop_b}, PropertyPath{this->prop_c}};
+  CreateLabelPropertyIndex(this->storage.get(), this->label1, a);
+  CreateLabelPropertyIndex(this->storage.get(), this->label1, bc);
+  AddVertices(this->storage.get(), this->label1, 500, [&](VertexAccessor &v, int64_t i) {
+    MG_ASSERT(v.SetProperty(this->prop_a, PropertyValue(i)).has_value());
+    MG_ASSERT(v.SetProperty(this->prop_b, PropertyValue(i / 10)).has_value());
+    MG_ASSERT(v.SetProperty(this->prop_c, PropertyValue(i % 10)).has_value());
+  });
+  auto *s = this->storage.get();
+  for (auto const &[properties, ranges, expected] :
+       std::vector<std::tuple<std::vector<PropertyPath>, std::vector<PropertyValueRange>, uint64_t>>{
+           {a, {Eq(123)}, 1}, {a, {Between(100, 399)}, 300}, {bc, {Between(5, 34), Eq(7)}, 30}}) {
+    auto const c = Count(s, this->label1, properties, ranges);
+    EXPECT_EQ(c.exact, expected);
+    EXPECT_EQ(c.estimate, expected);
+  }
+}
+
+// The estimate counts the bounds only; a value predicate is left to the scan.
+TYPED_TEST(IndexTest, LabelPropertyIndexCountEstimateIgnoresValuePredicate) {
+  using namespace count_estimate;  // NOLINT(google-build-using-namespace)
+  std::vector const a{PropertyPath{this->prop_a}};
+  CreateLabelPropertyIndex(this->storage.get(), this->label1, a);
+  AddVertices(this->storage.get(), this->label1, 100, [&](VertexAccessor &v, int64_t i) {
+    MG_ASSERT(v.SetProperty(this->prop_a, PropertyValue(i)).has_value());
+  });
+  auto range = Between(10, 59);
+  range.SetValuePredicate(
+      std::make_shared<PropertyValueRange::ValuePredicateFn const>([](PropertyValue const &) { return false; }));
+  auto const c = Count(this->storage.get(), this->label1, a, {range});
+  EXPECT_EQ(c.exact, 0);
+  EXPECT_EQ(c.estimate, 50);
+}
+
+// A selective later slot under a wide leading range. The descent stops on kSkipListCountSampleRange range nodes
+// holding a handful of matches, enough that most seeds scale up near the true count instead of hitting the floor.
+TYPED_TEST(IndexTest, LabelPropertyIndexCountEstimateSparseLaterSlot) {
+  using namespace count_estimate;  // NOLINT(google-build-using-namespace)
+  int within_twice = 0;
+  for (uint32_t seed = 0; seed < 20; ++seed) {
+    this->SetUp();  // a fresh storage; it resolves the names again
+    auto const label = this->label1;
+    auto const pa = this->prop_a;
+    auto const pb = this->prop_b;
+    std::vector const ab{PropertyPath{pa}, PropertyPath{pb}};
+    CreateLabelPropertyIndex(this->storage.get(), label, ab);
+    Seed(seed);
+    AddVertices(this->storage.get(), label, 10'000, [&](VertexAccessor &v, int64_t i) {
+      MG_ASSERT(v.SetProperty(pa, PropertyValue(i / 100)).has_value());
+      MG_ASSERT(v.SetProperty(pb, PropertyValue(i % 100)).has_value());
+    });
+    auto const c = Count(this->storage.get(), label, ab, {PropertyValueRange::IsNotNull(), Eq(7)});
+    ASSERT_EQ(c.exact, 100);
+    if (c.estimate >= 50 && c.estimate <= 200) ++within_twice;
+  }
+  EXPECT_GE(within_twice, 16);
+}
+
+// The estimate against the scan's row count over random shapes, sizes and index kinds.
+// Every non-empty shape estimates at least 1.
+TYPED_TEST(IndexTest, LabelPropertyIndexCountEstimateProperty) {
+  using namespace count_estimate;  // NOLINT(google-build-using-namespace)
+
+  struct Bucket {
+    double ratio_sum = 0;
+    int n = 0;
+    int out = 0;
+
+    void Add(Counts const &c) {
+      auto const r = static_cast<double>(c.estimate) / static_cast<double>(c.exact);
+      ratio_sum += r;
+      ++n;
+      out += r < 0.5 || r > 2.0;
+    }
+  };
+
+  Bucket contiguous;
+  Bucket filtered;
+  int exact_checked = 0;
+  for (uint32_t seed = 0; seed < 20; ++seed) {
+    this->SetUp();  // a fresh storage; it resolves the names again
+    auto const label = this->label1;
+    auto const pa = this->prop_a;
+    auto const pb = this->prop_b;
+    std::mt19937 rng{seed};
+    auto const n = static_cast<int64_t>(100.0 * std::pow(500.0, std::uniform_real_distribution<>{0, 1}(rng)));
+    auto const kind = seed % 4;  // 0 ASC, 1 DESC, 2 composite, 3 nested
+    auto const order = kind == 1 ? IndexOrder::DESC : IndexOrder::ASC;
+    auto const domain = std::max<int64_t>(1, seed % 3 == 0 ? n : n / 10);  // unique or ~10 duplicates
+    int64_t const b_domain = seed % 8 == 2 ? 1000 : 2;
+    std::vector<PropertyPath> properties;
+    if (kind == 2) {
+      properties = {PropertyPath{pa}, PropertyPath{pb}};
+    } else if (kind == 3) {
+      properties = {PropertyPath{pa, pb}};
+    } else {
+      properties = {PropertyPath{pa}};
+    }
+    CreateLabelPropertyIndex(this->storage.get(), label, properties, order);
+    Seed(seed);
+    AddVertices(this->storage.get(), label, n, [&](VertexAccessor &v, int64_t) {
+      auto const a = PropertyValue(std::uniform_int_distribution<int64_t>{0, domain - 1}(rng));
+      if (kind == 3) {
+        MG_ASSERT(v.SetProperty(pa, PropertyValue{PropertyValue::map_t{{pb, a}}}).has_value());
+        return;
+      }
+      MG_ASSERT(v.SetProperty(pa, a).has_value());
+      if (kind == 2) {
+        auto const b = std::uniform_int_distribution<int64_t>{0, b_domain - 1}(rng);
+        MG_ASSERT(v.SetProperty(pb, PropertyValue(b)).has_value());
+      }
+    });
+    for (int q = 0; q < 30; ++q) {
+      auto const x = std::uniform_int_distribution<int64_t>{0, domain - 1}(rng);
+      auto const y = std::min(domain - 1, x + std::uniform_int_distribution<int64_t>{0, domain / 2}(rng));
+      auto const shape = std::uniform_int_distribution<int>{0, 3}(rng);
+      std::vector<PropertyValueRange> ranges;
+      bool is_contiguous = true;
+      if (kind == 2) {
+        auto const b = Eq(std::uniform_int_distribution<int64_t>{0, b_domain - 1}(rng));
+        if (shape == 0) {
+          ranges = {Eq(x), Between(0, b_domain / 2)};
+        } else {
+          is_contiguous = false;
+          ranges = {shape == 1 ? PropertyValueRange::IsNotNull() : Between(x, y), b};
+        }
+      } else {
+        std::array const single{Between(x, y), Eq(x), Below(y), PropertyValueRange::IsNotNull()};
+        ranges = {single[shape]};
+      }
+      auto const c = Count(this->storage.get(), label, properties, ranges, order);
+      SCOPED_TRACE(
+          fmt::format("seed {} n {} kind {} shape {} exact {} estimate {}", seed, n, kind, shape, c.exact, c.estimate));
+      if (c.exact == 0) continue;
+      EXPECT_GE(c.estimate, 1);
+      if (n <= 500 || (is_contiguous && c.exact < memgraph::utils::kSkipListCountSampleMatches)) {
+        EXPECT_EQ(c.estimate, c.exact);
+        ++exact_checked;
+      } else if (is_contiguous) {
+        contiguous.Add(c);
+      } else if (c.exact >= 16 * memgraph::utils::kSkipListCountSampleMatches) {  // Enough matches for a stable ratio.
+        filtered.Add(c);
+      }
+    }
+  }
+  ASSERT_GT(exact_checked, 0);
+  ASSERT_GT(contiguous.n, 0);
+  ASSERT_GT(filtered.n, 0);
+  // A scaled sample is unbiased, so the mean ratio sits at 1 however widely the estimates scatter. Each bucket
+  // bounds the scatter too.
+  EXPECT_LE(contiguous.out, contiguous.n / 20) << "of " << contiguous.n;
+  EXPECT_LE(filtered.out, filtered.n / 20) << "of " << filtered.n;
+  EXPECT_NEAR(contiguous.ratio_sum / contiguous.n, 1.0, 0.3);
+  EXPECT_NEAR(filtered.ratio_sum / filtered.n, 1.0, 0.3);
 }
 
 TYPED_TEST(IndexTest, LabelPropertyIndexMixedIteration) {

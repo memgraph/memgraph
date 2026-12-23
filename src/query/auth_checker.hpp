@@ -61,6 +61,11 @@ class FineGrainedAuthChecker {
   [[nodiscard]] virtual bool Has(std::span<memgraph::storage::LabelId const> labels,
                                  AuthQuery::FineGrainedPrivilege fine_grained_privilege) const = 0;
 
+  /// The same decision read from names rather than ids. A label rule names labels, so this is the form the
+  /// decision is made in; a caller that has not interned its names yet asks here and interns afterwards.
+  [[nodiscard]] virtual bool Has(std::span<std::string const> label_names,
+                                 AuthQuery::FineGrainedPrivilege fine_grained_privilege) const = 0;
+
   [[nodiscard]] virtual bool Has(const memgraph::storage::EdgeTypeId &edge_type,
                                  AuthQuery::FineGrainedPrivilege fine_grained_privilege) const = 0;
 
@@ -161,6 +166,11 @@ class AllowEverythingFineGrainedAuthChecker final : public FineGrainedAuthChecke
   }
 
   bool Has(std::span<memgraph::storage::LabelId const> /*labels*/,
+           AuthQuery::FineGrainedPrivilege /*fine_grained_privilege*/) const override {
+    return true;
+  }
+
+  bool Has(std::span<std::string const> /*label_names*/,
            AuthQuery::FineGrainedPrivilege /*fine_grained_privilege*/) const override {
     return true;
   }

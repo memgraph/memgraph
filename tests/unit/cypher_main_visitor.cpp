@@ -14,6 +14,7 @@
 #include <initializer_list>
 #include <limits>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -65,6 +66,34 @@ using testing::UnorderedElementsAre;
 
 namespace r = ranges;
 namespace rv = ranges::views;
+
+// Unwraps the clause at `index` of the query's single part, checking everything the caller is about to rely on: that
+// the query parsed into a CypherQuery, that it has a single part, that the part holds `clause_count` clauses when one
+// is given, and that the clause has the requested type. A failure throws rather than asserts so that the returned
+// pointer is always safe to use; googletest reports the throw as a test failure.
+template <typename TClause>
+TClause *GetClause(const CypherQuery *query, size_t index = 0, std::optional<size_t> clause_count = std::nullopt) {
+  if (query == nullptr) {
+    throw std::runtime_error("expected a CypherQuery");
+  }
+  if (query->single_query_ == nullptr) {
+    throw std::runtime_error("expected a single query part");
+  }
+  const auto &clauses = query->single_query_->clauses_;
+  if (clause_count && *clause_count != clauses.size()) {
+    throw std::runtime_error("expected " + std::to_string(*clause_count) + " clauses, query has " +
+                             std::to_string(clauses.size()));
+  }
+  if (index >= clauses.size()) {
+    throw std::runtime_error("clause " + std::to_string(index) + " requested, query has " +
+                             std::to_string(clauses.size()));
+  }
+  auto *clause = dynamic_cast<TClause *>(clauses[index]);
+  if (clause == nullptr) {
+    throw std::runtime_error("clause " + std::to_string(index) + " has an unexpected type");
+  }
+  return clause;
+}
 
 // Base class for all test types
 class Base {
@@ -379,11 +408,7 @@ TEST_P(CypherMainVisitorTest, SyntaxExceptionOnTrailingText) {
 TEST_P(CypherMainVisitorTest, PropertyLookup) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN n.x"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  ASSERT_EQ(single_query->clauses_.size(), 1U);
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query, 0, 1);
   auto *property_lookup = dynamic_cast<PropertyLookup *>(return_clause->body_.named_expressions[0]->expression_);
   ASSERT_TRUE(property_lookup->expression_);
   auto identifier = dynamic_cast<Identifier *>(property_lookup->expression_);
@@ -396,11 +421,7 @@ TEST_P(CypherMainVisitorTest, PropertyLookup) {
 TEST_P(CypherMainVisitorTest, LabelsTest) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN n:x:y"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  ASSERT_EQ(single_query->clauses_.size(), 1U);
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query, 0, 1);
   auto *labels_test = dynamic_cast<LabelsTest *>(return_clause->body_.named_expressions[0]->expression_);
   ASSERT_TRUE(labels_test->expression_);
   auto identifier = dynamic_cast<Identifier *>(labels_test->expression_);
@@ -413,11 +434,7 @@ TEST_P(CypherMainVisitorTest, LabelsTest) {
 TEST_P(CypherMainVisitorTest, EscapedLabel) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN n:`l-$\"'ab``e````l`"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  ASSERT_EQ(single_query->clauses_.size(), 1U);
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query, 0, 1);
   auto *labels_test = dynamic_cast<LabelsTest *>(return_clause->body_.named_expressions[0]->expression_);
   auto identifier = dynamic_cast<Identifier *>(labels_test->expression_);
   ASSERT_EQ(identifier->name_, "n");
@@ -429,11 +446,7 @@ TEST_P(CypherMainVisitorTest, KeywordLabel) {
   for (const auto &label : {"DeLete", "UsER"}) {
     auto &ast_generator = *GetParam();
     auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery(fmt::format("RETURN n:{}", label)));
-    ASSERT_TRUE(query);
-    ASSERT_TRUE(query->single_query_);
-    auto *single_query = query->single_query_;
-    ASSERT_EQ(single_query->clauses_.size(), 1U);
-    auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+    auto *return_clause = GetClause<Return>(query, 0, 1);
     auto *labels_test = dynamic_cast<LabelsTest *>(return_clause->body_.named_expressions[0]->expression_);
     auto identifier = dynamic_cast<Identifier *>(labels_test->expression_);
     ASSERT_EQ(identifier->name_, "n");
@@ -445,11 +458,7 @@ TEST_P(CypherMainVisitorTest, KeywordLabel) {
 TEST_P(CypherMainVisitorTest, HexLetterLabel) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN n:a"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  ASSERT_EQ(single_query->clauses_.size(), 1U);
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query, 0, 1);
   auto *labels_test = dynamic_cast<LabelsTest *>(return_clause->body_.named_expressions[0]->expression_);
   auto identifier = dynamic_cast<Identifier *>(labels_test->expression_);
   EXPECT_EQ(identifier->name_, "n");
@@ -460,11 +469,7 @@ TEST_P(CypherMainVisitorTest, HexLetterLabel) {
 TEST_P(CypherMainVisitorTest, ReturnNoDistinctNoBagSemantics) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN x"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  ASSERT_EQ(single_query->clauses_.size(), 1U);
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query, 0, 1);
   ASSERT_FALSE(return_clause->body_.all_identifiers);
   ASSERT_EQ(return_clause->body_.order_by.size(), 0U);
   ASSERT_EQ(return_clause->body_.named_expressions.size(), 1U);
@@ -477,11 +482,7 @@ TEST_P(CypherMainVisitorTest, ReturnNoDistinctNoBagSemantics) {
 TEST_P(CypherMainVisitorTest, ReturnDistinct) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN DISTINCT x"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  ASSERT_EQ(single_query->clauses_.size(), 1U);
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query, 0, 1);
   ASSERT_TRUE(return_clause->body_.distinct);
   CheckRWType(query, kRead);
 }
@@ -489,11 +490,7 @@ TEST_P(CypherMainVisitorTest, ReturnDistinct) {
 TEST_P(CypherMainVisitorTest, ReturnLimit) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN x LIMIT 5"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  ASSERT_EQ(single_query->clauses_.size(), 1U);
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query, 0, 1);
   ASSERT_TRUE(return_clause->body_.limit);
   ast_generator.CheckLiteral(return_clause->body_.limit, 5);
   CheckRWType(query, kRead);
@@ -502,11 +499,7 @@ TEST_P(CypherMainVisitorTest, ReturnLimit) {
 TEST_P(CypherMainVisitorTest, ReturnSkip) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN x SKIP 5"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  ASSERT_EQ(single_query->clauses_.size(), 1U);
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query, 0, 1);
   ASSERT_TRUE(return_clause->body_.skip);
   ast_generator.CheckLiteral(return_clause->body_.skip, 5);
   CheckRWType(query, kRead);
@@ -515,11 +508,7 @@ TEST_P(CypherMainVisitorTest, ReturnSkip) {
 TEST_P(CypherMainVisitorTest, ReturnOrderBy) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN x, y, z ORDER BY z ASC, x, y DESC"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  ASSERT_EQ(single_query->clauses_.size(), 1U);
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query, 0, 1);
   ASSERT_EQ(return_clause->body_.order_by.size(), 3U);
   std::vector<std::pair<Ordering, std::string>> ordering;
   for (const auto &sort_item : return_clause->body_.order_by) {
@@ -665,6 +654,36 @@ TEST_P(CypherMainVisitorTest, ReturnOrderByAggregatedLabelsTest) {
   }
 }
 
+// A dynamic label's expression is a child of the test: it is compared, and substituted like the subject.
+TEST_P(CypherMainVisitorTest, ReturnOrderByAggregatedDynamicLabelsTest) {
+  auto &ast_generator = *GetParam();
+  auto const order_by = [&](auto const *text) {
+    auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery(text));
+    return dynamic_cast<Return *>(query->single_query_->clauses_[1])->body_.order_by[0].expression;
+  };
+  for (auto const *text : {"MATCH (n) RETURN n:$(n.k) AS a, count(*) AS c ORDER BY n:$(n.k)",
+                           "MATCH (n) RETURN n:$any(n.k) AS a, count(*) AS c ORDER BY n:$any(n.k)",
+                           "MATCH (n) RETURN n:A&!$(n.k) AS a, count(*) AS c ORDER BY n:A&!$(n.k)"}) {
+    auto *item = dynamic_cast<Identifier *>(order_by(text));
+    ASSERT_TRUE(item) << text;
+    EXPECT_EQ(item->name_, "a");
+  }
+  for (auto const *text : {"MATCH (n) RETURN n:$(n.k) AS a, count(*) AS c ORDER BY n:$(n.j)",
+                           "MATCH (n) RETURN n:$(n.k) AS a, count(*) AS c ORDER BY n:$any(n.k)",
+                           "MATCH (n) RETURN n:$(n.k) AS a, count(*) AS c ORDER BY n:n.k"}) {
+    EXPECT_FALSE(dynamic_cast<Identifier *>(order_by(text))) << text;
+  }
+  // A child that repeats a projected item is read through it.
+  auto *labels_test =
+      dynamic_cast<LabelsTest *>(order_by("MATCH (n) RETURN n.k AS k, count(*) AS c ORDER BY n:$(n.k)"));
+  ASSERT_TRUE(labels_test && labels_test->Term());
+  auto const *leaf = labels_test->Term()->As<LabelTerm::Dynamic>();
+  ASSERT_TRUE(leaf);
+  auto *k = dynamic_cast<Identifier *>(leaf->expression);
+  ASSERT_TRUE(k);
+  EXPECT_EQ(k->name_, "k");
+}
+
 TEST_P(CypherMainVisitorTest, ReturnOrderByAggregatedItemWithParameter) {
   auto &ast_generator = *GetParam();
   auto const order_by = [&](auto const *text) {
@@ -777,10 +796,7 @@ TEST_P(CypherMainVisitorTest, ReturnOrderByShadowedAggregatedItem) {
 TEST_P(CypherMainVisitorTest, ReturnNamedIdentifier) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN var AS var5"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query);
   ASSERT_FALSE(return_clause->body_.all_identifiers);
   auto *named_expr = return_clause->body_.named_expressions[0];
   ASSERT_EQ(named_expr->name_, "var5");
@@ -792,10 +808,7 @@ TEST_P(CypherMainVisitorTest, ReturnNamedIdentifier) {
 TEST_P(CypherMainVisitorTest, ReturnAsterisk) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN *"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query);
   ASSERT_TRUE(return_clause->body_.all_identifiers);
   ASSERT_EQ(return_clause->body_.named_expressions.size(), 0U);
   CheckRWType(query, kRead);
@@ -804,10 +817,7 @@ TEST_P(CypherMainVisitorTest, ReturnAsterisk) {
 TEST_P(CypherMainVisitorTest, IntegerLiteral) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN 42"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query);
   ast_generator.CheckLiteral(return_clause->body_.named_expressions[0]->expression_, 42, 1);
   CheckRWType(query, kRead);
 }
@@ -849,10 +859,7 @@ TEST_P(CypherMainVisitorTest, IntegerLiteralTooLarge) {
 TEST_P(CypherMainVisitorTest, BooleanLiteralTrue) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN TrUe"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query);
   ast_generator.CheckLiteral(return_clause->body_.named_expressions[0]->expression_, true, 1);
   CheckRWType(query, kRead);
 }
@@ -860,10 +867,7 @@ TEST_P(CypherMainVisitorTest, BooleanLiteralTrue) {
 TEST_P(CypherMainVisitorTest, BooleanLiteralFalse) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN faLSE"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query);
   ast_generator.CheckLiteral(return_clause->body_.named_expressions[0]->expression_, false, 1);
   CheckRWType(query, kRead);
 }
@@ -871,10 +875,7 @@ TEST_P(CypherMainVisitorTest, BooleanLiteralFalse) {
 TEST_P(CypherMainVisitorTest, NullLiteral) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN nULl"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query);
   ast_generator.CheckLiteral(return_clause->body_.named_expressions[0]->expression_, TypedValue(), 1);
   CheckRWType(query, kRead);
 }
@@ -882,10 +883,7 @@ TEST_P(CypherMainVisitorTest, NullLiteral) {
 TEST_P(CypherMainVisitorTest, ParenthesizedExpression) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN (2)"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query);
   ast_generator.CheckLiteral(return_clause->body_.named_expressions[0]->expression_, 2);
   CheckRWType(query, kRead);
 }
@@ -893,11 +891,7 @@ TEST_P(CypherMainVisitorTest, ParenthesizedExpression) {
 TEST_P(CypherMainVisitorTest, OrOperator) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN true Or false oR n"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  ASSERT_EQ(single_query->clauses_.size(), 1U);
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query, 0, 1);
   auto *or_operator2 = dynamic_cast<OrOperator *>(return_clause->body_.named_expressions[0]->expression_);
   ASSERT_TRUE(or_operator2);
   auto *or_operator1 = dynamic_cast<OrOperator *>(or_operator2->expression1_);
@@ -913,10 +907,7 @@ TEST_P(CypherMainVisitorTest, OrOperator) {
 TEST_P(CypherMainVisitorTest, XorOperator) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN true xOr false"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query);
   auto *xor_operator = dynamic_cast<XorOperator *>(return_clause->body_.named_expressions[0]->expression_);
   ast_generator.CheckLiteral(xor_operator->expression1_, true);
   ast_generator.CheckLiteral(xor_operator->expression2_, false);
@@ -926,10 +917,7 @@ TEST_P(CypherMainVisitorTest, XorOperator) {
 TEST_P(CypherMainVisitorTest, AndOperator) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN true and false"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query);
   auto *and_operator = dynamic_cast<AndOperator *>(return_clause->body_.named_expressions[0]->expression_);
   ast_generator.CheckLiteral(and_operator->expression1_, true);
   ast_generator.CheckLiteral(and_operator->expression2_, false);
@@ -939,10 +927,7 @@ TEST_P(CypherMainVisitorTest, AndOperator) {
 TEST_P(CypherMainVisitorTest, AdditionSubtractionOperators) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN 1 - 2 + 3"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query);
   auto *addition_operator = dynamic_cast<AdditionOperator *>(return_clause->body_.named_expressions[0]->expression_);
   ASSERT_TRUE(addition_operator);
   auto *subtraction_operator = dynamic_cast<SubtractionOperator *>(addition_operator->expression1_);
@@ -956,10 +941,7 @@ TEST_P(CypherMainVisitorTest, AdditionSubtractionOperators) {
 TEST_P(CypherMainVisitorTest, MulitplicationOperator) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN 2 * 3"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query);
   auto *mult_operator = dynamic_cast<MultiplicationOperator *>(return_clause->body_.named_expressions[0]->expression_);
   ast_generator.CheckLiteral(mult_operator->expression1_, 2);
   ast_generator.CheckLiteral(mult_operator->expression2_, 3);
@@ -969,10 +951,7 @@ TEST_P(CypherMainVisitorTest, MulitplicationOperator) {
 TEST_P(CypherMainVisitorTest, DivisionOperator) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN 2 / 3"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query);
   auto *div_operator = dynamic_cast<DivisionOperator *>(return_clause->body_.named_expressions[0]->expression_);
   ast_generator.CheckLiteral(div_operator->expression1_, 2);
   ast_generator.CheckLiteral(div_operator->expression2_, 3);
@@ -982,10 +961,7 @@ TEST_P(CypherMainVisitorTest, DivisionOperator) {
 TEST_P(CypherMainVisitorTest, ModOperator) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN 2 % 3"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query);
   auto *mod_operator = dynamic_cast<ModOperator *>(return_clause->body_.named_expressions[0]->expression_);
   ast_generator.CheckLiteral(mod_operator->expression1_, 2);
   ast_generator.CheckLiteral(mod_operator->expression2_, 3);
@@ -995,10 +971,7 @@ TEST_P(CypherMainVisitorTest, ModOperator) {
 TEST_P(CypherMainVisitorTest, ExponentiationOperator) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN 2 ^ 3"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query);
   auto *exp_operator = dynamic_cast<ExponentiationOperator *>(return_clause->body_.named_expressions[0]->expression_);
   ast_generator.CheckLiteral(exp_operator->expression1_, 2);
   ast_generator.CheckLiteral(exp_operator->expression2_, 3);
@@ -1019,10 +992,7 @@ TEST_P(CypherMainVisitorTest, ExponentiationOperator) {
 TEST_P(CypherMainVisitorTest, ComparisonOperators) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN 2 = 3 != 4 <> 5 < 6 > 7 <= 8 >= 9"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query);
   Expression *_operator = return_clause->body_.named_expressions[0]->expression_;
   CHECK_COMPARISON(GreaterEqualOperator, 8, 9);
   CHECK_COMPARISON(LessEqualOperator, 7, 8);
@@ -1042,10 +1012,7 @@ TEST_P(CypherMainVisitorTest, ComparisonOperators) {
 TEST_P(CypherMainVisitorTest, ListIndexing) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN [1,2,3] [ 2 ]"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query);
   auto *list_index_op = dynamic_cast<SubscriptOperator *>(return_clause->body_.named_expressions[0]->expression_);
   ASSERT_TRUE(list_index_op);
   auto *list = dynamic_cast<ListLiteral *>(list_index_op->expression1_);
@@ -1062,10 +1029,7 @@ TEST_P(CypherMainVisitorTest, ListSlicingOperatorNoBounds) {
 TEST_P(CypherMainVisitorTest, ListSlicingOperator) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN [1,2,3] [ .. 2 ]"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query);
   auto *list_slicing_op = dynamic_cast<ListSlicingOperator *>(return_clause->body_.named_expressions[0]->expression_);
   ASSERT_TRUE(list_slicing_op);
   auto *list = dynamic_cast<ListLiteral *>(list_slicing_op->list_);
@@ -1078,10 +1042,7 @@ TEST_P(CypherMainVisitorTest, ListSlicingOperator) {
 TEST_P(CypherMainVisitorTest, MemberOfListElement) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN [{x: 42}][0].x"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query);
   auto *property_lookup_op = dynamic_cast<PropertyLookup *>(return_clause->body_.named_expressions[0]->expression_);
   ASSERT_TRUE(property_lookup_op);
   EXPECT_EQ(property_lookup_op->property_, ast_generator.Prop("x"));
@@ -1096,10 +1057,7 @@ TEST_P(CypherMainVisitorTest, MemberOfListElement) {
 TEST_P(CypherMainVisitorTest, InListOperator) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN 5 IN [1,2]"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query);
   auto *in_list_operator = dynamic_cast<InListOperator *>(return_clause->body_.named_expressions[0]->expression_);
   ASSERT_TRUE(in_list_operator);
   ast_generator.CheckLiteral(in_list_operator->expression1_, 5);
@@ -1111,10 +1069,7 @@ TEST_P(CypherMainVisitorTest, InListOperator) {
 TEST_P(CypherMainVisitorTest, InWithListIndexing) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN 1 IN [[1,2]][0]"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query);
   auto *in_list_operator = dynamic_cast<InListOperator *>(return_clause->body_.named_expressions[0]->expression_);
   ASSERT_TRUE(in_list_operator);
   ast_generator.CheckLiteral(in_list_operator->expression1_, 1);
@@ -1130,10 +1085,7 @@ TEST_P(CypherMainVisitorTest, CaseGenericForm) {
   auto &ast_generator = *GetParam();
   auto *query =
       dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN CASE WHEN n < 10 THEN 1 WHEN n > 10 THEN 2 END"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query);
   auto *if_operator = dynamic_cast<IfOperator *>(return_clause->body_.named_expressions[0]->expression_);
   ASSERT_TRUE(if_operator);
   auto *condition = dynamic_cast<LessOperator *>(if_operator->condition_);
@@ -1152,10 +1104,7 @@ TEST_P(CypherMainVisitorTest, CaseGenericForm) {
 TEST_P(CypherMainVisitorTest, CaseGenericFormElse) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN CASE WHEN n < 10 THEN 1 ELSE 2 END"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query);
   auto *if_operator = dynamic_cast<IfOperator *>(return_clause->body_.named_expressions[0]->expression_);
   auto *condition = dynamic_cast<LessOperator *>(if_operator->condition_);
   ASSERT_TRUE(condition);
@@ -1167,10 +1116,7 @@ TEST_P(CypherMainVisitorTest, CaseGenericFormElse) {
 TEST_P(CypherMainVisitorTest, CaseSimpleForm) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN CASE 5 WHEN 10 THEN 1 END"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query);
   auto *if_operator = dynamic_cast<IfOperator *>(return_clause->body_.named_expressions[0]->expression_);
   auto *condition = dynamic_cast<EqualOperator *>(if_operator->condition_);
   ASSERT_TRUE(condition);
@@ -1184,10 +1130,7 @@ TEST_P(CypherMainVisitorTest, CaseSimpleForm) {
 TEST_P(CypherMainVisitorTest, IsNull) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN 2 iS NulL"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query);
   auto *is_type_operator = dynamic_cast<IsNullOperator *>(return_clause->body_.named_expressions[0]->expression_);
   ast_generator.CheckLiteral(is_type_operator->expression_, 2);
   CheckRWType(query, kRead);
@@ -1196,10 +1139,7 @@ TEST_P(CypherMainVisitorTest, IsNull) {
 TEST_P(CypherMainVisitorTest, IsNotNull) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN 2 iS nOT NulL"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query);
   auto *not_operator = dynamic_cast<NotOperator *>(return_clause->body_.named_expressions[0]->expression_);
   auto *is_type_operator = dynamic_cast<IsNullOperator *>(not_operator->expression_);
   ast_generator.CheckLiteral(is_type_operator->expression_, 2);
@@ -1213,10 +1153,7 @@ TEST_P(CypherMainVisitorTest, IsNullBindsLooserThanArithmetic) {
   // MultiplicationOperator, not MultiplicationOperator wrapping IsNullOperator.
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN (null + 1) * 1 IS NULL"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query);
   auto *is_null = dynamic_cast<IsNullOperator *>(return_clause->body_.named_expressions[0]->expression_);
   ASSERT_TRUE(is_null);
   auto *mult = dynamic_cast<MultiplicationOperator *>(is_null->expression_);
@@ -1287,10 +1224,7 @@ TEST_P(CypherMainVisitorTest, InRightOperandBindsArithmetic) {
 TEST_P(CypherMainVisitorTest, NotOperator) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN not true"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query);
   auto *not_operator = dynamic_cast<NotOperator *>(return_clause->body_.named_expressions[0]->expression_);
   ast_generator.CheckLiteral(not_operator->expression_, true);
   CheckRWType(query, kRead);
@@ -1299,10 +1233,7 @@ TEST_P(CypherMainVisitorTest, NotOperator) {
 TEST_P(CypherMainVisitorTest, UnaryMinusPlusOperators) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN -+5"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query);
   auto *unary_minus_operator =
       dynamic_cast<UnaryMinusOperator *>(return_clause->body_.named_expressions[0]->expression_);
   ASSERT_TRUE(unary_minus_operator);
@@ -1316,10 +1247,7 @@ TEST_P(CypherMainVisitorTest, Aggregation) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(
       ast_generator.ParseQuery("RETURN COUNT(a), MIN(b), MAX(c), SUM(d), AVG(e), COLLECT(f), COUNT(*)"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query);
   ASSERT_EQ(return_clause->body_.named_expressions.size(), 7U);
   Aggregation::Op ops[] = {Aggregation::Op::COUNT,
                            Aggregation::Op::MIN,
@@ -1360,10 +1288,7 @@ TEST_P(CypherMainVisitorTest, MissingFunction) {
 TEST_P(CypherMainVisitorTest, Function) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN abs(n, 2)"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query);
   ASSERT_EQ(return_clause->body_.named_expressions.size(), 1);
   auto *function = dynamic_cast<Function *>(return_clause->body_.named_expressions[0]->expression_);
   ASSERT_TRUE(function);
@@ -1375,10 +1300,7 @@ TEST_P(CypherMainVisitorTest, MagicFunction) {
   AddFunc(*mock_module, "get", {});
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN mock_module.get()"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query);
   ASSERT_EQ(return_clause->body_.named_expressions.size(), 1);
   auto *function = dynamic_cast<Function *>(return_clause->body_.named_expressions[0]->expression_);
   ASSERT_TRUE(function);
@@ -1496,10 +1418,7 @@ TEST_P(CypherMainVisitorTest, MagicFunctionDependsOnModules) {
 TEST_P(CypherMainVisitorTest, StringLiteralDoubleQuotes) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN \"mi'rko\""));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query);
   ast_generator.CheckLiteral(return_clause->body_.named_expressions[0]->expression_, "mi'rko", 1);
   CheckRWType(query, kRead);
 }
@@ -1507,10 +1426,7 @@ TEST_P(CypherMainVisitorTest, StringLiteralDoubleQuotes) {
 TEST_P(CypherMainVisitorTest, StringLiteralSingleQuotes) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN 'mi\"rko'"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query);
   ast_generator.CheckLiteral(return_clause->body_.named_expressions[0]->expression_, "mi\"rko", 1);
   CheckRWType(query, kRead);
 }
@@ -1519,10 +1435,7 @@ TEST_P(CypherMainVisitorTest, StringLiteralEscapedChars) {
   auto &ast_generator = *GetParam();
   auto *query =
       dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN '\\\\\\'\\\"\\b\\B\\f\\F\\n\\N\\r\\R\\t\\T'"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query);
   ast_generator.CheckLiteral(return_clause->body_.named_expressions[0]->expression_, "\\'\"\b\b\f\f\n\n\r\r\t\t", 1);
   CheckRWType(query, kRead);
 }
@@ -1530,10 +1443,7 @@ TEST_P(CypherMainVisitorTest, StringLiteralEscapedChars) {
 TEST_P(CypherMainVisitorTest, StringLiteralEscapedUtf16) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN '\\u221daaa\\u221daaa'"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query);
   ast_generator.CheckLiteral(return_clause->body_.named_expressions[0]->expression_,
                              "\xE2\x88\x9D"
                              "aaa"
@@ -1551,10 +1461,7 @@ TEST_P(CypherMainVisitorTest, StringLiteralEscapedUtf16Error) {
 TEST_P(CypherMainVisitorTest, StringLiteralEscapedUtf32) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN '\\U0001F600aaaa\\U0001F600aaaaaaaa'"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query);
   ast_generator.CheckLiteral(return_clause->body_.named_expressions[0]->expression_,
                              "\xF0\x9F\x98\x80"
                              "aaaa"
@@ -1647,10 +1554,7 @@ TEST_P(CypherMainVisitorTest, NumbersAdjacentToDots) {
 TEST_P(CypherMainVisitorTest, DoubleLiteral) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN 3.5"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query);
   ast_generator.CheckLiteral(return_clause->body_.named_expressions[0]->expression_, 3.5, 1);
   CheckRWType(query, kRead);
 }
@@ -1658,10 +1562,7 @@ TEST_P(CypherMainVisitorTest, DoubleLiteral) {
 TEST_P(CypherMainVisitorTest, DoubleLiteralExponent) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN 5e-1"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query);
   ast_generator.CheckLiteral(return_clause->body_.named_expressions[0]->expression_, 0.5, 1);
   CheckRWType(query, kRead);
 }
@@ -1669,10 +1570,7 @@ TEST_P(CypherMainVisitorTest, DoubleLiteralExponent) {
 TEST_P(CypherMainVisitorTest, ListLiteral) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN [3, [], 'johhny']"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query);
   auto *list_literal = dynamic_cast<ListLiteral *>(return_clause->body_.named_expressions[0]->expression_);
   ASSERT_TRUE(list_literal);
   ASSERT_EQ(3, list_literal->elements_.size());
@@ -1687,10 +1585,7 @@ TEST_P(CypherMainVisitorTest, ListLiteral) {
 TEST_P(CypherMainVisitorTest, MapLiteral) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN {a: 1, b: 'bla', c: [1, {a: 42}]}"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query);
   auto *map_literal = dynamic_cast<MapLiteral *>(return_clause->body_.named_expressions[0]->expression_);
   ASSERT_TRUE(map_literal);
   ASSERT_EQ(3, map_literal->elements_.size());
@@ -1709,10 +1604,7 @@ TEST_P(CypherMainVisitorTest, MapProjectionLiteral) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery(
       "WITH {name: \"Morgan\"} as actor, 85 as age RETURN actor {.name, .*, age, lastName: \"Freeman\"}"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[1]);
+  auto *return_clause = GetClause<Return>(query, 1);
   auto *map_projection_literal =
       dynamic_cast<MapProjectionLiteral *>(return_clause->body_.named_expressions[0]->expression_);
   ASSERT_TRUE(map_projection_literal);
@@ -1734,10 +1626,7 @@ TEST_P(CypherMainVisitorTest, MapProjectionLiteral) {
 TEST_P(CypherMainVisitorTest, MapProjectionRepeatedKeySameTypeValue) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("WITH {} as x RETURN x {a: 0, a: 1}"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[1]);
+  auto *return_clause = GetClause<Return>(query, 1);
   auto *map_projection_literal =
       dynamic_cast<MapProjectionLiteral *>(return_clause->body_.named_expressions[0]->expression_);
   ASSERT_TRUE(map_projection_literal);
@@ -1750,10 +1639,7 @@ TEST_P(CypherMainVisitorTest, MapProjectionRepeatedKeyDifferentTypeValue) {
   auto &ast_generator = *GetParam();
   auto *query =
       dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("WITH {a: 0} as x, 1 as a RETURN x {a: 2, .a, a}"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[1]);
+  auto *return_clause = GetClause<Return>(query, 1);
   auto *map_projection_literal =
       dynamic_cast<MapProjectionLiteral *>(return_clause->body_.named_expressions[0]->expression_);
   ASSERT_TRUE(map_projection_literal);
@@ -1769,12 +1655,7 @@ TEST_P(CypherMainVisitorTest, NodePattern) {
   auto &ast_generator = *GetParam();
   auto *query =
       dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("MATCH (:label1:label2:label3 {a : 5, b : 10}) RETURN 1"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  ASSERT_EQ(single_query->clauses_.size(), 2U);
-  auto *match = dynamic_cast<Match *>(single_query->clauses_[0]);
-  ASSERT_TRUE(match);
+  auto *match = GetClause<Match>(query, 0, 2);
   EXPECT_FALSE(match->optional_);
   EXPECT_FALSE(match->where_);
   ASSERT_EQ(match->patterns_.size(), 1U);
@@ -1807,11 +1688,7 @@ TEST_P(CypherMainVisitorTest, PropertyMapSameKeyAppearsTwice) {
 TEST_P(CypherMainVisitorTest, NodePatternIdentifier) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("MATCH (var) RETURN 1"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *match = dynamic_cast<Match *>(single_query->clauses_[0]);
-  ASSERT_TRUE(match);
+  auto *match = GetClause<Match>(query);
   EXPECT_FALSE(match->optional_);
   EXPECT_FALSE(match->where_);
   auto node = dynamic_cast<NodeAtom *>(match->patterns_[0]->atoms_[0]);
@@ -1827,11 +1704,7 @@ TEST_P(CypherMainVisitorTest, NodePatternIdentifier) {
 TEST_P(CypherMainVisitorTest, RelationshipPatternNoDetails) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("MATCH ()--() RETURN 1"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *match = dynamic_cast<Match *>(single_query->clauses_[0]);
-  ASSERT_TRUE(match);
+  auto *match = GetClause<Match>(query);
   EXPECT_FALSE(match->optional_);
   EXPECT_FALSE(match->where_);
   ASSERT_EQ(match->patterns_.size(), 1U);
@@ -1862,11 +1735,7 @@ TEST_P(CypherMainVisitorTest, RelationshipPatternNoDetails) {
 TEST_P(CypherMainVisitorTest, PatternPartBraces) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("MATCH ((()--())) RETURN 1"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *match = dynamic_cast<Match *>(single_query->clauses_[0]);
-  ASSERT_TRUE(match);
+  auto *match = GetClause<Match>(query);
   EXPECT_FALSE(match->where_);
   ASSERT_EQ(match->patterns_.size(), 1U);
   ASSERT_TRUE(match->patterns_[0]);
@@ -1896,11 +1765,7 @@ TEST_P(CypherMainVisitorTest, RelationshipPatternDetails) {
   auto &ast_generator = *GetParam();
   auto *query =
       dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("MATCH ()<-[:type1|type2 {a : 5, b : 10}]-() RETURN 1"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *match = dynamic_cast<Match *>(single_query->clauses_[0]);
-  ASSERT_TRUE(match);
+  auto *match = GetClause<Match>(query);
   EXPECT_FALSE(match->optional_);
   EXPECT_FALSE(match->where_);
   auto *edge = dynamic_cast<EdgeAtom *>(match->patterns_[0]->atoms_[1]);
@@ -1921,11 +1786,7 @@ TEST_P(CypherMainVisitorTest, RelationshipPatternDetails) {
 TEST_P(CypherMainVisitorTest, RelationshipPatternVariable) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("MATCH ()-[var]->() RETURN 1"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *match = dynamic_cast<Match *>(single_query->clauses_[0]);
-  ASSERT_TRUE(match);
+  auto *match = GetClause<Match>(query);
   EXPECT_FALSE(match->optional_);
   EXPECT_FALSE(match->where_);
   auto *edge = dynamic_cast<EdgeAtom *>(match->patterns_[0]->atoms_[1]);
@@ -1950,10 +1811,7 @@ void AssertMatchSingleEdgeAtom(Match *match, EdgeAtom *&edge) {
 TEST_P(CypherMainVisitorTest, RelationshipPatternUnbounded) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("MATCH ()-[r*]->() RETURN r"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *match = dynamic_cast<Match *>(single_query->clauses_[0]);
+  auto *match = GetClause<Match>(query);
   EdgeAtom *edge = nullptr;
   AssertMatchSingleEdgeAtom(match, edge);
   EXPECT_EQ(edge->direction_, EdgeAtom::Direction::OUT);
@@ -1966,10 +1824,7 @@ TEST_P(CypherMainVisitorTest, RelationshipPatternUnbounded) {
 TEST_P(CypherMainVisitorTest, RelationshipPatternLowerBounded) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("MATCH ()-[r*42..]->() RETURN r"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *match = dynamic_cast<Match *>(single_query->clauses_[0]);
+  auto *match = GetClause<Match>(query);
   EdgeAtom *edge = nullptr;
   AssertMatchSingleEdgeAtom(match, edge);
   EXPECT_EQ(edge->direction_, EdgeAtom::Direction::OUT);
@@ -1982,10 +1837,7 @@ TEST_P(CypherMainVisitorTest, RelationshipPatternLowerBounded) {
 TEST_P(CypherMainVisitorTest, RelationshipPatternUpperBounded) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("MATCH ()-[r*..42]->() RETURN r"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *match = dynamic_cast<Match *>(single_query->clauses_[0]);
+  auto *match = GetClause<Match>(query);
   EdgeAtom *edge = nullptr;
   AssertMatchSingleEdgeAtom(match, edge);
   EXPECT_EQ(edge->direction_, EdgeAtom::Direction::OUT);
@@ -1998,10 +1850,7 @@ TEST_P(CypherMainVisitorTest, RelationshipPatternUpperBounded) {
 TEST_P(CypherMainVisitorTest, RelationshipPatternLowerUpperBounded) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("MATCH ()-[r*24..42]->() RETURN r"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *match = dynamic_cast<Match *>(single_query->clauses_[0]);
+  auto *match = GetClause<Match>(query);
   EdgeAtom *edge = nullptr;
   AssertMatchSingleEdgeAtom(match, edge);
   EXPECT_EQ(edge->direction_, EdgeAtom::Direction::OUT);
@@ -2014,10 +1863,7 @@ TEST_P(CypherMainVisitorTest, RelationshipPatternLowerUpperBounded) {
 TEST_P(CypherMainVisitorTest, RelationshipPatternFixedRange) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("MATCH ()-[r*42]->() RETURN r"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *match = dynamic_cast<Match *>(single_query->clauses_[0]);
+  auto *match = GetClause<Match>(query);
   EdgeAtom *edge = nullptr;
   AssertMatchSingleEdgeAtom(match, edge);
   EXPECT_EQ(edge->direction_, EdgeAtom::Direction::OUT);
@@ -2031,10 +1877,7 @@ TEST_P(CypherMainVisitorTest, RelationshipPatternFloatingUpperBound) {
   // [r*1...2] should be parsed as [r*1..0.2]
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("MATCH ()-[r*1...2]->() RETURN r"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *match = dynamic_cast<Match *>(single_query->clauses_[0]);
+  auto *match = GetClause<Match>(query);
   EdgeAtom *edge = nullptr;
   AssertMatchSingleEdgeAtom(match, edge);
   EXPECT_EQ(edge->direction_, EdgeAtom::Direction::OUT);
@@ -2047,10 +1890,7 @@ TEST_P(CypherMainVisitorTest, RelationshipPatternFloatingUpperBound) {
 TEST_P(CypherMainVisitorTest, RelationshipPatternUnboundedWithProperty) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("MATCH ()-[r* {prop: 42}]->() RETURN r"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *match = dynamic_cast<Match *>(single_query->clauses_[0]);
+  auto *match = GetClause<Match>(query);
   EdgeAtom *edge = nullptr;
   AssertMatchSingleEdgeAtom(match, edge);
   EXPECT_EQ(edge->direction_, EdgeAtom::Direction::OUT);
@@ -2065,10 +1905,7 @@ TEST_P(CypherMainVisitorTest, RelationshipPatternDotsUnboundedWithEdgeTypeProper
   auto &ast_generator = *GetParam();
   auto *query =
       dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("MATCH ()-[r:edge_type*..{prop: 42}]->() RETURN r"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *match = dynamic_cast<Match *>(single_query->clauses_[0]);
+  auto *match = GetClause<Match>(query);
   EdgeAtom *edge = nullptr;
   AssertMatchSingleEdgeAtom(match, edge);
   EXPECT_EQ(edge->direction_, EdgeAtom::Direction::OUT);
@@ -2085,10 +1922,7 @@ TEST_P(CypherMainVisitorTest, RelationshipPatternDotsUnboundedWithEdgeTypeProper
 TEST_P(CypherMainVisitorTest, RelationshipPatternUpperBoundedWithProperty) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("MATCH ()-[r*..2{prop: 42}]->() RETURN r"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  auto *match = dynamic_cast<Match *>(single_query->clauses_[0]);
+  auto *match = GetClause<Match>(query);
   EdgeAtom *edge = nullptr;
   AssertMatchSingleEdgeAtom(match, edge);
   EXPECT_EQ(edge->direction_, EdgeAtom::Direction::OUT);
@@ -2119,12 +1953,7 @@ TEST_P(CypherMainVisitorTest, RelationshipPatternUpperBoundedWithProperty) {
 TEST_P(CypherMainVisitorTest, ReturnUnanemdIdentifier) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN var"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  ASSERT_EQ(single_query->clauses_.size(), 1U);
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
-  ASSERT_TRUE(return_clause);
+  auto *return_clause = GetClause<Return>(query, 0, 1);
   ASSERT_EQ(return_clause->body_.named_expressions.size(), 1U);
   auto *named_expr = return_clause->body_.named_expressions[0];
   ASSERT_TRUE(named_expr);
@@ -2139,12 +1968,7 @@ TEST_P(CypherMainVisitorTest, ReturnUnanemdIdentifier) {
 TEST_P(CypherMainVisitorTest, Create) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("CREATE (n)"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  ASSERT_EQ(single_query->clauses_.size(), 1U);
-  auto *create = dynamic_cast<Create *>(single_query->clauses_[0]);
-  ASSERT_TRUE(create);
+  auto *create = GetClause<Create>(query, 0, 1);
   ASSERT_EQ(create->patterns_.size(), 1U);
   ASSERT_TRUE(create->patterns_[0]);
   ASSERT_EQ(create->patterns_[0]->atoms_.size(), 1U);
@@ -2193,12 +2017,7 @@ TEST_P(CypherMainVisitorTest, RWCheckerVisitsEachSubqueryBodyOnce) {
 TEST_P(CypherMainVisitorTest, Delete) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("DELETE n, m"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  ASSERT_EQ(single_query->clauses_.size(), 1U);
-  auto *del = dynamic_cast<Delete *>(single_query->clauses_[0]);
-  ASSERT_TRUE(del);
+  auto *del = GetClause<Delete>(query, 0, 1);
   ASSERT_FALSE(del->detach_);
   ASSERT_EQ(del->expressions_.size(), 2U);
   auto *identifier1 = dynamic_cast<Identifier *>(del->expressions_[0]);
@@ -2213,12 +2032,7 @@ TEST_P(CypherMainVisitorTest, Delete) {
 TEST_P(CypherMainVisitorTest, DeleteDetach) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("DETACH DELETE n"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  ASSERT_EQ(single_query->clauses_.size(), 1U);
-  auto *del = dynamic_cast<Delete *>(single_query->clauses_[0]);
-  ASSERT_TRUE(del);
+  auto *del = GetClause<Delete>(query, 0, 1);
   ASSERT_TRUE(del->detach_);
   ASSERT_EQ(del->expressions_.size(), 1U);
   auto *identifier1 = dynamic_cast<Identifier *>(del->expressions_[0]);
@@ -2230,12 +2044,7 @@ TEST_P(CypherMainVisitorTest, DeleteDetach) {
 TEST_P(CypherMainVisitorTest, OptionalMatchWhere) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("OPTIONAL MATCH (n) WHERE m RETURN 1"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  ASSERT_EQ(single_query->clauses_.size(), 2U);
-  auto *match = dynamic_cast<Match *>(single_query->clauses_[0]);
-  ASSERT_TRUE(match);
+  auto *match = GetClause<Match>(query, 0, 2);
   EXPECT_TRUE(match->optional_);
   ASSERT_TRUE(match->where_);
   auto *identifier = dynamic_cast<Identifier *>(match->where_->expression_);
@@ -2436,12 +2245,7 @@ TEST_P(CypherMainVisitorTest, DynamicPropertyKeyNonStringLiteral) {
 TEST_P(CypherMainVisitorTest, With) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("WITH n AS m RETURN 1"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  ASSERT_EQ(single_query->clauses_.size(), 2U);
-  auto *with = dynamic_cast<With *>(single_query->clauses_[0]);
-  ASSERT_TRUE(with);
+  auto *with = GetClause<With>(query, 0, 2);
   ASSERT_FALSE(with->body_.distinct);
   ASSERT_FALSE(with->body_.limit);
   ASSERT_FALSE(with->body_.skip);
@@ -2463,12 +2267,7 @@ TEST_P(CypherMainVisitorTest, WithNonAliasedExpression) {
 TEST_P(CypherMainVisitorTest, WithNonAliasedVariable) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("WITH n RETURN 1"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  ASSERT_EQ(single_query->clauses_.size(), 2U);
-  auto *with = dynamic_cast<With *>(single_query->clauses_[0]);
-  ASSERT_TRUE(with);
+  auto *with = GetClause<With>(query, 0, 2);
   ASSERT_EQ(with->body_.named_expressions.size(), 1U);
   auto *named_expr = with->body_.named_expressions[0];
   ASSERT_EQ(named_expr->name_, "n");
@@ -2480,11 +2279,7 @@ TEST_P(CypherMainVisitorTest, WithNonAliasedVariable) {
 TEST_P(CypherMainVisitorTest, WithDistinct) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("WITH DISTINCT n AS m RETURN 1"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  ASSERT_EQ(single_query->clauses_.size(), 2U);
-  auto *with = dynamic_cast<With *>(single_query->clauses_[0]);
+  auto *with = GetClause<With>(query, 0, 2);
   ASSERT_TRUE(with->body_.distinct);
   ASSERT_FALSE(with->where_);
   ASSERT_EQ(with->body_.named_expressions.size(), 1U);
@@ -2498,11 +2293,7 @@ TEST_P(CypherMainVisitorTest, WithDistinct) {
 TEST_P(CypherMainVisitorTest, WithBag) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("WITH n as m ORDER BY m SKIP 1 LIMIT 2 RETURN 1"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  ASSERT_EQ(single_query->clauses_.size(), 2U);
-  auto *with = dynamic_cast<With *>(single_query->clauses_[0]);
+  auto *with = GetClause<With>(query, 0, 2);
   ASSERT_FALSE(with->body_.distinct);
   ASSERT_FALSE(with->where_);
   ASSERT_EQ(with->body_.named_expressions.size(), 1U);
@@ -2516,12 +2307,7 @@ TEST_P(CypherMainVisitorTest, WithBag) {
 TEST_P(CypherMainVisitorTest, WithWhere) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("WITH n AS m WHERE k RETURN 1"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  ASSERT_EQ(single_query->clauses_.size(), 2U);
-  auto *with = dynamic_cast<With *>(single_query->clauses_[0]);
-  ASSERT_TRUE(with);
+  auto *with = GetClause<With>(query, 0, 2);
   ASSERT_TRUE(with->where_);
   auto *identifier = dynamic_cast<Identifier *>(with->where_->expression_);
   ASSERT_TRUE(identifier);
@@ -2537,12 +2323,7 @@ TEST_P(CypherMainVisitorTest, WithWhere) {
 TEST_P(CypherMainVisitorTest, WithAnonymousVariableCapture) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("WITH 5 as anon1 MATCH () return *"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  ASSERT_EQ(single_query->clauses_.size(), 3U);
-  auto *match = dynamic_cast<Match *>(single_query->clauses_[1]);
-  ASSERT_TRUE(match);
+  auto *match = GetClause<Match>(query, 1, 3);
   ASSERT_EQ(match->patterns_.size(), 1U);
   auto *pattern = match->patterns_[0];
   ASSERT_TRUE(pattern);
@@ -2713,12 +2494,7 @@ TEST_P(CypherMainVisitorTest, Merge) {
   auto *query =
       dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("MERGE (a) -[:r]- (b) ON MATCH SET a.x = b.x "
                                                            "ON CREATE SET b :label ON MATCH SET b = a"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  ASSERT_EQ(single_query->clauses_.size(), 1U);
-  auto *merge = dynamic_cast<Merge *>(single_query->clauses_[0]);
-  ASSERT_TRUE(merge);
+  auto *merge = GetClause<Merge>(query, 0, 1);
   EXPECT_TRUE(dynamic_cast<Pattern *>(merge->pattern_));
   ASSERT_EQ(merge->on_match_.size(), 2U);
   EXPECT_TRUE(dynamic_cast<SetProperty *>(merge->on_match_[0]));
@@ -2731,12 +2507,8 @@ TEST_P(CypherMainVisitorTest, Merge) {
 TEST_P(CypherMainVisitorTest, Unwind) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("UNWIND [1,2,3] AS elem RETURN elem"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
   auto *single_query = query->single_query_;
-  ASSERT_EQ(single_query->clauses_.size(), 2U);
-  auto *unwind = dynamic_cast<Unwind *>(single_query->clauses_[0]);
-  ASSERT_TRUE(unwind);
+  auto *unwind = GetClause<Unwind>(query, 0, 2);
   auto *ret = dynamic_cast<Return *>(single_query->clauses_[1]);
   EXPECT_TRUE(ret);
   ASSERT_TRUE(unwind->named_expression_);
@@ -3074,12 +2846,7 @@ TEST_P(CypherMainVisitorTest, ReturnAll) {
   {
     auto &ast_generator = *GetParam();
     auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN all(x IN [1,2,3] WHERE x = 2)"));
-    ASSERT_TRUE(query);
-    ASSERT_TRUE(query->single_query_);
-    auto *single_query = query->single_query_;
-    ASSERT_EQ(single_query->clauses_.size(), 1U);
-    auto *ret = dynamic_cast<Return *>(single_query->clauses_[0]);
-    ASSERT_TRUE(ret);
+    auto *ret = GetClause<Return>(query, 0, 1);
     ASSERT_EQ(ret->body_.named_expressions.size(), 1U);
     auto *all = dynamic_cast<All *>(ret->body_.named_expressions[0]->expression_);
     ASSERT_TRUE(all);
@@ -3099,12 +2866,7 @@ TEST_P(CypherMainVisitorTest, ReturnSingle) {
   }
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN single(x IN [1,2,3] WHERE x = 2)"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  ASSERT_EQ(single_query->clauses_.size(), 1U);
-  auto *ret = dynamic_cast<Return *>(single_query->clauses_[0]);
-  ASSERT_TRUE(ret);
+  auto *ret = GetClause<Return>(query, 0, 1);
   ASSERT_EQ(ret->body_.named_expressions.size(), 1U);
   auto *single = dynamic_cast<Single *>(ret->body_.named_expressions[0]->expression_);
   ASSERT_TRUE(single);
@@ -3119,12 +2881,7 @@ TEST_P(CypherMainVisitorTest, ReturnSingle) {
 TEST_P(CypherMainVisitorTest, ReturnReduce) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN reduce(sum = 0, x IN [1,2,3] | sum + x)"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  ASSERT_EQ(single_query->clauses_.size(), 1U);
-  auto *ret = dynamic_cast<Return *>(single_query->clauses_[0]);
-  ASSERT_TRUE(ret);
+  auto *ret = GetClause<Return>(query, 0, 1);
   ASSERT_EQ(ret->body_.named_expressions.size(), 1U);
   auto *reduce = dynamic_cast<Reduce *>(ret->body_.named_expressions[0]->expression_);
   ASSERT_TRUE(reduce);
@@ -3141,12 +2898,7 @@ TEST_P(CypherMainVisitorTest, ReturnReduce) {
 TEST_P(CypherMainVisitorTest, ReturnExtract) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN extract(x IN [1,2,3] | sum + x)"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  ASSERT_EQ(single_query->clauses_.size(), 1U);
-  auto *ret = dynamic_cast<Return *>(single_query->clauses_[0]);
-  ASSERT_TRUE(ret);
+  auto *ret = GetClause<Return>(query, 0, 1);
   ASSERT_EQ(ret->body_.named_expressions.size(), 1U);
   auto *extract = dynamic_cast<Extract *>(ret->body_.named_expressions[0]->expression_);
   ASSERT_TRUE(extract);
@@ -3162,12 +2914,7 @@ TEST_P(CypherMainVisitorTest, MatchBfsReturn) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(
       ast_generator.ParseQuery("MATCH (n) -[r:type1|type2 *bfs..10 (e, n|e.prop = 42)]-> (m) RETURN r"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  ASSERT_EQ(single_query->clauses_.size(), 2U);
-  auto *match = dynamic_cast<Match *>(single_query->clauses_[0]);
-  ASSERT_TRUE(match);
+  auto *match = GetClause<Match>(query, 0, 2);
   ASSERT_EQ(match->patterns_.size(), 1U);
   ASSERT_EQ(match->patterns_[0]->atoms_.size(), 3U);
   auto *bfs = dynamic_cast<EdgeAtom *>(match->patterns_[0]->atoms_[1]);
@@ -3192,10 +2939,7 @@ TEST_P(CypherMainVisitorTest, MatchBfsFilterByPathReturn) {
     auto *query = dynamic_cast<CypherQuery *>(
         ast_generator.ParseQuery("MATCH pth=(r:type1 {id: 1})<-[*BFS ..10 (e, n, p | startNode(relationships(e)[-1]) = "
                                  "c:type2)]->(:type3 {id: 3}) RETURN pth;"));
-    ASSERT_TRUE(query);
-    ASSERT_TRUE(query->single_query_);
-    auto *match = dynamic_cast<Match *>(query->single_query_->clauses_[0]);
-    ASSERT_TRUE(match);
+    auto *match = GetClause<Match>(query);
     ASSERT_EQ(match->patterns_.size(), 1U);
     ASSERT_EQ(match->patterns_[0]->atoms_.size(), 3U);
     auto *bfs = dynamic_cast<EdgeAtom *>(match->patterns_[0]->atoms_[1]);
@@ -3225,12 +2969,7 @@ TEST_P(CypherMainVisitorTest, SemanticExceptionOnBfsFilterByWeight) {
 TEST_P(CypherMainVisitorTest, MatchVariableLambdaSymbols) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("MATCH () -[*]- () RETURN *"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  ASSERT_EQ(single_query->clauses_.size(), 2U);
-  auto *match = dynamic_cast<Match *>(single_query->clauses_[0]);
-  ASSERT_TRUE(match);
+  auto *match = GetClause<Match>(query, 0, 2);
   ASSERT_EQ(match->patterns_.size(), 1U);
   ASSERT_EQ(match->patterns_[0]->atoms_.size(), 3U);
   auto *var_expand = dynamic_cast<EdgeAtom *>(match->patterns_[0]->atoms_[1]);
@@ -3246,12 +2985,7 @@ TEST_P(CypherMainVisitorTest, MatchWShortestReturn) {
   auto *query = dynamic_cast<CypherQuery *>(
       ast_generator.ParseQuery("MATCH ()-[r:type1|type2 *wShortest 10 (we, wn | 42) total_weight "
                                "(e, n | true)]->() RETURN r"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  ASSERT_EQ(single_query->clauses_.size(), 2U);
-  auto *match = dynamic_cast<Match *>(single_query->clauses_[0]);
-  ASSERT_TRUE(match);
+  auto *match = GetClause<Match>(query, 0, 2);
   ASSERT_EQ(match->patterns_.size(), 1U);
   ASSERT_EQ(match->patterns_[0]->atoms_.size(), 3U);
   auto *shortest = dynamic_cast<EdgeAtom *>(match->patterns_[0]->atoms_[1]);
@@ -3286,10 +3020,7 @@ TEST_P(CypherMainVisitorTest, MatchWShortestFilterByPathReturn) {
     const auto *query = dynamic_cast<CypherQuery *>(
         ast_generator.ParseQuery("MATCH pth=()-[r:type1 *wShortest 10 (we, wn | 42) total_weight "
                                  "(e, n, p | startNode(relationships(e)[-1]) = c:type3)]->(:type2) RETURN pth"));
-    ASSERT_TRUE(query);
-    ASSERT_TRUE(query->single_query_);
-    const auto *match = dynamic_cast<Match *>(query->single_query_->clauses_[0]);
-    ASSERT_TRUE(match);
+    const auto *match = GetClause<Match>(query);
     ASSERT_EQ(match->patterns_.size(), 1U);
     ASSERT_EQ(match->patterns_[0]->atoms_.size(), 3U);
     auto *shortestPath = dynamic_cast<EdgeAtom *>(match->patterns_[0]->atoms_[1]);
@@ -3312,10 +3043,7 @@ TEST_P(CypherMainVisitorTest, MatchWShortestFilterByPathWeightReturn) {
     const auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery(
         "MATCH pth=()-[r:type1 *wShortest 10 (we, wn | 42) total_weight "
         "(e, n, p, w | startNode(relationships(e)[-1]) = c:type3 AND w < 50)]->(:type2) RETURN pth"));
-    ASSERT_TRUE(query);
-    ASSERT_TRUE(query->single_query_);
-    const auto *match = dynamic_cast<Match *>(query->single_query_->clauses_[0]);
-    ASSERT_TRUE(match);
+    const auto *match = GetClause<Match>(query);
     ASSERT_EQ(match->patterns_.size(), 1U);
     ASSERT_EQ(match->patterns_[0]->atoms_.size(), 3U);
     auto *shortestPath = dynamic_cast<EdgeAtom *>(match->patterns_[0]->atoms_[1]);
@@ -3338,12 +3066,7 @@ TEST_P(CypherMainVisitorTest, MatchWShortestNoFilterReturn) {
   auto *query =
       dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("MATCH ()-[r:type1|type2 *wShortest 10 (we, wn | 42)]->() "
                                                            "RETURN r"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  ASSERT_EQ(single_query->clauses_.size(), 2U);
-  auto *match = dynamic_cast<Match *>(single_query->clauses_[0]);
-  ASSERT_TRUE(match);
+  auto *match = GetClause<Match>(query, 0, 2);
   ASSERT_EQ(match->patterns_.size(), 1U);
   ASSERT_EQ(match->patterns_[0]->atoms_.size(), 3U);
   auto *shortest = dynamic_cast<EdgeAtom *>(match->patterns_[0]->atoms_[1]);
@@ -3384,12 +3107,7 @@ TEST_P(CypherMainVisitorTest, MatchKShortestReturn) {
   auto &ast_generator = *GetParam();
   auto *query =
       dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("MATCH ()-[r:type1|type2 *kShortest]->() RETURN r"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  ASSERT_EQ(single_query->clauses_.size(), 2U);
-  auto *match = dynamic_cast<Match *>(single_query->clauses_[0]);
-  ASSERT_TRUE(match);
+  auto *match = GetClause<Match>(query, 0, 2);
   ASSERT_EQ(match->patterns_.size(), 1U);
   ASSERT_EQ(match->patterns_[0]->atoms_.size(), 3U);
   auto *shortest = dynamic_cast<EdgeAtom *>(match->patterns_[0]->atoms_[1]);
@@ -3606,12 +3324,7 @@ TEST_P(CypherMainVisitorTest, SemanticExceptionOnKShortestWithRangeBounds) {
   {
     const auto *query =
         dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("MATCH ()-[r *kShortest..10]->() RETURN r"));
-    ASSERT_TRUE(query);
-    ASSERT_TRUE(query->single_query_);
-    auto *single_query = query->single_query_;
-    ASSERT_EQ(single_query->clauses_.size(), 2U);
-    auto *match = dynamic_cast<Match *>(single_query->clauses_[0]);
-    ASSERT_TRUE(match);
+    auto *match = GetClause<Match>(query, 0, 2);
     ASSERT_EQ(match->patterns_.size(), 1U);
     ASSERT_EQ(match->patterns_[0]->atoms_.size(), 3U);
     auto *shortest = dynamic_cast<EdgeAtom *>(match->patterns_[0]->atoms_[1]);
@@ -3632,12 +3345,7 @@ TEST_P(CypherMainVisitorTest, SemanticExceptionOnKShortestWithRangeBounds) {
   {
     const auto *query =
         dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("MATCH ()-[r *kShortest 5..10]->() RETURN r"));
-    ASSERT_TRUE(query);
-    ASSERT_TRUE(query->single_query_);
-    auto *single_query = query->single_query_;
-    ASSERT_EQ(single_query->clauses_.size(), 2U);
-    auto *match = dynamic_cast<Match *>(single_query->clauses_[0]);
-    ASSERT_TRUE(match);
+    auto *match = GetClause<Match>(query, 0, 2);
     ASSERT_EQ(match->patterns_.size(), 1U);
     ASSERT_EQ(match->patterns_[0]->atoms_.size(), 3U);
     auto *shortest = dynamic_cast<EdgeAtom *>(match->patterns_[0]->atoms_[1]);
@@ -3657,12 +3365,7 @@ TEST_P(CypherMainVisitorTest, SemanticExceptionOnKShortestWithRangeBounds) {
 
   {
     const auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("MATCH ()-[r *kShortest..]->() RETURN r"));
-    ASSERT_TRUE(query);
-    ASSERT_TRUE(query->single_query_);
-    auto *single_query = query->single_query_;
-    ASSERT_EQ(single_query->clauses_.size(), 2U);
-    auto *match = dynamic_cast<Match *>(single_query->clauses_[0]);
-    ASSERT_TRUE(match);
+    auto *match = GetClause<Match>(query, 0, 2);
     ASSERT_EQ(match->patterns_.size(), 1U);
     ASSERT_EQ(match->patterns_[0]->atoms_.size(), 3U);
     auto *shortest = dynamic_cast<EdgeAtom *>(match->patterns_[0]->atoms_[1]);
@@ -3685,12 +3388,7 @@ TEST_P(CypherMainVisitorTest, MatchKShortestWithLimitReturn) {
   auto &ast_generator = *GetParam();
   auto *query =
       dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("MATCH ()-[r:type1|type2 *kShortest|5]->() RETURN r"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  ASSERT_EQ(single_query->clauses_.size(), 2U);
-  auto *match = dynamic_cast<Match *>(single_query->clauses_[0]);
-  ASSERT_TRUE(match);
+  auto *match = GetClause<Match>(query, 0, 2);
   ASSERT_EQ(match->patterns_.size(), 1U);
   ASSERT_EQ(match->patterns_[0]->atoms_.size(), 3U);
   auto *shortest = dynamic_cast<EdgeAtom *>(match->patterns_[0]->atoms_[1]);
@@ -3729,12 +3427,8 @@ TEST_P(CypherMainVisitorTest, Union) {
   auto &ast_generator = *GetParam();
   auto *query =
       dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN 5 AS X, 6 AS Y UNION RETURN 6 AS X, 5 AS Y"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-
   auto *single_query = query->single_query_;
-  ASSERT_EQ(single_query->clauses_.size(), 1U);
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query, 0, 1);
   ASSERT_FALSE(return_clause->body_.all_identifiers);
   ASSERT_EQ(return_clause->body_.order_by.size(), 0U);
   ASSERT_EQ(return_clause->body_.named_expressions.size(), 2U);
@@ -3762,12 +3456,8 @@ TEST_P(CypherMainVisitorTest, UnionAll) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(
       ast_generator.ParseQuery("RETURN 5 AS X UNION ALL RETURN 6 AS X UNION ALL RETURN 7 AS X"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-
   auto *single_query = query->single_query_;
-  ASSERT_EQ(single_query->clauses_.size(), 1U);
-  auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
+  auto *return_clause = GetClause<Return>(query, 0, 1);
   ASSERT_FALSE(return_clause->body_.all_identifiers);
   ASSERT_EQ(return_clause->body_.order_by.size(), 0U);
   ASSERT_EQ(return_clause->body_.named_expressions.size(), 1U);
@@ -6746,12 +6436,7 @@ TEST_P(CypherMainVisitorTest, RegexMatch) {
     auto &ast_generator = *GetParam();
     auto *query =
         dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("MATCH (n) WHERE n.name =~ \".*bla.*\" RETURN n.name"));
-    ASSERT_TRUE(query);
-    ASSERT_TRUE(query->single_query_);
-    auto *single_query = query->single_query_;
-    ASSERT_EQ(single_query->clauses_.size(), 2U);
-    auto *match_clause = dynamic_cast<Match *>(single_query->clauses_[0]);
-    ASSERT_TRUE(match_clause);
+    auto *match_clause = GetClause<Match>(query, 0, 2);
     auto *regex_match = dynamic_cast<RegexMatch *>(match_clause->where_->expression_);
     ASSERT_TRUE(regex_match);
     ASSERT_TRUE(dynamic_cast<PropertyLookup *>(regex_match->string_expr_));
@@ -6761,12 +6446,7 @@ TEST_P(CypherMainVisitorTest, RegexMatch) {
   {
     auto &ast_generator = *GetParam();
     auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("RETURN \"text\" =~ \".*bla.*\""));
-    ASSERT_TRUE(query);
-    ASSERT_TRUE(query->single_query_);
-    auto *single_query = query->single_query_;
-    ASSERT_EQ(single_query->clauses_.size(), 1U);
-    auto *return_clause = dynamic_cast<Return *>(single_query->clauses_[0]);
-    ASSERT_TRUE(return_clause);
+    auto *return_clause = GetClause<Return>(query, 0, 1);
     ASSERT_EQ(return_clause->body_.named_expressions.size(), 1U);
     auto *named_expression = return_clause->body_.named_expressions[0];
     auto *regex_match = dynamic_cast<RegexMatch *>(named_expression->expression_);
@@ -6790,12 +6470,7 @@ TEST_P(CypherMainVisitorTest, CallProcedureWithDotsInName) {
 
   auto *query =
       dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("CALL mock_module.with.dots.in.name.proc() YIELD res"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  ASSERT_EQ(single_query->clauses_.size(), 1U);
-  auto *call_proc = dynamic_cast<CallProcedure *>(single_query->clauses_[0]);
-  ASSERT_TRUE(call_proc);
+  auto *call_proc = GetClause<CallProcedure>(query, 0, 1);
   EXPECT_EQ(call_proc->procedure_name_, "mock_module.with.dots.in.name.proc");
   ASSERT_TRUE(call_proc->arguments_.empty());
   std::vector<std::string> identifier_names;
@@ -6816,12 +6491,7 @@ TEST_P(CypherMainVisitorTest, CallProcedureWithDashesInName) {
 
   auto *query =
       dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("CALL `mock_module.proc-with-dashes`() YIELD res"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  ASSERT_EQ(single_query->clauses_.size(), 1U);
-  auto *call_proc = dynamic_cast<CallProcedure *>(single_query->clauses_[0]);
-  ASSERT_TRUE(call_proc);
+  auto *call_proc = GetClause<CallProcedure>(query, 0, 1);
   EXPECT_EQ(call_proc->procedure_name_, "mock_module.proc-with-dashes");
   ASSERT_TRUE(call_proc->arguments_.empty());
   std::vector<std::string> identifier_names;
@@ -6845,12 +6515,7 @@ TEST_P(CypherMainVisitorTest, CallProcedureWithYieldSomeFields) {
     AddProc(*mock_module, proc_name.c_str(), {}, {"fst", "field-with-dashes", "last_field"}, access);
     auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery(
         fmt::format("CALL {}() YIELD fst, `field-with-dashes`, last_field", fully_qualified_proc_name)));
-    ASSERT_TRUE(query);
-    ASSERT_TRUE(query->single_query_);
-    auto *single_query = query->single_query_;
-    ASSERT_EQ(single_query->clauses_.size(), 1U);
-    auto *call_proc = dynamic_cast<CallProcedure *>(single_query->clauses_[0]);
-    ASSERT_TRUE(call_proc);
+    auto *call_proc = GetClause<CallProcedure>(query, 0, 1);
     ASSERT_EQ(call_proc->graph_access_, access);
     ASSERT_EQ(call_proc->procedure_name_, fully_qualified_proc_name);
     ASSERT_TRUE(call_proc->arguments_.empty());
@@ -6879,12 +6544,7 @@ TEST_P(CypherMainVisitorTest, CallProcedureWithYieldAliasedFields) {
   auto *query =
       dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("CALL mock_module.proc() YIELD fst AS res1, snd AS "
                                                            "`result-with-dashes`, thrd AS last_result"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  ASSERT_EQ(single_query->clauses_.size(), 1U);
-  auto *call_proc = dynamic_cast<CallProcedure *>(single_query->clauses_[0]);
-  ASSERT_TRUE(call_proc);
+  auto *call_proc = GetClause<CallProcedure>(query, 0, 1);
   ASSERT_EQ(call_proc->procedure_name_, "mock_module.proc");
   ASSERT_TRUE(call_proc->arguments_.empty());
   ASSERT_EQ(call_proc->result_fields_.size(), 3U);
@@ -6908,12 +6568,7 @@ TEST_P(CypherMainVisitorTest, CallProcedureWithYieldWhere) {
 
   auto *query =
       dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("CALL mock_module.proc() YIELD res WHERE res > 0"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  ASSERT_EQ(single_query->clauses_.size(), 1U);
-  auto *call_proc = dynamic_cast<CallProcedure *>(single_query->clauses_[0]);
-  ASSERT_TRUE(call_proc);
+  auto *call_proc = GetClause<CallProcedure>(query, 0, 1);
   ASSERT_EQ(call_proc->procedure_name_, "mock_module.proc");
   ASSERT_EQ(call_proc->result_fields_.size(), 1U);
   ASSERT_EQ(call_proc->result_fields_[0], "res");
@@ -6926,12 +6581,7 @@ TEST_P(CypherMainVisitorTest, CallProcedureWithArguments) {
   AddProc(*mock_module, "proc", {"arg1", "arg2", "arg3"}, {"res"}, GraphAccess::Read);
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("CALL mock_module.proc(0, 1, 2) YIELD res"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  ASSERT_EQ(single_query->clauses_.size(), 1U);
-  auto *call_proc = dynamic_cast<CallProcedure *>(single_query->clauses_[0]);
-  ASSERT_TRUE(call_proc);
+  auto *call_proc = GetClause<CallProcedure>(query, 0, 1);
   ASSERT_EQ(call_proc->procedure_name_, "mock_module.proc");
   ASSERT_EQ(call_proc->arguments_.size(), 3U);
   for (int64_t i = 0; i < 3; ++i) {
@@ -6952,12 +6602,7 @@ TEST_P(CypherMainVisitorTest, CallProcedureWithArguments) {
 TEST_P(CypherMainVisitorTest, CallProcedureYieldAsterisk) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("CALL mg.procedures() YIELD *"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  ASSERT_EQ(single_query->clauses_.size(), 1U);
-  auto *call_proc = dynamic_cast<CallProcedure *>(single_query->clauses_[0]);
-  ASSERT_TRUE(call_proc);
+  auto *call_proc = GetClause<CallProcedure>(query, 0, 1);
   ASSERT_EQ(call_proc->procedure_name_, "mg.procedures");
   ASSERT_TRUE(call_proc->arguments_.empty());
   std::vector<std::string> identifier_names;
@@ -6974,12 +6619,8 @@ TEST_P(CypherMainVisitorTest, CallProcedureYieldAsterisk) {
 TEST_P(CypherMainVisitorTest, CallProcedureYieldAsteriskReturnAsterisk) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("CALL mg.procedures() YIELD * RETURN *"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
   auto *single_query = query->single_query_;
-  ASSERT_EQ(single_query->clauses_.size(), 2U);
-  auto *ret = dynamic_cast<Return *>(single_query->clauses_[1]);
-  ASSERT_TRUE(ret);
+  auto *ret = GetClause<Return>(query, 1, 2);
   ASSERT_TRUE(ret->body_.all_identifiers);
   auto *call_proc = dynamic_cast<CallProcedure *>(single_query->clauses_[0]);
   ASSERT_TRUE(call_proc);
@@ -6999,12 +6640,7 @@ TEST_P(CypherMainVisitorTest, CallProcedureYieldAsteriskReturnAsterisk) {
 TEST_P(CypherMainVisitorTest, CallProcedureWithoutYield) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("CALL mg.load_all()"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  ASSERT_EQ(single_query->clauses_.size(), 1U);
-  auto *call_proc = dynamic_cast<CallProcedure *>(single_query->clauses_[0]);
-  ASSERT_TRUE(call_proc);
+  auto *call_proc = GetClause<CallProcedure>(query, 0, 1);
   ASSERT_EQ(call_proc->procedure_name_, "mg.load_all");
   ASSERT_TRUE(call_proc->arguments_.empty());
   ASSERT_TRUE(call_proc->result_fields_.empty());
@@ -7016,12 +6652,7 @@ TEST_P(CypherMainVisitorTest, CallProcedureWithMemoryLimitWithoutYield) {
   auto &ast_generator = *GetParam();
   auto *query =
       dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("CALL mg.load_all() PROCEDURE MEMORY LIMIT 32 KB"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  ASSERT_EQ(single_query->clauses_.size(), 1U);
-  auto *call_proc = dynamic_cast<CallProcedure *>(single_query->clauses_[0]);
-  ASSERT_TRUE(call_proc);
+  auto *call_proc = GetClause<CallProcedure>(query, 0, 1);
   ASSERT_EQ(call_proc->procedure_name_, "mg.load_all");
   ASSERT_TRUE(call_proc->arguments_.empty());
   ASSERT_TRUE(call_proc->result_fields_.empty());
@@ -7034,12 +6665,7 @@ TEST_P(CypherMainVisitorTest, CallProcedureWithMemoryLimitWithoutYield) {
 TEST_P(CypherMainVisitorTest, CallProcedureWithMemoryUnlimitedWithoutYield) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("CALL mg.load_all() PROCEDURE MEMORY UNLIMITED"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  ASSERT_EQ(single_query->clauses_.size(), 1U);
-  auto *call_proc = dynamic_cast<CallProcedure *>(single_query->clauses_[0]);
-  ASSERT_TRUE(call_proc);
+  auto *call_proc = GetClause<CallProcedure>(query, 0, 1);
   ASSERT_EQ(call_proc->procedure_name_, "mg.load_all");
   ASSERT_TRUE(call_proc->arguments_.empty());
   ASSERT_TRUE(call_proc->result_fields_.empty());
@@ -7052,12 +6678,7 @@ TEST_P(CypherMainVisitorTest, CallProcedureWithMemoryLimit) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(
       ast_generator.ParseQuery("CALL mg.procedures() PROCEDURE MEMORY LIMIT 32 MB YIELD name"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  ASSERT_EQ(single_query->clauses_.size(), 1U);
-  auto *call_proc = dynamic_cast<CallProcedure *>(single_query->clauses_[0]);
-  ASSERT_TRUE(call_proc);
+  auto *call_proc = GetClause<CallProcedure>(query, 0, 1);
   ASSERT_EQ(call_proc->procedure_name_, "mg.procedures");
   ASSERT_TRUE(call_proc->arguments_.empty());
   std::vector<std::string> identifier_names;
@@ -7078,12 +6699,7 @@ TEST_P(CypherMainVisitorTest, CallProcedureWithMemoryUnlimited) {
   auto &ast_generator = *GetParam();
   auto *query = dynamic_cast<CypherQuery *>(
       ast_generator.ParseQuery("CALL mg.procedures() PROCEDURE MEMORY UNLIMITED YIELD name"));
-  ASSERT_TRUE(query);
-  ASSERT_TRUE(query->single_query_);
-  auto *single_query = query->single_query_;
-  ASSERT_EQ(single_query->clauses_.size(), 1U);
-  auto *call_proc = dynamic_cast<CallProcedure *>(single_query->clauses_[0]);
-  ASSERT_TRUE(call_proc);
+  auto *call_proc = GetClause<CallProcedure>(query, 0, 1);
   ASSERT_EQ(call_proc->procedure_name_, "mg.procedures");
   ASSERT_TRUE(call_proc->arguments_.empty());
   std::vector<std::string> identifier_names;
@@ -7800,10 +7416,7 @@ TEST_P(CypherMainVisitorTest, MemoryLimit) {
     ast_generator.CheckLiteral(query->memory_limit_, 12);
     ASSERT_EQ(query->memory_scale_, 1024U * 1024U);
 
-    ASSERT_TRUE(query->single_query_);
-    auto *single_query = query->single_query_;
-    ASSERT_EQ(single_query->clauses_.size(), 2U);
-    [[maybe_unused]] auto *call_proc = dynamic_cast<CallProcedure *>(single_query->clauses_[0]);
+    [[maybe_unused]] auto *call_proc = GetClause<CallProcedure>(query, 0, 2);
     CheckRWType(query, kRead);
   }
 
@@ -7815,10 +7428,7 @@ TEST_P(CypherMainVisitorTest, MemoryLimit) {
     ast_generator.CheckLiteral(query->memory_limit_, 12);
     ASSERT_EQ(query->memory_scale_, 1024U * 1024U);
 
-    ASSERT_TRUE(query->single_query_);
-    auto *single_query = query->single_query_;
-    ASSERT_EQ(single_query->clauses_.size(), 2U);
-    auto *call_proc = dynamic_cast<CallProcedure *>(single_query->clauses_[0]);
+    auto *call_proc = GetClause<CallProcedure>(query, 0, 2);
     ASSERT_TRUE(call_proc->memory_limit_);
     ast_generator.CheckLiteral(call_proc->memory_limit_, 3);
     ASSERT_EQ(call_proc->memory_scale_, 1024U);
@@ -7831,10 +7441,7 @@ TEST_P(CypherMainVisitorTest, MemoryLimit) {
     ASSERT_TRUE(query);
     ASSERT_FALSE(query->memory_limit_);
 
-    ASSERT_TRUE(query->single_query_);
-    auto *single_query = query->single_query_;
-    ASSERT_EQ(single_query->clauses_.size(), 2U);
-    auto *call_proc = dynamic_cast<CallProcedure *>(single_query->clauses_[0]);
+    auto *call_proc = GetClause<CallProcedure>(query, 0, 2);
     ASSERT_TRUE(call_proc->memory_limit_);
     ast_generator.CheckLiteral(call_proc->memory_limit_, 3);
     ASSERT_EQ(call_proc->memory_scale_, 1024U);
@@ -7847,10 +7454,7 @@ TEST_P(CypherMainVisitorTest, MemoryLimit) {
     ASSERT_TRUE(query);
     ASSERT_FALSE(query->memory_limit_);
 
-    ASSERT_TRUE(query->single_query_);
-    auto *single_query = query->single_query_;
-    ASSERT_EQ(single_query->clauses_.size(), 1U);
-    auto *call_proc = dynamic_cast<CallProcedure *>(single_query->clauses_[0]);
+    auto *call_proc = GetClause<CallProcedure>(query, 0, 1);
     ASSERT_TRUE(call_proc->memory_limit_);
     ast_generator.CheckLiteral(call_proc->memory_limit_, 3);
     ASSERT_EQ(call_proc->memory_scale_, 1024U);
@@ -7864,10 +7468,7 @@ TEST_P(CypherMainVisitorTest, MemoryLimit) {
     ast_generator.CheckLiteral(query->memory_limit_, 3);
     ASSERT_EQ(query->memory_scale_, 1024U);
 
-    ASSERT_TRUE(query->single_query_);
-    auto *single_query = query->single_query_;
-    ASSERT_EQ(single_query->clauses_.size(), 1U);
-    [[maybe_unused]] auto *call_proc = dynamic_cast<CallProcedure *>(single_query->clauses_[0]);
+    [[maybe_unused]] auto *call_proc = GetClause<CallProcedure>(query, 0, 1);
     CheckRWType(query, kRead);
   }
 }
@@ -8826,12 +8427,7 @@ TEST_P(CypherMainVisitorTest, Foreach) {
   {
     auto *query = dynamic_cast<CypherQuery *>(
         ast_generator.ParseQuery("FOREACH (age IN [1, 2, 3] | CREATE (m:Age {amount: age}))"));
-    ASSERT_TRUE(query);
-    ASSERT_TRUE(query->single_query_);
-    auto *single_query = query->single_query_;
-    ASSERT_EQ(single_query->clauses_.size(), 1U);
-    auto *foreach = dynamic_cast<Foreach *>(single_query->clauses_[0]);
-    ASSERT_TRUE(foreach);
+    auto *foreach = GetClause<Foreach>(query, 0, 1);
     ASSERT_TRUE(foreach->named_expression_);
     EXPECT_EQ(foreach->named_expression_->name_, "age");
     auto *expr = foreach->named_expression_->expression_;
@@ -9885,14 +9481,7 @@ TEST_P(CypherMainVisitorTest, NestedPeriodicCommitQuery) {
     const auto *query = dynamic_cast<CypherQuery *>(
         ast_generator.ParseQuery("UNWIND range(1, 100) as x CALL { CREATE () } IN TRANSACTIONS OF 10 ROWS;"));
 
-    ASSERT_NE(query, nullptr);
-    ASSERT_TRUE(query->single_query_);
-
-    auto *single_query = query->single_query_;
-
-    ASSERT_EQ(single_query->clauses_.size(), 2U);
-
-    auto *call_subquery = dynamic_cast<CallSubquery *>(single_query->clauses_[1]);
+    auto *call_subquery = GetClause<CallSubquery>(query, 1, 2);
     const auto *nested_query = dynamic_cast<CypherQuery *>(call_subquery->cypher_query_);
 
     ASSERT_TRUE(nested_query);
@@ -10862,7 +10451,10 @@ std::string TermToString(const LabelTerm &term) {
   };
   return std::visit(memgraph::utils::Overloaded{
                         [](const LabelTerm::Label &leaf) { return leaf.label.name; },
-                        [](const LabelTerm::Dynamic &) { return std::string{"<dynamic>"}; },
+                        [](const LabelTerm::Dynamic &leaf) {
+                          if (leaf.IsPropertyLookup()) return std::string{"<dynamic>"};
+                          return std::string{leaf.RequiresEveryLabel() ? "$" : "$any"};
+                        },
                         [](const LabelTerm::Wildcard &) { return std::string{"%"}; },
                         [](const LabelTerm::Not &negation) { return "!" + TermToString(*negation.operand); },
                         [&](const LabelTerm::And &conjunction) { return join("&(", conjunction.operands); },
@@ -11310,30 +10902,33 @@ TEST_P(CypherMainVisitorTest, BackticksNameALabelContainingADot) {
 
 // A label named by an expression is written, never tested, so the refusal names that rule. Labels
 // themselves are testable, and an error saying otherwise would send the reader after the wrong thing.
-TEST_P(CypherMainVisitorTest, LabelNamedByExpressionCannotBeTested) {
-  auto &ast_generator = *GetParam();
-  for (const auto *query : {"MATCH (n) WHERE n:x.y RETURN n", "MATCH (n) RETURN n:x.y AS v"}) {
-    try {
-      ast_generator.ParseQuery(query);
-      ADD_FAILURE() << "expected a semantic error for " << query;
-    } catch (const SemanticException &e) {
-      EXPECT_THAT(std::string{e.what()}, ::testing::HasSubstr("can only be written by CREATE")) << query;
-      EXPECT_THAT(std::string{e.what()}, ::testing::HasSubstr("backticks")) << query;
-    }
-  }
-}
-
 // One alternative of a disjunction names no one set of labels, so it cannot hold a label named by an
 // expression. The refusal is the parser's own, because the grammar lets the two meet.
 TEST_P(CypherMainVisitorTest, LabelNamedByExpressionIsRefusedInADisjunction) {
   auto &ast_generator = *GetParam();
-  for (const auto *query : {"CREATE (n:A|x.y)", "MATCH (n:A|x.y) RETURN n", "MERGE (n:x.y|A)"}) {
+  for (const auto *query : {"CREATE (n:A|x.y)",
+                            "MATCH (n:A|x.y) RETURN n",
+                            "MERGE (n:x.y|A)",
+                            "MATCH (n:x.y&!A) RETURN n",
+                            "CREATE (n:x.y&(A|B))"}) {
     try {
       ast_generator.ParseQuery(query);
       ADD_FAILURE() << "expected a syntax error for " << query;
     } catch (const SyntaxException &e) {
       EXPECT_THAT(std::string{e.what()}, ::testing::HasSubstr("can only be joined by ':' or '&'")) << query;
       EXPECT_THAT(std::string{e.what()}, ::testing::HasSubstr("backticks")) << query;
+      // The lookup the query wrote, so the reader can see which label is meant rather than a stand-in.
+      EXPECT_THAT(std::string{e.what()}, ::testing::HasSubstr("'x.y'")) << query;
+    }
+  }
+  // A chain of lookups is named in full, in the order written.
+  for (const auto &[query, written] : std::vector<std::pair<const char *, const char *>>{
+           {"MATCH (n:a.b.c|A) RETURN n", "'a.b.c'"}, {"MATCH (n:zz.yy|A) RETURN n", "'zz.yy'"}}) {
+    try {
+      ast_generator.ParseQuery(query);
+      ADD_FAILURE() << "expected a syntax error for " << query;
+    } catch (const SyntaxException &e) {
+      EXPECT_THAT(std::string{e.what()}, ::testing::HasSubstr(written)) << query;
     }
   }
 }
@@ -11362,6 +10957,91 @@ TEST_P(CypherMainVisitorTest, LabelExpressionSyntaxErrors) {
                             "MATCH (n A&B) RETURN 1",
                             "MATCH (n) WHERE (n:A)&B RETURN 1"}) {
     EXPECT_THROW(ast_generator.ParseQuery(query), SyntaxException) << query;
+  }
+}
+
+// `$(x)` and `$all(x)` require every label they name, `$any(x)` one of them; the property-lookup `m.k` stays
+// apart.
+TEST_P(CypherMainVisitorTest, DynamicLabelLeafShapes) {
+  auto &ast_generator = *GetParam();
+  const std::vector<std::pair<std::string, std::string>> created{
+      {"(n:$(x))", "$"},
+      {"(n:A:$(x))", "&(A,$)"},
+      {"(n:$(x)&A)", "&($,A)"},
+      {"(n:$any(x))", "$any"},
+      {"(n:$all(x))", "$"},
+      {"(n:$ALL (x))", "$"},
+      {"(n:s.lbl:$(x))", "&(<dynamic>,$)"},
+  };
+  for (const auto &[pattern, expected] : created) {
+    auto *query =
+        dynamic_cast<CypherQuery *>(ast_generator.ParseQuery(fmt::format("WITH 'A' AS x CREATE {}", pattern)));
+    ASSERT_TRUE(query) << pattern;
+    auto *create = dynamic_cast<Create *>(query->single_query_->clauses_.back());
+    ASSERT_TRUE(create) << pattern;
+    auto *node = dynamic_cast<NodeAtom *>(create->patterns_[0]->atoms_[0]);
+    ASSERT_TRUE(node->label_term_) << pattern;
+    EXPECT_EQ(TermToString(*node->label_term_), expected) << pattern;
+  }
+  // In an expression a dynamic leaf keeps the whole term, which the clone keeps too.
+  const std::vector<std::pair<std::string, std::string>> tested{
+      {"n:$any(x)", "{$any}"},
+      {"n:$(x)", "{$}"},
+      {"n:A&$any(x)", "{&(A,$any)}"},
+      {"n:$(x)|B", "{|($,B)}"},
+      {"n:!$(x)", "{!$}"},
+      {"n:!$all(x)", "{!$}"},
+  };
+  for (const auto &[test, expected] : tested) {
+    auto *query = ast_generator.ParseQuery(fmt::format("MATCH (n) WITH n, 'A' AS x RETURN {} AS t", test));
+    EXPECT_EQ(LabelsToString(FirstReturnedExpression(query)), expected) << test;
+  }
+}
+
+TEST_P(CypherMainVisitorTest, DynamicLabelsInSetAndRemove) {
+  auto &ast_generator = *GetParam();
+  auto *query = dynamic_cast<CypherQuery *>(
+      ast_generator.ParseQuery("MATCH (n) WITH n, 'A' AS x SET n:$(x):B:$(['C']) REMOVE n:$(x)"));
+  ASSERT_TRUE(query);
+  const auto &clauses = query->single_query_->clauses_;
+  auto *set = dynamic_cast<SetLabels *>(clauses[clauses.size() - 2]);
+  ASSERT_TRUE(set);
+  ASSERT_EQ(set->labels_.size(), 3U);
+  EXPECT_TRUE(std::holds_alternative<Expression *>(set->labels_[0]));
+  EXPECT_TRUE(std::holds_alternative<LabelIx>(set->labels_[1]));
+  EXPECT_TRUE(std::holds_alternative<Expression *>(set->labels_[2]));
+  auto *remove = dynamic_cast<RemoveLabels *>(clauses.back());
+  ASSERT_TRUE(remove);
+  ASSERT_EQ(remove->labels_.size(), 1U);
+  EXPECT_TRUE(std::holds_alternative<Expression *>(remove->labels_[0]));
+  // SET and REMOVE take a colon chain of labels, `$(...)` among them; `$any`, `$all` and the operators are refused.
+  for (const auto *refused : {"MATCH (n) SET n:$any(['X'])",
+                              "MATCH (n) REMOVE n:$any(['X'])",
+                              "MATCH (n) SET n:$(['X'])&A",
+                              "MATCH (n) SET n:$(['X'])|A",
+                              "MATCH (n) SET n:$all(['X'])",
+                              "MATCH (n) REMOVE n:$all(['X'])"}) {
+    EXPECT_THROW(ast_generator.ParseQuery(refused), SyntaxException) << refused;
+  }
+}
+
+// Dynamic relationship types are not part of this change: the syntax stays an error.
+TEST_P(CypherMainVisitorTest, DynamicRelationshipTypeIsASyntaxError) {
+  auto &ast_generator = *GetParam();
+  EXPECT_THROW(ast_generator.ParseQuery("WITH 'R' AS x MATCH ()-[r:$(x)]->() RETURN r"), SyntaxException);
+}
+
+TEST(CypherParserTest, DynamicLabelLeafNeedsNoFullContextPrediction) {
+  for (const auto *query : {"WITH 'A' AS x CREATE (n:$(x))",
+                            "WITH 'A' AS x CREATE (n:A:$(x) {p: 1})",
+                            "WITH 'A' AS x MATCH (n) RETURN n:$any(x) AS t",
+                            "WITH 'A' AS x MATCH (n) RETURN [m IN [n] WHERE m:$(x) | m] AS t",
+                            "MATCH (n) SET n:$('A'):B",
+                            "MATCH (n) REMOVE n:$('A')",
+                            "RETURN $any AS a, $all AS b"}) {
+    ::frontend::opencypher::Parser parser(query);
+    ASSERT_TRUE(parser.tree()) << query;
+    EXPECT_EQ(parser.FullContextPredictions(), 0U) << query;
   }
 }
 

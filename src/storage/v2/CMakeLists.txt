@@ -27,6 +27,7 @@ target_sources(mg-storage-v2
         edge_ref.cpp
         edges_iterable.cpp
         id_types.cpp
+        indices/active_indices.cpp
         indices/active_indices_updater.cpp
         indices/edge_property_index.cpp
         indices/edge_type_index.cpp
@@ -117,6 +118,7 @@ target_sources(mg-storage-v2
         indices/point_iterator.hpp
         indices/text_edge_index.hpp
         indices/text_index.hpp
+        indices/text_index_base.hpp
         indices/text_index_utils.hpp
         indices/vector_edge_index.hpp
         indices/vector_index.hpp

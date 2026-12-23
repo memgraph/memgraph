@@ -168,7 +168,7 @@ AddMetadataDeltaIfTransactional(MetadataDelta::label_index_create, label);
 
 ### For Skip List Parallel Operations:
 - Never use count-based iteration for parallel work distribution on skip lists
-- Use `SamplingIterator` to find actual entries as fence posts (chunk boundaries)
+- Use `create_chunks` to find actual entries as fence posts (chunk boundaries)
 - `ChunkedIterator` uses **ordering comparison** not pointer equality for end check
 - If fence post is deleted, iteration stops at first entry past it (by ordering)
 
@@ -218,7 +218,7 @@ for (auto &[begin, end] : chunks) {
 - MetadataDelta: `src/storage/v2/metadata_delta.hpp`
 - Recovery: `src/storage/v2/durability/durability.cpp`
 - SkipListGc: `src/utils/skip_list.hpp:201-434`
-- Skip List Chunking: `src/utils/skip_list.hpp:699-772` (ChunkedIterator, SamplingIterator, Chunk)
+- Skip List Chunking: `src/utils/skip_list.hpp` (ChunkedIterator, Chunk, create_chunks)
 - Gatekeeper: `src/utils/gatekeeper.hpp`
 - Event Counters: `src/utils/event_counter.cpp`
 - StorageInfo: `src/storage/v2/storage.hpp` (struct and `ToJson()`)
