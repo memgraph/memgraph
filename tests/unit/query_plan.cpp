@@ -854,6 +854,101 @@ TEST_F(TestPlanner, ProjectionGetsABarrierBeforeAWrite) {
       << "a writing body";
 }
 
+// A barrier streams when View::OLD already hides the later write: the projection reads at OLD and no row is buffered.
+// It buffers when a write is pending or may be folded into OLD part way, and when a branch below reads at NEW.
+TEST_F(TestPlanner, BarrierStreamsWhenOldHidesTheWrite) {
+  FakeDbAccessor dba;
+  auto prop = dba.Property("prop");
+  auto const n_prop_as_c = [&] { return NEXPR("c", PROPERTY_LOOKUP(dba, "n", prop)); };
+  auto const set_z = [&] { return SET(PROPERTY_LOOKUP(dba, "z", prop), LITERAL(42)); };
+
+  // Whether the barrier over the projection of `c` streams. Its projection reads at OLD exactly when it does.
+  auto const streams = [&](memgraph::query::CypherQuery *query, auto &&root_of) {
+    auto symbol_table = memgraph::query::MakeSymbolTable(query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
+    auto *barrier = FindOpOfType<Accumulate>(root_of(planner.plan()));
+    if (!barrier) {
+      ADD_FAILURE() << "no barrier";
+      return false;
+    }
+    auto *projection = FindOpOfType<Produce>(barrier);
+    if (!projection) {
+      ADD_FAILURE() << "no projection below the barrier";
+      return false;
+    }
+    EXPECT_EQ(projection->view_,
+              barrier->stream_on_snapshot_ ? memgraph::storage::View::OLD : memgraph::storage::View::NEW);
+    return barrier->stream_on_snapshot_;
+  };
+  auto const root = [](LogicalOperator &plan) { return &plan; };
+
+  // MATCH (n) WITH n, n.prop AS c MATCH (z) SET z.prop = 42
+  EXPECT_TRUE(streams(
+      QUERY(SINGLE_QUERY(
+          MATCH(PATTERN(NODE("n"))), WITH(IDENT("n"), AS("n"), n_prop_as_c()), MATCH(PATTERN(NODE("z"))), set_z())),
+      root))
+      << "no write is pending";
+  // MATCH (n) SET n.prop = 1 WITH n, n.prop AS c MATCH (z) SET z.prop = 42
+  EXPECT_TRUE(streams(QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))),
+                                         SET(PROPERTY_LOOKUP(dba, "n", prop), LITERAL(1)),
+                                         WITH(IDENT("n"), AS("n"), n_prop_as_c()),
+                                         MATCH(PATTERN(NODE("z"))),
+                                         set_z())),
+                      root))
+      << "the WITH folded the earlier write into OLD";
+  // MATCH (n) WITH n, n.prop AS c CALL { MATCH (z) SET z.prop = 42 } MATCH (z) SET z.prop = 42
+  EXPECT_FALSE(streams(QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))),
+                                          WITH(IDENT("n"), AS("n"), n_prop_as_c()),
+                                          CALL_SUBQUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("z"))), set_z())),
+                                          MATCH(PATTERN(NODE("z"))),
+                                          set_z())),
+                       [](LogicalOperator &plan) { return FindOpOfType<Apply>(&plan)->input().get(); }))
+      << "a writing CALL body may advance the command for each row";
+  // MATCH (a) SET a.prop = 1 RETURN 0 AS c UNION ALL MATCH (n) WITH n, n.prop AS c MATCH (z) SET z.prop = 42 RETURN c
+  EXPECT_FALSE(streams(
+      QUERY(
+          SINGLE_QUERY(
+              MATCH(PATTERN(NODE("a"))), SET(PROPERTY_LOOKUP(dba, "a", prop), LITERAL(1)), RETURN(LITERAL(0), AS("c"))),
+          UNION_ALL(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))),
+                                 WITH(IDENT("n"), AS("n"), n_prop_as_c()),
+                                 MATCH(PATTERN(NODE("z"))),
+                                 set_z(),
+                                 RETURN(IDENT("c"), AS("c"))))),
+      [](LogicalOperator &plan) { return FindOpOfType<SetProperty>(dynamic_cast<Union &>(plan).right_op_.get()); }))
+      << "the write of an earlier UNION part is pending";
+  // UNWIND [1] AS i CALL { MATCH (n) WITH n, n.prop AS c MATCH (z) SET z.prop = 42 }
+  EXPECT_FALSE(streams(QUERY(SINGLE_QUERY(UNWIND(LIST(LITERAL(1)), AS("i")),
+                                          CALL_SUBQUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))),
+                                                                     WITH(IDENT("n"), AS("n"), n_prop_as_c()),
+                                                                     MATCH(PATTERN(NODE("z"))),
+                                                                     set_z())))),
+                       [](LogicalOperator &plan) { return FindOpOfType<Apply>(&plan)->subquery_.get(); }))
+      << "a CALL body runs again after its own write";
+  // MATCH (n) CALL { MATCH (m) RETURN sum(m.prop) AS s } WITH n, s, n.prop AS c MATCH (z) SET z.prop = 42
+  EXPECT_FALSE(streams(
+      QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))),
+                         CALL_SUBQUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("m"))),
+                                                    RETURN(SUM(PROPERTY_LOOKUP(dba, "m", prop), false), AS("s")))),
+                         WITH(IDENT("n"), AS("n"), IDENT("s"), AS("s"), n_prop_as_c()),
+                         MATCH(PATTERN(NODE("z"))),
+                         set_z())),
+      root))
+      << "a CALL body below reads at NEW for each row";
+  // MATCH (n) WITH n, exists((n)--()) AS c MATCH (z) SET z.prop = 42
+  EXPECT_FALSE(streams(
+      QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))),
+                         WITH(IDENT("n"),
+                              AS("n"),
+                              EXISTS(PATTERN(NODE("n"),
+                                             EDGE("edge", memgraph::query::EdgeAtom::Direction::BOTH, {}, false),
+                                             NODE("node", std::nullopt, false))),
+                              AS("c")),
+                         MATCH(PATTERN(NODE("z"))),
+                         set_z())),
+      root))
+      << "a fold's branch may read at NEW";
+}
+
 // A periodic commit streams its rows, so it gets no barrier: a write changes the projection of a later row.
 TEST_F(TestPlanner, NoBarrierUnderPeriodicCommit) {
   FakeDbAccessor dba;

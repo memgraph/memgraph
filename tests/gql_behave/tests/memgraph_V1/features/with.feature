@@ -545,6 +545,63 @@ Feature: With
             | 3 | 3 |
             | 4 | 4 |
 
+    Scenario: A projection keeps its value past a writing CALL whose body has a WITH
+        Given an empty graph
+        And having executed:
+            """
+            UNWIND range(1, 3) AS i CREATE (:N {i: i, x: i})
+            """
+        When executing query:
+            """
+            MATCH (n:N) WITH n, n.x AS c
+            CALL { MATCH (z:N) SET z.x = 100 WITH count(z) AS k RETURN k }
+            RETURN n.i AS i, c
+            """
+        Then the result should be:
+            | i | c |
+            | 1 | 1 |
+            | 2 | 2 |
+            | 3 | 3 |
+
+    Scenario: A projection reads the write of an earlier UNION part
+        Given an empty graph
+        And having executed:
+            """
+            UNWIND range(1, 3) AS i CREATE (:N {i: i, x: i})
+            """
+        When executing query:
+            """
+            MATCH (a:N) SET a.x = 100 RETURN 0 AS c
+            UNION ALL
+            MATCH (n:N) WITH n, n.x AS c SET n.y = 1 RETURN c
+            """
+        Then the result should be:
+            | c |
+            | 0 |
+            | 0 |
+            | 0 |
+            | 100 |
+            | 100 |
+            | 100 |
+
+    Scenario: Several projected properties of a node keep their values past a later SET
+        Given an empty graph
+        And having executed:
+            """
+            UNWIND range(1, 3) AS i CREATE (:N {i: i, x: i})
+            """
+        When executing query:
+            """
+            MATCH (n:N) WITH n.x AS c, n.i AS d, n.x + n.i AS e
+            MATCH (z:N) SET z.x = 100, z.i = 50
+            RETURN DISTINCT c, d, e
+            """
+        Then the result should be:
+            | c | d | e |
+            | 1 | 1 | 2 |
+            | 2 | 2 | 4 |
+            | 3 | 3 | 6 |
+
     Scenario: A projected label list keeps its value past a later SET of a label
         Given an empty graph
         And having executed:
