@@ -25,6 +25,7 @@
 
 #include <gtest/gtest.h>
 
+#include "memory/db_arena.hpp"
 #include "query/db_accessor.hpp"
 #include "query/edge_accessor.hpp"
 #include "query/graph.hpp"
@@ -51,6 +52,9 @@ using PropertyMap = std::map<ms::PropertyId, ms::PropertyValue>;
 
 class VersioningReadBase : public VersioningGatedTest {
  protected:
+  // Branch commit and scan teardown run on the test thread; give it the pool scope Interpreter::Commit gives it.
+  const memgraph::memory::DbArenaScope arena_scope_{&db->Arena()};
+
   std::unique_ptr<mv::BranchContext> OpenTxn(ms::StorageAccessType type,
                                              std::optional<ms::IsolationLevel> isolation = std::nullopt) {
     return faker.interpreter.current_db_.branch()->Access(type, isolation);
