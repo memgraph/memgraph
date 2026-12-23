@@ -20,7 +20,7 @@ import time
 import interactive_mg_runner
 import mgclient
 import pytest
-from common import connect, execute_and_fetch_all, get_data_path, get_logs_path, show_instances
+from common import connect, execute_and_fetch_all, get_data_path, get_logs_path, show_instances, show_replication_role
 from mg_utils import mg_sleep_and_assert
 from neo4j import Auth, GraphDatabase
 
@@ -210,6 +210,27 @@ def test_routing_connection(test_name):
         except Exception as e:
             print(f"Error: {str(e)}")
     driver.close()
+
+
+def test_system_query_refused_once_demotion_lands(test_name):
+    interactive_mg_runner.start_all(get_instances_description_no_setup(test_name=test_name), keep_directories=False)
+
+    # A lazy connection sends RUN on execute and PULL on fetch, so the demotion lands between prepare and commit.
+    lazy_cursor = mgclient.connect(host="localhost", port=7687, lazy=True).cursor()
+    lazy_cursor.execute("CREATE ROLE demoted_role")
+
+    coord_cursor = connect(host="localhost", port=7692).cursor()
+    instance_1_cursor = connect(host="localhost", port=7687).cursor()
+    execute_and_fetch_all(coord_cursor, "DEMOTE INSTANCE instance_1")
+    mg_sleep_and_assert([("replica", False)], lambda: show_replication_role(instance_1_cursor))
+
+    with pytest.raises(mgclient.DatabaseError, match="instance is not main anymore"):
+        lazy_cursor.fetchall()
+
+    execute_and_fetch_all(coord_cursor, "SET INSTANCE instance_2 TO MAIN")
+    new_main_cursor = connect(host="localhost", port=7688).cursor()
+    for cursor in (instance_1_cursor, new_main_cursor):
+        assert "demoted_role" not in [row[0] for row in execute_and_fetch_all(cursor, "SHOW ROLES")]
 
 
 def test_multi_database_no_auth(test_name):
