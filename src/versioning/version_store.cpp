@@ -70,7 +70,7 @@ std::expected<void, std::string> PrepareBranchDirectory(const std::filesystem::p
                  directory.string(),
                  target.string());
   }
-  const auto wal = directory / storage::durability::kWalDirectory;
+  const auto wal = BranchWalDirectory(directory);
   fs::create_directories(wal, ec);
   if (ec) {
     const auto message = fmt::format("Cannot create '{}': {}", wal.string(), ec.message());
