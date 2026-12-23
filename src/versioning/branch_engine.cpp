@@ -699,6 +699,16 @@ storage::Result<void> ReadEachProperty(BranchContext &ctx, const Record &record,
 storage::Result<void> BranchContext::ReadPropertyValues(const storage::VertexAccessor &vertex,
                                                         const storage::OrderedPropertyPaths &ordered_properties,
                                                         std::span<storage::PropertyValue> out, storage::View view) {
+  // The nullopt condition of OverlayForRead for every key: no overlay can answer any of them, so the stock one-pass
+  // read is the per-key read.
+  if (!ordered_properties.empty() && ordered_properties.every_path_names_one_property()) {
+    auto const &filters = core().change_filters();
+    auto const gid = vertex.Gid();
+    auto const may_change = [&](auto const &path) { return filters.MayHavePropertyFieldChange(gid, path[0]); };
+    if (!filters.MayHaveVertexDeleted(gid) && !std::ranges::any_of(ordered_properties.paths(), may_change)) {
+      return vertex.ReadPropertyValues<storage::EmbeddingRead::Value>(ordered_properties, out, view);
+    }
+  }
   return ReadEachProperty(*this, vertex, ordered_properties, out, view);
 }
 

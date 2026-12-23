@@ -981,6 +981,48 @@ TEST_F(VersioningReadTest, ReadPropertyValuesOnABranchReadsTheBranchStateOfEvery
       /*commit=*/false);
 }
 
+// A branched row the branch never wrote a requested key of reads the base's values, a key it wrote reads the branch's
+// value, and a row it deleted reads DELETED_OBJECT even when no requested key was written.
+TEST_F(VersioningReadTest, ReadPropertyValuesTakesTheBaseReadOnlyWhereNoKeyOrDeleteIsRecorded) {
+  faker.Interpret("CREATE (:Q {k: 1, a: 1, b: 2, c: 3}), (:Q {k: 2, a: 1, b: 2, c: 3}), (:Q {k: 3, a: 1, b: 2, c: 3})");
+  auto const x = Int("MATCH (n:Q {k: 1}) RETURN id(n)");
+  auto const y = Int("MATCH (n:Q {k: 2}) RETURN id(n)");
+  auto const z = Int("MATCH (n:Q {k: 3}) RETURN id(n)");
+  Fork();
+  auto const a = Main()->NameToProperty("a");
+  auto const b = Main()->NameToProperty("b");
+  auto const c = Main()->NameToProperty("c");
+  auto const ordered = ms::OrderedPropertyPaths::FromPropertyIds(std::array{a, b});
+  InBranchTxn(
+      [&](mv::BranchContext &ctx) {
+        // X is branched through a key the read does not ask for, as a sibling's write would leave it.
+        WriteProperty(ctx, x, c, ms::PropertyValue{30});
+        WriteProperty(ctx, y, a, ms::PropertyValue{100});
+        ASSERT_TRUE(*DeleteBaseVertexOn(ctx, ms::Gid::FromInt(z), true));
+
+        auto const read = [&](int64_t gid) {
+          std::array<ms::PropertyValue, 2> out;
+          auto const result =
+              BranchVertex(gid).ReadPropertyValues<ms::EmbeddingRead::Value>(ordered, out, ms::View::NEW);
+          return std::pair{result, out};
+        };
+        auto const [x_result, x_out] = read(x);
+        ASSERT_TRUE(x_result.has_value());
+        EXPECT_EQ(x_out[0], ms::PropertyValue{1});
+        EXPECT_EQ(x_out[1], ms::PropertyValue{2});
+        // Fails if the gate ignores the per-key filter: the stock read would give the base's 1 for a.
+        auto const [y_result, y_out] = read(y);
+        ASSERT_TRUE(y_result.has_value());
+        EXPECT_EQ(y_out[0], ms::PropertyValue{100});
+        EXPECT_EQ(y_out[1], ms::PropertyValue{2});
+        // Fails if the gate skips the delete probe: no requested key was written, so the stock read would answer.
+        auto const [z_result, z_out] = read(z);
+        ASSERT_FALSE(z_result.has_value());
+        EXPECT_EQ(z_result.error(), ms::Error::DELETED_OBJECT);
+      },
+      /*commit=*/false);
+}
+
 // A value holding a base object contains a deleted one when the branch deleted or hid it, not when main deleted it
 // after the fork.
 TEST_F(VersioningReadTest, ContainsDeletedFollowsTheBranchAndNotMain) {
