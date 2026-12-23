@@ -238,7 +238,7 @@ class IndexStream final : public RowStream<Row> {
     // The scan's inline base rows left `last_` to us: `slot` is the last of them.
     if (std::exchange(this->lane_.yielded, false) && spec_.keyed) {
       floor_gids_.clear();
-      last_.emplace(Head{*slot, *slot, std::nullopt});
+      last_.emplace(Head{.item = *slot, .base = slot, .key = std::nullopt});
     }
     bool const more = NextRow(slot);
     // The lane is open while the fast loop below would run: no head queued, branch side idle. Only this stream changes
@@ -261,7 +261,7 @@ class IndexStream final : public RowStream<Row> {
         slot = raw;
         if (spec_.keyed) {
           floor_gids_.clear();
-          last_.emplace(Head{raw, raw, std::nullopt});
+          last_.emplace(Head{.item = raw, .base = raw, .key = std::nullopt});
         }
         return true;
       }
@@ -330,7 +330,7 @@ class IndexStream final : public RowStream<Row> {
     if (!spec_.is_base_candidate(raw.Gid())) {
       auto key = spec_.branch_key(raw);
       if (!key) return std::nullopt;
-      return Head{raw, std::nullopt, std::move(key)};
+      return Head{.item = raw, .base = std::nullopt, .key = std::move(key)};
     }
     auto base = spec_.base_identity(raw);
     if (!base) return std::nullopt;
@@ -345,7 +345,7 @@ class IndexStream final : public RowStream<Row> {
       Row const raw = *base_it_;
       ++base_it_;
       if (!BaseRowOwned(raw)) continue;
-      base_head_.emplace(Head{raw, raw, std::nullopt});
+      base_head_.emplace(Head{.item = raw, .base = raw, .key = std::nullopt});
       return;
     }
     base_done_ = true;
