@@ -376,6 +376,10 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   std::optional<storage::EdgeAccessor> FindCreatedEdge(storage::Gid edge_gid, storage::Gid from_gid,
                                                        storage::View view);
 
+  // The base vertices whose overlay is committed-deleted as of this accessor's start; the counts below do not subtract
+  // them.
+  uint64_t DeletedBaseVertexCount();
+
   // Unkeyed: the branch's whole count (BranchCore::ApproximateCounts). Keyed: main at the fork plus the branch
   // storage's own, so base objects the branch deleted or re-keyed still count; the whole count if either lacks the
   // index. A bounded scan's estimate adds the two the same way. Index stats are main's.
