@@ -13,6 +13,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <vector>
 
 #include "graph_data.hpp"
@@ -69,28 +70,28 @@ class GraphView {
   /// Gets all incident edges ids.
   ///
   /// @return all incident edges
-  virtual const std::vector<TSize> &IncidentEdges(TSize node_id) const = 0;
+  virtual std::span<const TSize> IncidentEdges(TSize node_id) const = 0;
 
   /// Gets neighbour nodes.
   ///
   /// @param[in] node_id target node id
   ///
   /// @return vector of neighbours
-  virtual const std::vector<TNeighbour> &Neighbours(TSize node_id) const = 0;
+  virtual std::span<const TNeighbour> Neighbours(TSize node_id) const = 0;
 
   /// Gets out-neighbour nodes.
   ///
   /// @param[in] node_id target node id
   ///
   /// @return vector of neighbours
-  virtual const std::vector<TNeighbour> &OutNeighbours(TSize node_id) const = 0;
+  virtual std::span<const TNeighbour> OutNeighbours(TSize node_id) const = 0;
 
   /// Gets in-neighbour nodes.
   ///
   /// @param[in] node_id target node id
   ///
   /// @return vector of neighbours
-  virtual const std::vector<TNeighbour> &InNeighbours(TSize node_id) const = 0;
+  virtual std::span<const TNeighbour> InNeighbours(TSize node_id) const = 0;
 
   /// Gets node with node id.
   ///

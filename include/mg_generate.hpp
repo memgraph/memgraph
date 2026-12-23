@@ -1,4 +1,4 @@
-// Copyright 2025 Memgraph Ltd.
+// Copyright 2026 Memgraph Ltd.
 //
 // Use of this software is governed by the Business Source License
 // included in the file licenses/BSL.txt; by using this file, you agree to be bound by the terms of the Business Source
@@ -37,6 +37,7 @@ inline std::unique_ptr<mg_graph::Graph<>> BuildGraph(
   for (std::size_t i = 0; i < num_nodes; ++i) G->CreateNode(i);
   for (const auto &[from, to] : edges) G->CreateEdge(from, to, graph_type);
 
+  G->Build();
   return G;
 }
 
@@ -59,6 +60,7 @@ inline std::unique_ptr<mg_graph::Graph<>> BuildWeightedGraph(
     G->CreateEdge(from, to, graph_type, std::nullopt, true, weight);
   }
 
+  G->Build();
   return G;
 }
 
@@ -77,6 +79,7 @@ inline std::unique_ptr<mg_graph::Graph<>> BuildGraph(
   for (auto node_id : nodes) G->CreateNode(node_id);
   for (const auto &[from, to] : edges) G->CreateEdge(from, to, graph_type);
 
+  G->Build();
   return G;
 }
 

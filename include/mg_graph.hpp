@@ -16,8 +16,8 @@
 
 #include <algorithm>
 #include <limits>
-#include <map>
 #include <optional>
+#include <span>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -65,27 +65,43 @@ class Graph : public GraphView<TSize> {
   /// @param[in] second node id
   ///
   /// @return     Iterator range
+  ///
+  /// Answered from the ordered adjacency of `first`, which is why the view
+  /// orders it: a separate index over node pairs costs an allocation per edge
+  /// in every view, to serve the two algorithms that ask this question.
+  ///
+  /// The query names two nodes rather than a direction, so a directed view
+  /// looks in both of `first`'s adjacency lists. An undirected self loop
+  /// appears twice in one list, so the result is deduplicated.
   std::vector<TSize> GetEdgesBetweenNodes(TSize first, TSize second) const override {
     std::vector<TSize> edge_ids;
-    const auto [range_start, range_end] = nodes_to_edge_.equal_range(std::minmax(first, second));
-    edge_ids.reserve(std::distance(range_start, range_end));
-    for (auto it = range_start; it != range_end; ++it) {
-      if (IsEdgeValid(it->second)) {
-        edge_ids.push_back(it->second);
+    if (first >= nodes_.size() || second >= nodes_.size()) return edge_ids;
+
+    const auto collect = [this, second, &edge_ids](std::span<const TNeighbour> adjacency) {
+      auto it = std::lower_bound(adjacency.begin(), adjacency.end(), second, [](const TNeighbour &neighbour, TSize id) {
+        return neighbour.node_id < id;
+      });
+      for (; it != adjacency.end() && it->node_id == second; ++it) {
+        if (IsEdgeValid(it->edge_id)) edge_ids.push_back(it->edge_id);
       }
-    }
+    };
+    collect(Slice(out_neighbours_, out_offsets_, first));
+    collect(Slice(in_neighbours_, in_offsets_, first));
+
+    std::sort(edge_ids.begin(), edge_ids.end());
+    edge_ids.erase(std::unique(edge_ids.begin(), edge_ids.end()), edge_ids.end());
     return edge_ids;
   }
 
   /// Gets all incident edges ids.
   ///
   /// @return all incident edges
-  const std::vector<TSize> &IncidentEdges(TSize node_id) const override {
+  std::span<const TSize> IncidentEdges(TSize node_id) const override {
     if (node_id >= nodes_.size()) {
       throw mg_exception::InvalidIDException();
     }
 
-    return adj_list_[node_id];
+    return Slice(incident_edges_, incident_offsets_, node_id);
   }
 
   /// Gets neighbour nodes.
@@ -93,12 +109,12 @@ class Graph : public GraphView<TSize> {
   /// @param[in] node_id target node id
   ///
   /// @return vector of neighbours
-  const std::vector<TNeighbour> &Neighbours(TSize node_id) const override {
+  std::span<const TNeighbour> Neighbours(TSize node_id) const override {
     if (node_id >= nodes_.size()) {
       throw mg_exception::InvalidIDException();
     }
 
-    return neighbours_[node_id];
+    return Slice(out_neighbours_, out_offsets_, node_id);
   }
 
   /// Gets out-neighbour nodes.
@@ -106,19 +122,19 @@ class Graph : public GraphView<TSize> {
   /// @param[in] node_id target node id
   ///
   /// @return vector of neighbours
-  const std::vector<TNeighbour> &OutNeighbours(TSize node_id) const override { return Neighbours(node_id); }
+  std::span<const TNeighbour> OutNeighbours(TSize node_id) const override { return Neighbours(node_id); }
 
   /// Gets in-neighbour nodes.
   ///
   /// @param[in] node_id target node id
   ///
   /// @return vector of neighbours
-  const std::vector<TNeighbour> &InNeighbours(TSize node_id) const override {
+  std::span<const TNeighbour> InNeighbours(TSize node_id) const override {
     if (node_id >= nodes_.size()) {
       throw mg_exception::InvalidIDException();
     }
 
-    return in_neighbours_[node_id];
+    return Slice(in_neighbours_, in_offsets_, node_id);
   }
 
   /// Gets node with node id.
@@ -171,14 +187,13 @@ class Graph : public GraphView<TSize> {
       return std::nullopt;
     }
 
+    const bool was_built = built_;
     auto id = nodes_.size();
     nodes_.push_back({id});
-    adj_list_.emplace_back();
-    neighbours_.emplace_back();
-    in_neighbours_.emplace_back();
 
-    inner_to_memgraph_id_.emplace(id, memgraph_id);
+    inner_to_memgraph_id_.push_back(memgraph_id);
     memgraph_to_inner_id_.emplace(memgraph_id, id);
+    if (was_built) Rebuild();
     return id;
   }
 
@@ -217,22 +232,15 @@ class Graph : public GraphView<TSize> {
     auto to = *toOpt;
 
     auto id = edges_.size();
-    inner_to_memgraph_edge_id_.emplace(id, edge_id);
+    inner_to_memgraph_edge_id_.push_back(edge_id);
     memgraph_to_inner_edge_id_.emplace(edge_id, id);
 
+    const bool was_built = built_;
     edges_.push_back({id, from, to});
-    adj_list_[from].push_back(id);
-    neighbours_[from].emplace_back(to, id);
-    nodes_to_edge_.insert({std::minmax(from, to), id});
+    undirected_.push_back(graph_type == GraphType::kUndirectedGraph);
     if (weighted) weights_.push_back(weight);
 
-    if (graph_type == GraphType::kUndirectedGraph) {
-      adj_list_[to].push_back(id);
-      neighbours_[to].emplace_back(from, id);
-    } else if (graph_type == GraphType::kDirectedGraph) {
-      in_neighbours_[to].emplace_back(from, id);
-    }
-
+    if (was_built) Rebuild();
     return id;
   }
 
@@ -280,40 +288,14 @@ class Graph : public GraphView<TSize> {
       throw mg_exception::InvalidIDException();
     }
 
-    auto it = nodes_to_edge_.find(std::minmax(node_from, node_to));
-    if (it == nodes_to_edge_.end()) {
+    const auto joining = GetEdgesBetweenNodes(node_from, node_to);
+    if (joining.empty()) {
       return;
     }
-
-    auto edge_id = it->second;
-
-    for (auto it = adj_list_[node_from].begin(); it != adj_list_[node_from].end(); ++it) {
-      if (edges_[*it].to == node_to || edges_[*it].from == node_to) {
-        edges_[*it].id = Graph::k_deleted_edge_id_;
-        adj_list_[node_from].erase(it);
-        break;
-      }
-    }
-    for (auto it = adj_list_[node_to].begin(); it != adj_list_[node_to].end(); ++it) {
-      if (edges_[*it].to == node_from || edges_[*it].from == node_from) {
-        edges_[*it].id = Graph::k_deleted_edge_id_;
-        adj_list_[node_to].erase(it);
-        break;
-      }
-    }
-
-    for (auto it = neighbours_[node_from].begin(); it != neighbours_[node_from].end(); ++it) {
-      if (it->edge_id == edge_id) {
-        neighbours_[node_from].erase(it);
-        break;
-      }
-    }
-    for (auto it = neighbours_[node_to].begin(); it != neighbours_[node_to].end(); ++it) {
-      if (it->edge_id == edge_id) {
-        neighbours_[node_to].erase(it);
-        break;
-      }
-    }
+    // Marking the edge deleted is what removes it: the adjacency is produced
+    // from the edge list, and a deleted edge is skipped there.
+    edges_[joining.front()].id = Graph::k_deleted_edge_id_;
+    Rebuild();
   }
 
   ///
@@ -350,10 +332,10 @@ class Graph : public GraphView<TSize> {
   /// @param node_id view's inner ID
   ///
   std::uint64_t GetMemgraphNodeId(TSize node_id) const override {
-    if (inner_to_memgraph_id_.find(node_id) == inner_to_memgraph_id_.end()) {
+    if (node_id >= inner_to_memgraph_id_.size()) {
       throw mg_exception::InvalidIDException();
     }
-    return inner_to_memgraph_id_.at(node_id);
+    return inner_to_memgraph_id_[node_id];
   }
 
   ///
@@ -386,10 +368,10 @@ class Graph : public GraphView<TSize> {
   /// @param edge_id view's inner edge ID
   ///
   std::uint64_t GetMemgraphEdgeId(TSize edge_id) const override {
-    if (inner_to_memgraph_edge_id_.find(edge_id) == inner_to_memgraph_edge_id_.end()) {
+    if (edge_id >= inner_to_memgraph_edge_id_.size()) {
       throw mg_exception::InvalidIDException();
     }
-    return inner_to_memgraph_edge_id_.at(edge_id);
+    return inner_to_memgraph_edge_id_[edge_id];
   }
 
   bool NodeExists(std::uint64_t memgraph_id) const override {
@@ -400,43 +382,161 @@ class Graph : public GraphView<TSize> {
 
   /// Removes all edges and nodes from graph.
   void Clear() {
-    adj_list_.clear();
-    neighbours_.clear();
+    out_neighbours_.clear();
     in_neighbours_.clear();
+    incident_edges_.clear();
+    out_offsets_.clear();
+    in_offsets_.clear();
+    incident_offsets_.clear();
+    undirected_.clear();
     nodes_.clear();
     edges_.clear();
     weights_.clear();
     memgraph_to_inner_id_.clear();
     inner_to_memgraph_id_.clear();
-    nodes_to_edge_.clear();
+    built_ = false;
   }
 
   void SetIsTransactional(bool is_transactional) { is_transactional_ = is_transactional; }
 
   bool IsTransactional() const { return is_transactional_; }
 
+  /// Sizes the view's storage ahead of a build. The counts need only be
+  /// approximate: they decide how much is allocated once rather than grown.
+  void Reserve(std::size_t node_count, std::size_t edge_count) {
+    nodes_.reserve(node_count);
+    inner_to_memgraph_id_.reserve(node_count);
+    memgraph_to_inner_id_.reserve(node_count);
+    edges_.reserve(edge_count);
+    undirected_.reserve(edge_count);
+    inner_to_memgraph_edge_id_.reserve(edge_count);
+    memgraph_to_inner_edge_id_.reserve(edge_count);
+  }
+
+  /// Puts the view in the form its readers expect, which every builder must do
+  /// before handing the view to an algorithm. Idempotent.
+  ///
+  /// Ordering each adjacency list by neighbour id is what lets an algorithm
+  /// intersect or search two of them without sorting them first, and what lets
+  /// the view answer which edges join two nodes without a second index. Edges
+  /// arrive in storage order, so the order cannot be an invariant of insertion
+  /// without making each insertion linear in the node's degree.
+  void Build() {
+    if (built_) return;
+    const auto node_count = nodes_.size();
+
+    out_offsets_.assign(node_count + 1, 0);
+    in_offsets_.assign(node_count + 1, 0);
+    incident_offsets_.assign(node_count + 1, 0);
+
+    const auto count = [&](TSize node_id, std::vector<TSize> &offsets) { ++offsets[node_id + 1]; };
+    for (TSize id = 0; id < edges_.size(); ++id) {
+      if (!IsEdgeValid(id)) continue;
+      const auto &edge = edges_[id];
+      count(edge.from, out_offsets_);
+      count(edge.from, incident_offsets_);
+      if (undirected_[id]) {
+        count(edge.to, out_offsets_);
+        count(edge.to, incident_offsets_);
+      } else {
+        count(edge.to, in_offsets_);
+      }
+    }
+    for (std::size_t node_id = 0; node_id < node_count; ++node_id) {
+      out_offsets_[node_id + 1] += out_offsets_[node_id];
+      in_offsets_[node_id + 1] += in_offsets_[node_id];
+      incident_offsets_[node_id + 1] += incident_offsets_[node_id];
+    }
+
+    // Neighbour has no default constructor, so the fill value is explicit;
+    // every element is overwritten below.
+    out_neighbours_.assign(out_offsets_.back(), TNeighbour(0, 0));
+    in_neighbours_.assign(in_offsets_.back(), TNeighbour(0, 0));
+    incident_edges_.assign(incident_offsets_.back(), 0);
+    auto out_cursor = out_offsets_;
+    auto in_cursor = in_offsets_;
+    auto incident_cursor = incident_offsets_;
+    for (TSize id = 0; id < edges_.size(); ++id) {
+      if (!IsEdgeValid(id)) continue;
+      const auto &edge = edges_[id];
+      out_neighbours_[out_cursor[edge.from]++] = TNeighbour(edge.to, id);
+      incident_edges_[incident_cursor[edge.from]++] = id;
+      if (undirected_[id]) {
+        out_neighbours_[out_cursor[edge.to]++] = TNeighbour(edge.from, id);
+        incident_edges_[incident_cursor[edge.to]++] = id;
+      } else {
+        in_neighbours_[in_cursor[edge.to]++] = TNeighbour(edge.from, id);
+      }
+    }
+
+    // Each slice is ordered so an algorithm can intersect or search two of
+    // them, and so the view can answer which edges join two nodes.
+    for (std::size_t node_id = 0; node_id < node_count; ++node_id) {
+      SortSlice(out_neighbours_, out_offsets_, node_id, NeighbourLess);
+      SortSlice(in_neighbours_, in_offsets_, node_id, NeighbourLess);
+      SortSlice(incident_edges_, incident_offsets_, node_id, std::less<TSize>{});
+    }
+    built_ = true;
+  }
+
  private:
+  /// Adjacency order: by neighbour, then by edge, so parallel edges to one
+  /// neighbour sit together and the order is total.
+  static bool NeighbourLess(const TNeighbour &left, const TNeighbour &right) {
+    if (left.node_id != right.node_id) return left.node_id < right.node_id;
+    return left.edge_id < right.edge_id;
+  }
+
+  /// A packed array cannot absorb an insertion in place, so a mutation of an
+  /// already sealed view produces the arrays again. Only the builders and the
+  /// tests mutate, and the builders do it before sealing.
+  void Rebuild() {
+    built_ = false;
+    Build();
+  }
+
+  template <typename TValue>
+  static std::span<const TValue> Slice(const std::vector<TValue> &values, const std::vector<TSize> &offsets,
+                                       TSize node_id) {
+    if (offsets.empty()) return {};
+    return {values.data() + offsets[node_id], offsets[node_id + 1] - offsets[node_id]};
+  }
+
+  template <typename TValue, typename TLess>
+  static void SortSlice(std::vector<TValue> &values, const std::vector<TSize> &offsets, std::size_t node_id,
+                        TLess less) {
+    std::sort(values.begin() + offsets[node_id], values.begin() + offsets[node_id + 1], less);
+  }
+
   // Constant is used for marking deleted edges.
   // If edge id is equal to constant, edge is deleted.
   static constexpr inline TSize k_deleted_edge_id_ = std::numeric_limits<TSize>::max();
 
-  std::vector<std::vector<TSize>> adj_list_;
-  std::vector<std::vector<TNeighbour>> neighbours_;  // only contains out-neighbours if the graph is directed
-  std::vector<std::vector<TNeighbour>> in_neighbours_;
+  // Compressed sparse row: one array of entries per direction, with a per-node
+  // offset into it. `out_` holds both directions of an undirected edge.
+  std::vector<TNeighbour> out_neighbours_;
+  std::vector<TNeighbour> in_neighbours_;
+  std::vector<TSize> incident_edges_;
+  std::vector<TSize> out_offsets_;
+  std::vector<TSize> in_offsets_;
+  std::vector<TSize> incident_offsets_;
+
+  // Whether each edge was created as undirected, which decides where it lands
+  // when the arrays are produced.
+  std::vector<bool> undirected_;
 
   std::vector<double> weights_;
 
   std::vector<TNode> nodes_;
   std::vector<TEdge> edges_;
 
-  std::unordered_map<TSize, std::uint64_t> inner_to_memgraph_id_;
+  std::vector<std::uint64_t> inner_to_memgraph_id_;
   std::unordered_map<std::uint64_t, TSize> memgraph_to_inner_id_;
 
-  std::unordered_map<TSize, std::uint64_t> inner_to_memgraph_edge_id_;
+  std::vector<std::uint64_t> inner_to_memgraph_edge_id_;
   std::unordered_map<std::uint64_t, TSize> memgraph_to_inner_edge_id_;
 
-  std::multimap<std::pair<TSize, TSize>, TSize> nodes_to_edge_;
-
+  bool built_ = false;
   bool is_transactional_;
 };
 }  // namespace mg_graph
