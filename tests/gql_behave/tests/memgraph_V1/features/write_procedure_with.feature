@@ -43,3 +43,14 @@ Feature: WITH after a write procedure
             | 3 |
             | 3 |
             | 3 |
+
+    Scenario: The rewrite that the refusal names runs a clause after a write procedure that reads an outer variable
+        Given an empty graph
+        When executing query:
+            """
+            UNWIND ['a', 'b'] AS s CALL (*) { CALL example_c.write_procedure(s) YIELD created_vertex AS v RETURN v } WITH v MATCH (n) RETURN v.new_property AS p, count(n) AS c
+            """
+        Then the result should be:
+            | p   | c |
+            | 'a' | 2 |
+            | 'b' | 2 |

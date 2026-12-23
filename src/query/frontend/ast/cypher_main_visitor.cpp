@@ -2071,8 +2071,8 @@ antlrcpp::Any CypherMainVisitor::visitSingleQuery(MemgraphCypher::SingleQueryCon
   auto check_write_procedure = [&calls_write_procedure, &has_return](const std::string_view clause) {
     if (calls_write_procedure && !has_return) {
       throw SemanticException(
-          "{} can't follow a write procedure call. To continue the query after it, put the procedure call in CALL {{ "
-          "... RETURN ... }} and add a WITH after it.",
+          "{} can't follow a write procedure call. To continue the query after it, put the procedure call in CALL (*) "
+          "{{ ... RETURN ... }} and add a WITH after it.",
           clause);
     }
   };

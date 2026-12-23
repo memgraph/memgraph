@@ -3068,7 +3068,7 @@ std::vector<bool> AccumulatesAfterWriteCall(AstStorage &storage, std::string_vie
 constexpr std::string_view kW{"CALL mg.procedures() YIELD name AS v"};
 constexpr std::string_view kU{"UNWIND [1, 2, 3] AS i"};
 
-TEST_F(TestPlanner, WriteCallThenWithAccumulatesAndAdvancesAsAfterCreate) {
+TEST_F(TestPlanner, WriteCallThenWithAccumulatesAndAdvances) {
   for (auto const &query : {
            fmt::format("{} WITH v RETURN v", kW),
            fmt::format("{} {} WITH i, v WHERE i > 1 RETURN i", kU, kW),
