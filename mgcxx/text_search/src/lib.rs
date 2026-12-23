@@ -336,6 +336,41 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn search_limit_is_bounded_by_index_size() {
+        let dir = std::env::temp_dir().join(format!("mgcxx_search_limit_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.to_str().unwrap().to_string();
+        let mappings = r#"{"properties":{
+            "data":{"type":"json","fast":true,"stored":true,"text":true},
+            "all":{"type":"text","fast":true,"stored":true,"text":true},
+            "gid":{"type":"u64","fast":true,"stored":true,"indexed":true}}}"#
+            .to_string();
+        let mut ctx = create_index(&path, &ffi::IndexConfig { mappings }).unwrap();
+        for (gid, name) in [(1u64, "alpha test"), (2, "beta test"), (3, "gamma test")] {
+            let data = format!(r#"{{"data":{{"name":"{name}"}},"all":"{name}","gid":{gid}}}"#);
+            add_document(&mut ctx, &ffi::DocumentInput { data }, true).unwrap();
+        }
+        commit(&mut ctx).unwrap();
+
+        let searcher = acquire_searcher(&ctx).unwrap();
+        let input = ffi::SearchInput {
+            search_fields: vec!["all".to_string()],
+            search_query: "test".to_string(),
+            return_fields: vec![],
+            aggregation_query: String::new(),
+            limit: usize::MAX,
+            fuzzy_distance: 0,
+            fuzzy_prefix: false,
+            fuzzy_transpositions: false,
+            fuzzy_field: String::new(),
+        };
+        let result = search_gids_pinned(&ctx, &searcher, &input).unwrap();
+
+        assert_eq!(result.docs.len(), 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     // Locks the two tantivy behaviors regex_search_gids_pinned hand-couples to:
     // (a) RegexQuery is constant-scored (the score=1.0 we emit), and (b) our manual
     // FST/postings/alive-bitset walk yields the same doc set as tantivy's own RegexQuery.
@@ -1051,6 +1086,10 @@ pub struct SearcherContext {
     searcher: tantivy::Searcher,
 }
 
+fn bounded_limit(input: &ffi::SearchInput, searcher_ctx: &SearcherContext) -> usize {
+    input.effective_limit().min(searcher_ctx.searcher.num_docs() as usize)
+}
+
 fn acquire_searcher(
     context: &ffi::Context,
 ) -> Result<Box<SearcherContext>, std::io::Error> {
@@ -1079,7 +1118,7 @@ fn search_gids_pinned(
 
     let top_docs = searcher_ctx
         .searcher
-        .search(&query, &TopDocs::with_limit(input.effective_limit()).order_by_score())
+        .search(&query, &TopDocs::with_limit(bounded_limit(input, searcher_ctx)).order_by_score())
         .map_err(|e| {
             Error::new(
                 ErrorKind::Other,
@@ -1157,7 +1196,7 @@ fn regex_search_gids_pinned(
     let search_field = search_get_fields(&input.search_fields, schema, index_path)?[0];
     let regex = compiled_regex(context, &input.search_query)?;
 
-    let limit = input.effective_limit();
+    let limit = bounded_limit(input, searcher_ctx);
     let mut docs: Vec<ffi::GidScore> = Vec::with_capacity(limit);
     // A single doc can carry several matching terms (kAllField concatenates all property values),
     // so dedup on the globally-unique gid.
@@ -1221,7 +1260,7 @@ fn search_edge_gids_pinned(
 
     let top_docs = searcher_ctx
         .searcher
-        .search(&query, &TopDocs::with_limit(input.effective_limit()).order_by_score())
+        .search(&query, &TopDocs::with_limit(bounded_limit(input, searcher_ctx)).order_by_score())
         .map_err(|e| {
             Error::new(
                 ErrorKind::Other,
@@ -1312,7 +1351,7 @@ fn fuzzy_phrase_matched_docs(
     // Page through score-ranked candidates, post-filtering each page, until we've collected
     // `result_limit` matches or the candidate stream runs out. Selective queries fill the first page;
     // we widen only when the post-filter is starved, capped at FUZZY_PHRASE_MAX_CANDIDATES.
-    let result_limit = input.effective_limit();
+    let result_limit = bounded_limit(input, searcher_ctx);
     let mut matched: Vec<(f32, TantivyDocument)> = Vec::new();
     let mut scanned = 0usize;
     let mut page = result_limit.saturating_mul(FUZZY_PHRASE_OVERFETCH_FACTOR).min(FUZZY_PHRASE_MAX_CANDIDATES);
@@ -1416,7 +1455,7 @@ fn regex_search_edge_gids_pinned(
     let search_field = search_get_fields(&input.search_fields, schema, index_path)?[0];
     let regex = compiled_regex(context, &input.search_query)?;
 
-    let limit = input.effective_limit();
+    let limit = bounded_limit(input, searcher_ctx);
     let mut docs: Vec<ffi::EdgeGidScore> = Vec::with_capacity(limit);
     let mut seen: HashSet<u64> = HashSet::with_capacity(limit);
 
