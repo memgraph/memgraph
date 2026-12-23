@@ -480,6 +480,18 @@ TEST_F(VersioningGatedTest, CreateAndDropBranchNameAMissingBranchEdit) {
   }
 }
 
+// The privilege is checked before the gate's storage-mode row.
+TEST_F(VersioningGatedTest, CreateAndDropBranchCheckBranchEditBeforeTheStorageMode) {
+  faker.Interpret("STORAGE MODE IN_MEMORY_ANALYTICAL");
+  auto user = std::make_shared<ScopedDatabaseUser>(std::set<std::string, std::less<>>{"memgraph"});
+  user->denied_ = {memgraph::query::AuthQuery::Privilege::BRANCH_EDIT};
+  faker.interpreter.SetUser(user);
+  for (const auto *query : {"CREATE BRANCH c", "DROP BRANCH d"}) {
+    EXPECT_THAT(ThrownMessage([&] { faker.Interpret(query); }), ::testing::HasSubstr("Missing privilege: BRANCH_EDIT."))
+        << query;
+  }
+}
+
 // A tenant without a license is read-only, which listing its branches respects.
 TEST_F(VersioningNoLicenseTest, ShowBranchesWorksOnAnUnlicensedTenant) {
   auto tenant_config = config;
