@@ -26,6 +26,7 @@
 
 #include "auth/models.hpp"
 #include "glue/auth_checker.hpp"
+#include "memory/db_arena.hpp"
 #include "query/exceptions.hpp"
 #include "query/interpreter.hpp"
 #include "storage/v2/config.hpp"
@@ -384,6 +385,8 @@ TEST_F(VersioningGatedTest, ADroppedBranchHeldByASessionReleasesItsForkPinAtDrop
 // A transaction open on a branch keeps the fork timestamp pinned past DROP, so it is the dropped mark, not a missing
 // pin, that refuses new transactions there; the open one still reads.
 TEST_F(VersioningGatedTest, ADroppedBranchRefusesNewTransactionsWhileAnOpenOneStillReads) {
+  // The scan is torn down on the test thread; give it the pool scope a query thread has.
+  const memgraph::memory::DbArenaScope arena_scope{&db->Arena()};
   faker.Interpret("CREATE (:A), (:A)");
   Fork();
   auto const branch = faker.interpreter.current_db_.branch();
