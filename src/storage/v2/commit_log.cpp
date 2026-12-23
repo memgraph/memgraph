@@ -151,12 +151,12 @@ uint64_t CommitLog::OldestActive() {
 
 #ifdef MG_ENTERPRISE
 uint64_t CommitLog::OldestActiveSkipping(std::span<const uint64_t> const skip, uint64_t const from) {
-  auto guard = std::lock_guard{lock_};
+  auto guard = std::scoped_lock{lock_};
 
   uint64_t id = FirstUnfinishedFrom(std::max(from, oldest_active_));
-  for (auto it = skip.begin(); it != skip.end(); ++it) {
-    if (*it < id) continue;
-    if (*it > id) break;
+  for (auto const skipped : skip) {
+    if (skipped < id) continue;
+    if (skipped > id) break;
     // Strictly increasing, so the loop ends even when `id` lies past every block.
     id = FirstUnfinishedFrom(id + 1);
   }
@@ -184,7 +184,7 @@ uint64_t CommitLog::FirstUnfinishedFrom(uint64_t from) const {
   while (true) {
     for (; field_idx < kBlockSize; ++field_idx) {
       if (auto const open = ~current->field[field_idx] & mask; open != 0) {
-        return current_start + field_idx * kIdsInField + std::countr_zero(open);
+        return current_start + (field_idx * kIdsInField) + std::countr_zero(open);
       }
       mask = std::numeric_limits<uint64_t>::max();
     }
