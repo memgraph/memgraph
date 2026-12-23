@@ -892,7 +892,8 @@ storage::Result<storage::EdgesVertexAccessorResult> BranchContext::Expand(
   bool open = true;
   for (auto const &edge : base) {
     if (changes.deleted.Contains(edge.edge_)) continue;
-    if (!(open = take(edge))) break;
+    open = take(edge);
+    if (!open) break;
   }
   for (auto const &edge : changes.natives) {
     if (!open) break;

@@ -21,7 +21,7 @@ namespace memgraph::query {
 
 namespace {
 // On the branch storage an endpoint can be a branch-storage overlay, surfaced as its base vertex (BaseIdentity).
-VertexAccessor Surface(const storage::Transaction &transaction, storage::VertexAccessor vertex) {
+VertexAccessor Surface([[maybe_unused]] const storage::Transaction &transaction, storage::VertexAccessor vertex) {
 #ifdef MG_ENTERPRISE
   if (auto *const branch = versioning::BranchOf(transaction)) [[unlikely]] {
     return VertexAccessor(branch->BaseIdentity(vertex));
