@@ -174,7 +174,8 @@ MG_OPERATOR_EVALUATION(ScanChunkByEdge, EvaluatesNoRecord);
 MG_OPERATOR_EVALUATION(ParallelMerge, EvaluatesNoRecord);
 MG_OPERATOR_EVALUATION(PrefetchProperties, EvaluatesNoRecord);
 
-/// A projection returns the values its expressions read, at the view a row's own writes left.
+/// A projection returns the values its expressions read, by default at the view a row's own writes left. The planner
+/// can pick the view per projection, so `EvaluatedAt` answers for one.
 template <>
 struct OperatorEvaluation<Produce> {
   static constexpr auto kEvaluatesAt = std::optional<storage::View>{storage::View::NEW};
@@ -227,6 +228,14 @@ struct OperatorEvaluation<Aggregate> {
 /// of its lookups both take it from here, so the two cannot come to disagree.
 template <class TOperator>
 inline constexpr auto kEvaluatedAt = OperatorEvaluation<TOperator>::kEvaluatesAt.value();
+
+/// The view this one operator reads at. Only a projection differs between two of its kind.
+template <class TOperator>
+storage::View EvaluatedAt(const TOperator & /*op*/) {
+  return kEvaluatedAt<TOperator>;
+}
+
+inline storage::View EvaluatedAt(const Produce &op) { return op.view_; }
 
 #undef MG_OPERATOR_EVALUATION
 

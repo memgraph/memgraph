@@ -5942,6 +5942,7 @@ std::unique_ptr<LogicalOperator> Produce::Clone(AstStorage *storage) const {
   for (auto i2 = 0; i2 < named_expressions_.size(); ++i2) {
     object->named_expressions_[i2] = named_expressions_[i2] ? named_expressions_[i2]->Clone(storage) : nullptr;
   }
+  object->view_ = view_;
   return object;
 }
 
@@ -5961,9 +5962,8 @@ bool Produce::ProduceCursor::Pull(Frame &frame, ExecutionContext &context) {
   AbortCheck(context);
 
   if (input_cursor_->Pull(frame, context)) {
-    // Produce should always yield the latest results.
     ExpressionEvaluator evaluator{
-        &frame, context, kEvaluatedAt<Produce>, context.frame_change_collector, &context.number_of_hops};
+        &frame, context, EvaluatedAt(self_), context.frame_change_collector, &context.number_of_hops};
 
     for (auto *named_expr : self_.named_expressions_) {
       named_expr->Accept(evaluator);
@@ -7749,6 +7749,7 @@ std::unique_ptr<LogicalOperator> Accumulate::Clone(AstStorage *storage) const {
   object->input_ = input_ ? input_->Clone(storage) : nullptr;
   object->symbols_ = symbols_;
   object->advance_command_ = advance_command_;
+  object->stream_on_snapshot_ = stream_on_snapshot_;
   return object;
 }
 

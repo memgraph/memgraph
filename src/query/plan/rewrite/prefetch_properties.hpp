@@ -581,7 +581,7 @@ class PrefetchPropertiesRewriter final : public HierarchicalLogicalOperatorVisit
     using Evaluation = OperatorEvaluation<TOperator>;
     static_assert(Evaluation::kEvaluatesAt.has_value(),
                   "an operator a pass serves has to say which view it evaluates a record at");
-    PrefetchBelow(op, kEvaluatedAt<TOperator>, [&op](auto &&each) { Evaluation::ForEachExpression(op, each); });
+    PrefetchBelow(op, EvaluatedAt(op), [&op](auto &&each) { Evaluation::ForEachExpression(op, each); });
     return true;
   }
 
