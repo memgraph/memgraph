@@ -223,7 +223,7 @@ template <typename Row>
 class IndexStream final : public RowStream<Row> {
  public:
   using Spec = IndexSpec<Row>;
-  using Iterable = typename RowTraits<Row>::Iterable;
+  using Iterable = RowTraits<Row>::Iterable;
 
   // The branch side is built now, so it holds the rows created before the scan opened and no later ones, as main's
   // iterators do; it is begun when needed.
@@ -401,8 +401,8 @@ class IndexStream final : public RowStream<Row> {
   // Their iterators point into them, so they are never moved.
   Iterable base_;
   Iterable branch_side_;
-  typename Iterable::Iterator base_it_;
-  typename Iterable::Iterator base_end_;
+  Iterable::Iterator base_it_;
+  Iterable::Iterator base_end_;
   std::optional<typename Iterable::Iterator> branch_it_;
   std::optional<typename Iterable::Iterator> branch_end_;
   std::optional<Head> base_head_;
