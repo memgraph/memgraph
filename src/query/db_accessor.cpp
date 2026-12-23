@@ -226,13 +226,13 @@ std::optional<EdgeAccessor> DbAccessor::BranchFindEdge(storage::Gid edge_gid, st
 }
 
 VerticesIterable VerticesIterable::OfBranch(versioning::BranchContext &ctx, storage::View view) {
-  return VerticesIterable(
-      versioning::ReopenableScan::Make([&ctx, view] { return versioning::ScanBranchVertices(ctx, view); }));
+  return VerticesIterable(versioning::ReopenableScan<storage::VertexAccessor>::Make(
+      [&ctx, view] { return versioning::ScanBranchVertices(ctx, view); }));
 }
 
 VerticesIterable VerticesIterable::OfBranch(versioning::BranchContext &ctx, storage::View view,
                                             storage::LabelId label) {
-  return VerticesIterable(versioning::ReopenableScan::Make(
+  return VerticesIterable(versioning::ReopenableScan<storage::VertexAccessor>::Make(
       [&ctx, view, label] { return versioning::ScanBranchVertices(ctx, view, label); }));
 }
 
@@ -240,7 +240,7 @@ VerticesIterable VerticesIterable::OfBranch(versioning::BranchContext &ctx, stor
                                             std::span<storage::PropertyPath const> properties,
                                             std::span<storage::PropertyValueRange const> property_ranges,
                                             storage::IndexOrder order) {
-  return VerticesIterable(versioning::ReopenableScan::Make(
+  return VerticesIterable(versioning::ReopenableScan<storage::VertexAccessor>::Make(
       [&ctx,
        view,
        label,
@@ -251,7 +251,7 @@ VerticesIterable VerticesIterable::OfBranch(versioning::BranchContext &ctx, stor
 
 VerticesIterable VerticesIterable::OfBranch(versioning::BranchContext &ctx, storage::View view,
                                             storage::PropertyId property) {
-  return VerticesIterable(versioning::ReopenableScan::Make(
+  return VerticesIterable(versioning::ReopenableScan<storage::VertexAccessor>::Make(
       [&ctx, view, property] { return versioning::ScanBranchVertices(ctx, view, property); }));
 }
 
@@ -259,15 +259,36 @@ VerticesIterable VerticesIterable::OfBranch(versioning::BranchContext &ctx, stor
                                             storage::PropertyId property,
                                             std::optional<utils::Bound<storage::PropertyValue>> const &lower,
                                             std::optional<utils::Bound<storage::PropertyValue>> const &upper) {
-  return VerticesIterable(versioning::ReopenableScan::Make([&ctx, view, property, lower, upper] {
-    return versioning::ScanBranchVertices(ctx, view, property, lower, upper);
-  }));
+  return VerticesIterable(
+      versioning::ReopenableScan<storage::VertexAccessor>::Make([&ctx, view, property, lower, upper] {
+        return versioning::ScanBranchVertices(ctx, view, property, lower, upper);
+      }));
 }
 
 VerticesIterable VerticesIterable::OfBranch(versioning::BranchContext &ctx, storage::View view,
                                             storage::PropertyId property, storage::PropertyValueRange const &range) {
-  return VerticesIterable(versioning::ReopenableScan::Make(
+  return VerticesIterable(versioning::ReopenableScan<storage::VertexAccessor>::Make(
       [&ctx, view, property, range] { return versioning::ScanBranchVertices(ctx, view, property, range); }));
+}
+
+EdgesIterable EdgesIterable::OfBranch(versioning::BranchContext &ctx, storage::View view,
+                                      storage::EdgeTypeId edge_type) {
+  return EdgesIterable(versioning::ReopenableScan<storage::EdgeAccessor>::Make(
+      [&ctx, view, edge_type] { return versioning::ScanBranchEdges(ctx, view, edge_type); }));
+}
+
+EdgesIterable EdgesIterable::OfBranch(versioning::BranchContext &ctx, storage::View view, storage::EdgeTypeId edge_type,
+                                      storage::PropertyId property, storage::PropertyValueRange const &range) {
+  return EdgesIterable(
+      versioning::ReopenableScan<storage::EdgeAccessor>::Make([&ctx, view, edge_type, property, range] {
+        return versioning::ScanBranchEdges(ctx, view, edge_type, property, range);
+      }));
+}
+
+EdgesIterable EdgesIterable::OfBranch(versioning::BranchContext &ctx, storage::View view, storage::PropertyId property,
+                                      storage::PropertyValueRange const &range) {
+  return EdgesIterable(versioning::ReopenableScan<storage::EdgeAccessor>::Make(
+      [&ctx, view, property, range] { return versioning::ScanBranchEdges(ctx, view, property, range); }));
 }
 
 #endif
