@@ -103,7 +103,8 @@ class BranchCore {
 
   const BranchChangeFilters &change_filters() const { return change_filters_; }
 
-  // Counts the writes that can add a branch-storage vertex index entry; a keyed scan re-opens its iterator if it moved.
+  // Counts the writes that can add a keyed (label+property or property) branch-storage vertex index entry; a keyed scan
+  // re-opens its iterator if it moved.
   // Bumped after the write: a re-open between a bump and its insert would record the new epoch yet miss the entry.
   uint64_t vertex_index_epoch() const noexcept { return vertex_index_epoch_.load(std::memory_order_acquire); }
 

@@ -918,7 +918,7 @@ storage::Result<storage::EdgeAccessor> BranchContext::CreateEdgeAt(storage::Gid 
 
 storage::Result<bool> BranchContext::AddLabel(storage::VertexAccessor &vertex, storage::LabelId label) {
   DMG_ASSERT(!IsOverlay(vertex), "an overlay reached a branch write");
-  auto const write = VertexIndexWrite{core(), true};
+  auto const write = VertexIndexWrite{core(), core().key_parts().HasKeyOfLabel(label)};
   if (InBranchStorage(vertex)) return vertex.AddLabel(label);
   auto overlay = GetOrCreateOverlay(vertex);
   core().change_filters().RecordLabelChange(vertex.Gid(), label);

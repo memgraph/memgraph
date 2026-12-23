@@ -54,6 +54,10 @@ class IndexKeyParts {
 
   bool empty() const noexcept { return keys_.empty(); }
 
+  // Whether adding `label` can add a label+property entry. A new keyed vertex index kind that reads the branch's vertex
+  // index epoch must extend this.
+  bool HasKeyOfLabel(storage::LabelId label) const noexcept { return by_label_.contains(label); }
+
   template <typename Visit>
   void ForEachKeyOfLabel(storage::LabelId label, Visit &&visit) const {
     if (auto const it = by_label_.find(label); it != by_label_.end()) {

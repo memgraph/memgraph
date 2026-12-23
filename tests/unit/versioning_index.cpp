@@ -1693,6 +1693,42 @@ TEST_F(VersioningIndexTest, KeyedScanFindsABranchCreatedVertexAndNothingOnAnUnto
   EXPECT_EQ(IntRows(idle, "MATCH (n:L {p: 0}) RETURN n.id"), (Rows{}));
 }
 
+// Adding a label bumps a branch's vertex index epoch only when the label is part of a label+property key. Always
+// bumping: the first epoch check fails. Never bumping: the :User add leaves the epoch at 0 and the scan misses
+// vertex 10. HasKeyOfLabel on the wrong label or always false: the same.
+TEST_F(VersioningIndexTest, AddingAnUnindexedLabelKeepsTheEpochAndAddingAnIndexedOneMovesIt) {
+  faker.Interpret("CREATE INDEX ON :User(id)");
+  faker.Interpret("UNWIND range(1, 2) AS i CREATE (:User {id: i})");
+  faker.Interpret("CREATE (:Plain {id: 10}), (:Plain {id: 11})");
+  Fork("b");
+  auto const epoch = [&] { return db->version_store()->Checkout("b").value()->core()->vertex_index_epoch(); };
+  auto const keyed = "MATCH (n:User) WHERE n.id >= 0 RETURN n.id ORDER BY n.id";
+  ExpectPlanUses(faker, keyed, "ScanAllByLabelProperties");
+
+  faker.Interpret("MATCH (n:Plain) SET n:Probe");
+  EXPECT_EQ(epoch(), 0U);
+  EXPECT_EQ(IntRows(faker, keyed), (Rows{{1}, {2}}));
+
+  faker.Interpret("MATCH (n:Plain {id: 10}) SET n:User");
+  EXPECT_GT(epoch(), 0U);
+  EXPECT_EQ(IntRows(faker, keyed), (Rows{{1}, {2}, {10}}));
+  EXPECT_EQ(IntRows(faker, "MATCH (n:User {id: 10}) RETURN n.id"), (Rows{{10}}));
+}
+
+// A keyed scan opened while the epoch is 0 finds a vertex that gains the indexed label later in its own transaction:
+// the add must bump. Never bumping: vertex 46 is missed.
+TEST_F(VersioningOpenScanTest, KeyedScanFindsAnIndexedLabelAddedAfterItOpenedOnABranchWithUnindexedLabelWrites) {
+  CreateIndexes();
+  auto const add_label = [](std::string const &rest) { return "MATCH (n) WHERE " + rest + " AND n.id = 46 SET n:L"; };
+  ExpectSameAsMain(
+      {"MATCH (n) WHERE n.id % 2 = 0 AND n.id < 46 SET n:Other"},
+      [&](InterpreterFaker &reader, InterpreterFaker &writer) {
+        return RunOpenScan(reader, writer, {.scan = "MATCH (n:L) WHERE n.k >= 0 RETURN id(n)", .write = add_label});
+      },
+      false,
+      1);
+}
+
 // An edge index main drops after the fork is not visible at it: the planner still picks the mirrored index and the
 // branch answers, in order, from a scan.
 TEST_F(VersioningIndexTest, BranchOrderedEdgePropertyScanSurvivesMainDroppingIndex) {
