@@ -40,6 +40,7 @@ memgraphCypherKeyword : cypherKeyword
                       | BOOLEAN
                       | BOOTSTRAP_SERVERS
                       | BRANCH
+                      | BRANCH_EDIT
                       | BRANCH_USE
                       | BRANCHES
                       | BUILD
@@ -418,9 +419,11 @@ foreach :  FOREACH '(' variable IN expression '|' updateClause+  ')' ;
 
 preQueryDirectives: USING preQueryDirective ( ',' preQueryDirective )* ;
 
-preQueryDirective: hopsLimit | indexHints  | periodicCommit  | parallelExecution ;
+preQueryDirective: hopsLimit | indexHints  | periodicCommit  | parallelExecution | branchDirective ;
 
 hopsLimit: HOPS LIMIT literal ;
+
+branchDirective : BRANCH branchName ;
 
 indexHints: INDEX indexHint ( ',' indexHint )* ;
 
@@ -624,6 +627,7 @@ privilege : CREATE
           | SERVER_SIDE_PARAMETERS
           | RELOAD_TLS
           | BRANCH_USE
+          | BRANCH_EDIT
           | COORDINATOR_READ
           | COORDINATOR_WRITE
           | COORDINATOR
@@ -858,13 +862,22 @@ suspendDatabase : SUSPEND DATABASE databaseName ;
 
 resumeDatabase : RESUME DATABASE databaseName ;
 
-versioningQuery : showBranch
+versioningQuery : createBranch
+                | dropBranch
+                | useBranch
+                | showBranch
                 | showBranches
                 ;
 
 branchName : symbolicName
            | StringLiteral
            ;
+
+createBranch : CREATE BRANCH branchName ;
+
+dropBranch : DROP BRANCH branchName ;
+
+useBranch : USE BRANCH branchName ;
 
 showBranch : SHOW BRANCH ( branchName )? ;
 

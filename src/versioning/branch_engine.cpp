@@ -188,17 +188,18 @@ storage::Config BranchStorageConfig(const storage::Config &main_config) {
 std::expected<std::unique_ptr<BranchCore>, BranchCore::BuildError> BranchCore::Build(storage::InMemoryStorage &main,
                                                                                      const ForkPoint &fork,
                                                                                      uint64_t fork_ts,
-                                                                                     uint64_t branch_id) {
+                                                                                     uint64_t branch_id,
+                                                                                     storage::LentHold main_hold) {
   const memory::DbArenaScope db_arena_scope{main.DbArenaPool()};
 
-  // Pinned first so an unpinned fork fails before the branch storage is built; the accessor's shared hold also keeps
-  // CREATE ENUM (UNIQUE) out while the enum store is mirrored below.
-  auto hist_exp = main.HistoricalAccess(fork_ts);
+  // Pinned first so an unpinned fork fails before the branch storage is built; the hold also keeps CREATE ENUM (UNIQUE)
+  // out while the enum store is mirrored below.
+  auto hist_exp = main.HistoricalAccess(fork_ts, main_hold);
   if (!hist_exp.has_value()) {
     return std::unexpected(
         BuildError{.message = HistoricalOpenFailure(hist_exp.error(), fork_ts, "Cannot open the branch")});
   }
-  std::unique_ptr<storage::Storage::Accessor> historical = std::move(*hist_exp);
+  storage::Storage::Accessor::GuardBorrowedAccessor historical = std::move(*hist_exp);
 
   storage::Config config = BranchStorageConfig(main.config_);
   MG_ASSERT(main.config_.durability.snapshot_wal_mode ==
@@ -284,6 +285,7 @@ std::unique_ptr<BranchContext> BranchCore::Access(std::shared_ptr<Branch> branch
                                                   std::optional<std::chrono::milliseconds> timeout) {
   DMG_ASSERT(branch && branch->core() == this, "BranchCore::Access: the branch does not own this core.");
   // One deadline for both waits, so a branch transaction waits no longer than a main one would.
+  if (branch->dropped()) throw storage::InvalidOperationException("The branch is no longer available: it was dropped.");
   const auto deadline = timeout ? std::optional{std::chrono::steady_clock::now() + *timeout} : std::nullopt;
   auto historical = main_->HistoricalAccess(branch->fork_ts(), timeout);
   if (!historical) {
@@ -436,6 +438,15 @@ uint64_t BranchContext::KeyedCount(bool edges, Ready &&ready, Count &&count) con
     return edges ? counts.edges : counts.vertices;
   }
   return count(*historical_) + count(OwnCounts{own});
+}
+
+uint64_t BranchContext::DeletedBaseVertexCount() {
+  uint64_t deleted = 0;
+  overlays().ForEachOverlay([&](storage::Vertex *overlay) {
+    deleted += Deleted(overlay, storage::View::OLD);
+    return true;
+  });
+  return deleted;
 }
 
 uint64_t BranchContext::ApproximateVertexCount() const { return core().ApproximateCounts().vertices; }

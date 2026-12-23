@@ -101,7 +101,8 @@ class VersioningBranchCoreTest : public testing::Test {
     fork_ts_ = storage_->RegisterForkPin();
     fork_.vertex_gid_floor = storage_->vertex_id_.load(std::memory_order_acquire);
     fork_.edge_gid_floor = storage_->edge_id_.load(std::memory_order_acquire);
-    auto built = mv::BranchCore::Build(*storage_, fork_, fork_ts_, /*branch_id=*/0);
+    auto guard = ms::AcquireGuardOrThrow(storage_.get(), ms::StorageAccessType::READ, std::nullopt);
+    auto built = mv::BranchCore::Build(*storage_, fork_, fork_ts_, /*branch_id=*/0, ms::LentHold{guard});
     ASSERT_TRUE(built.has_value());
     core_ = std::move(*built);
   }
@@ -361,8 +362,9 @@ TEST_F(VersioningBranchCoreTest, GidFloorsComeFromTheForkPointAndSeedTheBranchSt
   }
   EXPECT_EQ(core_->overlay_index().Floor(), 2U) << "main's later creates must not move the floor";
 
-  auto other =
-      mv::BranchCore::Build(*storage_, {.vertex_gid_floor = 7, .edge_gid_floor = 5}, fork_ts_, /*branch_id=*/1);
+  auto guard = ms::AcquireGuardOrThrow(storage_.get(), ms::StorageAccessType::READ, std::nullopt);
+  auto other = mv::BranchCore::Build(
+      *storage_, {.vertex_gid_floor = 7, .edge_gid_floor = 5}, fork_ts_, /*branch_id=*/1, ms::LentHold{guard});
   ASSERT_TRUE(other.has_value());
   EXPECT_EQ((*other)->overlay_index().Floor(), 7U);
   EXPECT_EQ((*other)->edge_overlay_index().Floor(), 5U);
@@ -410,10 +412,29 @@ TEST_F(VersioningBranchCoreTest, ChangeFiltersAreTheCoresOwn) {
 
 TEST_F(VersioningBranchCoreTest, BuildRejectsAnUnpinnedForkTimestamp) {
   const uint64_t never_pinned_ts = fork_ts_ + 1000;
-  auto result = mv::BranchCore::Build(*storage_, fork_, never_pinned_ts, /*branch_id=*/0);
+  auto guard = ms::AcquireGuardOrThrow(storage_.get(), ms::StorageAccessType::READ, std::nullopt);
+  auto result = mv::BranchCore::Build(*storage_, fork_, never_pinned_ts, /*branch_id=*/0, ms::LentHold{guard});
   ASSERT_FALSE(result.has_value());
   EXPECT_NE(result.error().message.find(std::to_string(never_pinned_ts)), std::string::npos) << result.error().message;
   EXPECT_FALSE(storage_->HistoricalAccess(never_pinned_ts).has_value()) << "a failed build must leak no pin";
+}
+
+TEST_F(VersioningBranchCoreTest, BuildOnALentHoldKeepsTheCallersMainReadHold) {
+  auto guard = ms::AcquireGuardOrThrow(storage_.get(), ms::StorageAccessType::READ, std::nullopt);
+  ASSERT_TRUE(guard.owns_lock());
+  auto built = mv::BranchCore::Build(*storage_, fork_, fork_ts_, /*branch_id=*/0, ms::LentHold{guard});
+  ASSERT_TRUE(built.has_value());
+  EXPECT_TRUE(guard.owns_lock()) << "the hold goes back to its lender";
+  EXPECT_EQ(storage_->TryAccess(ms::StorageAccessType::UNIQUE), nullptr) << "still the caller's";
+  guard.unlock();
+  EXPECT_NE(storage_->TryAccess(ms::StorageAccessType::UNIQUE), nullptr);
+}
+
+TEST_F(VersioningBranchCoreTest, FailedBuildOnALentHoldReturnsTheHold) {
+  auto guard = ms::AcquireGuardOrThrow(storage_.get(), ms::StorageAccessType::READ, std::nullopt);
+  auto result = mv::BranchCore::Build(*storage_, fork_, fork_ts_ + 1000, /*branch_id=*/0, ms::LentHold{guard});
+  ASSERT_FALSE(result.has_value());
+  EXPECT_TRUE(guard.owns_lock());
 }
 
 // Commits through vertex and edge overlays, so their deltas stay linked into the overlays for teardown to free.

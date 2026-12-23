@@ -368,7 +368,12 @@ std::expected<void, std::string> RecoverBranch(VersionStore &store, storage::InM
                                   wal_dir.string());
     }
     const auto &info = (*branch)->info();
-    auto built = BranchCore::Build(main, info.fork, (*branch)->fork_ts(), info.id);
+    // Held for the build only: the replay's transactions take their own holds, and a second hold on this thread would
+    // wait for good behind a queued exclusive request that this one blocks.
+    auto built = [&] {
+      auto main_guard = storage::AcquireGuardOrThrow(&main, storage::StorageAccessType::READ, std::nullopt);
+      return BranchCore::Build(main, info.fork, (*branch)->fork_ts(), info.id, storage::LentHold{main_guard});
+    }();
     if (!built) return std::unexpected(std::move(built.error().message));
     store.SetCore(info.id, std::move(*built));
     auto replayed = ReplayBranchWal(*branch, wal_dir);

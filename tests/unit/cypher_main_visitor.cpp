@@ -5228,11 +5228,11 @@ TEST_P(CypherMainVisitorTest, RevokePrivilege) {
                SemanticException);
 }
 
-// BRANCH, BRANCHES and BRANCH_USE are keywords of the branch statements and privileges, yet stay usable as names of
-// variables, labels, properties, aliases and procedure names.
+// BRANCH, BRANCHES, BRANCH_USE and BRANCH_EDIT are keywords of the branch statements and privileges, yet stay usable
+// as names of variables, labels, properties, aliases and procedure names.
 TEST_P(CypherMainVisitorTest, BranchWordsStayUsableAsIdentifiers) {
   auto &ast_generator = *GetParam();
-  for (const auto *word : {"branch", "branches", "branch_use"}) {
+  for (const auto *word : {"branch", "branches", "branch_use", "branch_edit"}) {
     const auto query = fmt::format(
         "MATCH ({0}:{0})-[:{0}]->(m {{{0}: 1}}) WITH {0}, m.{0} AS {0}_alias UNWIND [1] AS x RETURN {0}.{0} AS {0}",
         word);
@@ -9954,6 +9954,41 @@ TEST_P(CypherMainVisitorTest, ShowBranchStatements) {
   EXPECT_EQ(parse("SHOW BRANCHES FOR DATABASE testdb")->for_database_, "testdb");
 }
 
+TEST_P(CypherMainVisitorTest, CreateAndDropBranchStatements) {
+  auto &ast_generator = *GetParam();
+  const auto parse = [&](const char *text, VersioningQuery::Action action) {
+    auto *query = dynamic_cast<VersioningQuery *>(ast_generator.ParseQuery(text));
+    EXPECT_NE(query, nullptr) << text;
+    if (query != nullptr) EXPECT_EQ(query->action_, action) << text;
+    return query;
+  };
+
+  EXPECT_EQ(
+      QuotedBranchName(ast_generator, parse("CREATE BRANCH 'feature'", VersioningQuery::Action::CREATE_BRANCH)->name_),
+      "feature");
+  EXPECT_EQ(
+      BareBranchName(ast_generator, parse("CREATE BRANCH feature", VersioningQuery::Action::CREATE_BRANCH)->name_),
+      "feature");
+  EXPECT_EQ(
+      QuotedBranchName(ast_generator, parse("DROP BRANCH 'feature'", VersioningQuery::Action::DROP_BRANCH)->name_),
+      "feature");
+  EXPECT_EQ(BareBranchName(ast_generator, parse("DROP BRANCH feature", VersioningQuery::Action::DROP_BRANCH)->name_),
+            "feature");
+  EXPECT_EQ(QuotedBranchName(ast_generator, parse("USE BRANCH 'feature'", VersioningQuery::Action::USE_BRANCH)->name_),
+            "feature");
+  EXPECT_EQ(BareBranchName(ast_generator, parse("USE BRANCH main", VersioningQuery::Action::USE_BRANCH)->name_),
+            "main");
+
+  // The branch statements do not shadow the statements that share their first words.
+  auto *use_db = dynamic_cast<UseDatabaseQuery *>(ast_generator.ParseQuery("USE DATABASE branch"));
+  ASSERT_NE(use_db, nullptr);
+  EXPECT_EQ(use_db->db_name_, "branch");
+  EXPECT_NE(dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("CREATE (branch:BRANCH {branch: 1})")), nullptr);
+  auto *drop_db = dynamic_cast<MultiDatabaseQuery *>(ast_generator.ParseQuery("DROP DATABASE branch FORCE"));
+  ASSERT_NE(drop_db, nullptr);
+  EXPECT_EQ(drop_db->db_name_, "branch");
+}
+
 TEST_P(CypherMainVisitorTest, GrantBranchPrivileges) {
   auto &ast_generator = *GetParam();
   check_auth_query(&ast_generator,
@@ -9966,8 +10001,19 @@ TEST_P(CypherMainVisitorTest, GrantBranchPrivileges) {
                    {AuthQuery::Privilege::BRANCH_USE},
                    {},
                    {});
-  // The ALL forms expand to every privilege, including this one.
-  EXPECT_THAT(kPrivilegesAll, ::testing::Contains(AuthQuery::Privilege::BRANCH_USE));
+  check_auth_query(&ast_generator,
+                   "GRANT BRANCH_EDIT TO user",
+                   AuthQuery::Action::GRANT_PRIVILEGE,
+                   "",
+                   {},
+                   "user",
+                   {},
+                   {AuthQuery::Privilege::BRANCH_EDIT},
+                   {},
+                   {});
+  // The ALL forms expand to every privilege, including these.
+  EXPECT_THAT(kPrivilegesAll,
+              ::testing::IsSupersetOf({AuthQuery::Privilege::BRANCH_USE, AuthQuery::Privilege::BRANCH_EDIT}));
   check_auth_query(&ast_generator,
                    "DENY ALL PRIVILEGES TO user",
                    AuthQuery::Action::DENY_PRIVILEGE,
@@ -9980,11 +10026,51 @@ TEST_P(CypherMainVisitorTest, GrantBranchPrivileges) {
                    {});
 }
 
+TEST_P(CypherMainVisitorTest, UsingBranchDirective) {
+  auto &ast_generator = *GetParam();
+
+  {
+    auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("USING BRANCH 'feature' MATCH (n) RETURN n"));
+    ASSERT_NE(query, nullptr);
+    ASSERT_NE(query->pre_query_directives_.branch_target_, nullptr);
+    EXPECT_EQ(QuotedBranchName(ast_generator, query->pre_query_directives_.branch_target_), "feature");
+  }
+  {
+    auto *query =
+        dynamic_cast<CypherQuery *>(ast_generator.ParseQuery("USING HOPS LIMIT 5, BRANCH main MATCH (n) RETURN n"));
+    ASSERT_NE(query, nullptr);
+    ASSERT_NE(query->pre_query_directives_.hops_limit_, nullptr);
+    EXPECT_EQ(BareBranchName(ast_generator, query->pre_query_directives_.branch_target_), "main");
+  }
+  {
+    auto *query =
+        dynamic_cast<ExplainQuery *>(ast_generator.ParseQuery("EXPLAIN USING BRANCH feature MATCH (n) RETURN n"));
+    ASSERT_NE(query, nullptr);
+    EXPECT_NE(query->cypher_query_->pre_query_directives_.branch_target_, nullptr);
+  }
+  EXPECT_THROW(ast_generator.ParseQuery("USING BRANCH 'a', BRANCH 'b' MATCH (n) RETURN n"), SyntaxException);
+  // The interpreter reads the outermost query's directive only, so a subquery's would be silently ignored.
+  EXPECT_THROW(ast_generator.ParseQuery("CALL { USING BRANCH b MATCH (n) RETURN count(n) AS c } RETURN c"),
+               SyntaxException);
+  for (const auto *construct : {"EXISTS", "COUNT", "COLLECT"}) {
+    TestInvalidQueryWithMessage<SyntaxException>(
+        fmt::format("MATCH (n) RETURN {} {{ USING BRANCH b MATCH (m) RETURN m }} AS c", construct),
+        ast_generator,
+        fmt::format("{} subqueries cannot use USING BRANCH.", construct));
+  }
+  TestInvalidQuery("USING BRANCH MATCH (n) RETURN n", ast_generator);
+}
+
 TEST_P(CypherMainVisitorTest, VersioningQueryInvalidSyntax) {
   auto &ast_generator = *GetParam();
 
   TestInvalidQuery("SHOW BRANCHES FOR 'testdb'", ast_generator);
   TestInvalidQuery("SHOW BRANCH 1", ast_generator);
+  TestInvalidQuery("CREATE BRANCH", ast_generator);
+  TestInvalidQuery("DROP BRANCH", ast_generator);
+  TestInvalidQuery("DROP BRANCH 'a' FORCE", ast_generator);
+  TestInvalidQuery("USE BRANCH", ast_generator);
+  TestInvalidQuery("USE BRANCH 'a' 'b'", ast_generator);
 }
 
 TEST_P(CypherMainVisitorTest, UseHintWithCompositeIndices) {

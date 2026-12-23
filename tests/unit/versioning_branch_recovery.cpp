@@ -504,7 +504,9 @@ TEST_F(VersioningBranchRecoveryTest, ABuildOverAnExistingBranchDirectoryKeepsIts
   std::filesystem::create_directories(stray.parent_path());
   std::ofstream{stray} << "kept";
 
-  auto built = mv::BranchCore::Build(*Mem(db), info->fork, db.version_store()->Get("b")->fork_ts, info->id);
+  auto guard = ms::AcquireGuardOrThrow(Mem(db), ms::StorageAccessType::READ, std::nullopt);
+  auto built =
+      mv::BranchCore::Build(*Mem(db), info->fork, db.version_store()->Get("b")->fork_ts, info->id, ms::LentHold{guard});
   ASSERT_TRUE(built.has_value());
   EXPECT_TRUE(std::filesystem::exists(stray));
   EXPECT_FALSE(std::filesystem::exists(kStorageDirectory / "branches" / std::to_string(info->id) / ".backup"));

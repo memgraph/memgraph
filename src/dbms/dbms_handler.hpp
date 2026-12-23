@@ -49,6 +49,7 @@
 #include "storage/v2/storage.hpp"
 #ifdef MG_ENTERPRISE
 #include "dbms/database_handler.hpp"
+#include "versioning/branch_info.hpp"
 #endif
 #include "dbms/database_protector.hpp"
 #include "global.hpp"
@@ -973,6 +974,11 @@ class DbmsHandler {
    */
   NewResultT New_(std::string_view name, utils::UUID uuid, system::Transaction *txn = nullptr,
                   std::optional<std::filesystem::path> rel_dir = {}) {
+    // Every creator funnels here (CREATE DATABASE, system replication), so a reserved name is refused for all.
+    if (const auto valid = versioning::ValidateDatabaseName(name, default_config_.experimental_versioning); !valid) {
+      spdlog::error("{}", valid.error());
+      return std::unexpected{NewError::GENERIC};
+    }
     auto config_copy = CurrentDefaultConfig();
     config_copy.salient.name = name;
     config_copy.salient.uuid = uuid;
