@@ -559,7 +559,7 @@ class DbAccessor final {
 
   bool OnBranch() const { return branch_ctx_ != nullptr; }
 #else
-  static constexpr bool OnBranch() { return false; }
+  constexpr bool OnBranch() const { return false; }
 #endif
 
   void EnableDeltaChainCache() { accessor_->GetTransaction()->EnableDeltaChainCache(); }
