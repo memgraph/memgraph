@@ -921,7 +921,7 @@ storage::Result<bool> BranchContext::AddLabel(storage::VertexAccessor &vertex, s
   auto const write = VertexIndexWrite{core(), true};
   if (InBranchStorage(vertex)) return vertex.AddLabel(label);
   auto overlay = GetOrCreateOverlay(vertex);
-  core().change_filters().RecordLabelChange(vertex.Gid());
+  core().change_filters().RecordLabelChange(vertex.Gid(), label);
   if (!core().key_parts().empty()) {
     // The stock insert of a new label reads the overlay's own properties: give it the keys' other parts first.
     auto *const overlay_vertex = overlay.vertex_;
@@ -944,7 +944,7 @@ storage::Result<bool> BranchContext::RemoveLabel(storage::VertexAccessor &vertex
   DMG_ASSERT(!IsOverlay(vertex), "an overlay reached a branch write");
   if (InBranchStorage(vertex)) return vertex.RemoveLabel(label);
   auto overlay = GetOrCreateOverlay(vertex);
-  core().change_filters().RecordLabelChange(vertex.Gid());
+  core().change_filters().RecordLabelChange(vertex.Gid(), label);
   return overlay.RemoveLabel(label);
 }
 

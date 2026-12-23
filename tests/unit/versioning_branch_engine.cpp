@@ -393,7 +393,7 @@ TEST_F(VersioningBranchCoreTest, ChangeFiltersAreTheCoresOwn) {
   EXPECT_FALSE(core_->change_filters().MayHaveVertexDeleted(gid));
   EXPECT_FALSE((core_->edge_overlay_index().Find(gid) != nullptr));
 
-  core_->change_filters().RecordLabelChange(gid);
+  core_->change_filters().RecordLabelChange(gid, ms::LabelId::FromUint(1));
   core_->change_filters().RecordPropertyChange(gid);
   EXPECT_TRUE(core_->change_filters().MayHaveLabelChange(gid));
   EXPECT_TRUE(core_->change_filters().MayHavePropertyChange(gid));
@@ -835,7 +835,8 @@ class VersioningBranchEngineTest : public testing::Test {
     auto *transaction = acc.GetTransaction();
     ms::VertexAccessor overlay_acc{overlay_vertex, &BranchStorage(), transaction};
     if (record_attribute_changes_) {
-      Core().change_filters().RecordLabelChange(gid);
+      for (auto const label : e.added_labels) Core().change_filters().RecordLabelChange(gid, label);
+      for (auto const label : e.removed_labels) Core().change_filters().RecordLabelChange(gid, label);
       Core().change_filters().RecordPropertyChange(gid);
       for (auto const &[pid, value] : e.properties) Core().change_filters().RecordPropertyField(gid, pid);
     }

@@ -32,6 +32,8 @@ ms::Gid G(uint64_t gid) { return ms::Gid::FromUint(gid); }
 
 ms::PropertyId P(uint64_t pid) { return ms::PropertyId::FromUint(pid); }
 
+ms::LabelId L(uint64_t label) { return ms::LabelId::FromUint(label); }
+
 // One bool per kind, so a record into one kind can be checked against every other.
 std::vector<bool> Probe(const BranchChangeFilters &f, ms::Gid gid, ms::PropertyId pid) {
   return {f.MayHavePropertyChange(gid),
@@ -46,7 +48,7 @@ TEST(VersioningBranchChangeFilter, EachRecordHitsOnlyItsOwnKind) {
   using Record = void (*)(BranchChangeFilters &, ms::Gid, ms::PropertyId);
   const std::vector<std::pair<Record, std::vector<bool>>> cases = {
       {[](auto &f, auto g, auto) { f.RecordPropertyChange(g); }, {1, 0, 0, 0}},
-      {[](auto &f, auto g, auto) { f.RecordLabelChange(g); }, {0, 1, 0, 0}},
+      {[](auto &f, auto g, auto) { f.RecordLabelChange(g, L(1)); }, {0, 1, 0, 0}},
       {[](auto &f, auto g, auto) { f.RecordVertexDeleted(g); }, {0, 0, 1, 0}},
       {[](auto &f, auto g, auto p) { f.RecordPropertyField(g, p); }, {0, 0, 0, 1}},
   };
@@ -76,10 +78,20 @@ TEST(VersioningBranchChangeFilter, PidGateNeverHitsForAnUnwrittenPid) {
 TEST(VersioningBranchChangeFilter, MultiplesOfTheFilterSizeDoNotAllCollide) {
   BranchChangeFilters filters{0};
   constexpr uint64_t kStride = BranchChangeFilters::kFilterWords;
-  for (uint64_t i = 1; i <= 64; ++i) filters.RecordLabelChange(G(i * kStride));
+  for (uint64_t i = 1; i <= 64; ++i) filters.RecordLabelChange(G(i * kStride), L(1));
   int hits = 0;
   for (uint64_t i = 65; i <= 128; ++i) hits += filters.MayHaveLabelChange(G(i * kStride)) ? 1 : 0;
   EXPECT_LT(hits, 8);
+}
+
+TEST(VersioningBranchChangeFilter, TheLabelGateIsSetOnlyForRecordedLabelsAndTheirAliases) {
+  BranchChangeFilters filters{0};
+  EXPECT_FALSE(filters.MayHaveLabelTouched(L(3)));
+  filters.RecordLabelChange(G(1), L(3));
+  EXPECT_TRUE(filters.MayHaveLabelTouched(L(3)));
+  EXPECT_FALSE(filters.MayHaveLabelTouched(L(4)));
+  EXPECT_FALSE(filters.MayHaveLabelTouched(L(3 + 255)));
+  EXPECT_TRUE(filters.MayHaveLabelTouched(L(3 + 256)));  // aliased id: a false positive only
 }
 
 TEST(VersioningBranchChangeFilter, ConcurrentRecordsAreNeverMissedByReaders) {
@@ -117,7 +129,7 @@ TEST(VersioningBranchChangeFilter, ConcurrentRecordsAreNeverMissedByReaders) {
         const auto gid = gid_of(w, i);
         const auto pid = P(gid.AsUint() % 300);
         filters.RecordPropertyChange(gid);
-        filters.RecordLabelChange(gid);
+        filters.RecordLabelChange(gid, L(gid.AsUint() % 300));
         filters.RecordPropertyField(gid, pid);
         filters.RecordVertexDeleted(gid);
         published[w].store(i + 1, std::memory_order_release);
@@ -224,7 +236,7 @@ TEST(VersioningBranchChangeFilter, ConcurrentFirstRecordsOfEveryKindAreAllVisibl
       for (uint64_t i = 0; i < kPerWriter; ++i) {
         auto const g = G(w * kPerWriter + i);
         filters.RecordPropertyChange(g);
-        filters.RecordLabelChange(g);
+        filters.RecordLabelChange(g, L(1));
         filters.RecordPropertyField(g, P(3));
         if (i % 2 == 0) filters.RecordVertexDeleted(g);
       }
