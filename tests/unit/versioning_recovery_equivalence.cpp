@@ -526,8 +526,8 @@ TEST_F(VersioningRecoveryEquivalenceTest, EdgeIndexScanReadsTheSameBranchLiveAnd
     auto ctx = branch->Access(ms::READ);
     const auto w = db.storage()->NameToProperty("w");
     EdgeRows rows;
-    const auto edges = mv::ScanBranchEdges(*ctx, ms::View::NEW, w, ms::PropertyValueRange::IsNotNull());
-    for (auto const &edge : *edges) {
+    auto edges = mv::ScanBranchEdges(*ctx, ms::View::NEW, w, ms::PropertyValueRange::IsNotNull());
+    for (auto const &edge : edges) {
       rows.emplace_back(edge.Gid().AsUint(), *ctx->GetProperty(edge, w, ms::View::NEW));
     }
     return rows;

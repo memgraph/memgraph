@@ -1063,6 +1063,48 @@ TEST_F(VersioningIndexTest, CopiesOfABranchScanHandleAgreeOnceOneExhaustsTheScan
   faker.Interpret("ROLLBACK");
 }
 
+// Iterators of earlier begin() calls stay valid while later passes of the same iterable open: each is a handle onto its
+// own scan, so the passes advance independently and each yields the first pass's rows.
+TEST_F(VersioningIndexTest, IteratorsOfEarlierBeginsSurviveLaterBeginsOfTheSameIterable) {
+  faker.Interpret("CREATE INDEX ON :L(p)");
+  faker.Interpret("UNWIND range(1, 8) AS i CREATE (:L {id: i, p: i})");
+  Fork();
+  faker.Interpret("MATCH (n:L {id: 4}) SET n.p = 40");
+
+  faker.Interpret("BEGIN");
+  faker.Interpret("RETURN 1");
+  StreamProbe probe(faker, "L", "p");
+  auto dba = probe.Dba();
+  std::array const paths{memgraph::storage::PropertyPath{probe.property()}};
+  std::array const ranges{memgraph::storage::PropertyValueRange::IsNotNull()};
+  auto const view = memgraph::storage::View::OLD;
+
+  auto const expect_interleaved_passes = [&](auto &iterable, char const *scan) {
+    auto const expected = probe.Ids(iterable);
+    ASSERT_EQ(expected.size(), 8U) << scan;
+    std::vector<decltype(iterable.begin())> passes;
+    for (int pass = 0; pass < 4; ++pass) passes.push_back(iterable.begin());  // the first scan, then three later ones
+    std::vector<std::vector<int64_t>> seen(passes.size());
+    for (size_t row = 0; row < expected.size(); ++row) {
+      for (size_t pass = 0; pass < passes.size(); ++pass) {
+        ASSERT_TRUE(passes[pass] != iterable.end()) << scan << ": pass " << pass << " row " << row;
+        seen[pass].push_back(probe.IdOf(*passes[pass]));
+        ++passes[pass];
+      }
+    }
+    for (size_t pass = 0; pass < passes.size(); ++pass) {
+      EXPECT_EQ(seen[pass], expected) << scan << ": pass " << pass;
+      EXPECT_TRUE(passes[pass] == iterable.end()) << scan << ": pass " << pass;
+    }
+  };
+  auto full = dba.Vertices(view);
+  expect_interleaved_passes(full, "full scan");
+  auto keyed = dba.Vertices(view, probe.label(), paths, ranges);
+  expect_interleaved_passes(keyed, "label+property scan");
+
+  faker.Interpret("ROLLBACK");
+}
+
 // The full-scan fallback (an index main created after the fork) re-reads each row as the scan steps onto it: under READ
 // COMMITTED a row another session took the label off, moved out of the key or deleted after the scan opened is not
 // yielded, as on main.

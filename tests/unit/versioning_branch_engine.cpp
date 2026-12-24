@@ -496,7 +496,7 @@ ms::PropertyValue Int(int64_t v) { return ms::PropertyValue{v}; }
 std::map<uint64_t, int64_t> BranchValues(mv::BranchContext &ctx, ms::PropertyId prop, ms::View view) {
   std::map<uint64_t, int64_t> out;
   auto scan = mv::ScanBranchVertices(ctx, view);
-  for (auto v : *scan) {
+  for (auto v : scan) {
     auto value = ctx.GetProperty(v, prop, view);
     if (!value) {
       ADD_FAILURE() << "property read failed";
@@ -517,7 +517,7 @@ ms::ExpandedEdges EdgesOf(mv::BranchContext &ctx, ms::Gid gid, ms::EdgeDirection
 std::vector<uint64_t> VertexGids(mv::BranchContext &ctx, ms::View view) {
   std::vector<uint64_t> gids;
   auto scan = mv::ScanBranchVertices(ctx, view);
-  for (auto v : *scan) gids.push_back(v.Gid().AsUint());
+  for (auto v : scan) gids.push_back(v.Gid().AsUint());
   return gids;
 }
 
@@ -1352,7 +1352,7 @@ TEST_F(VersioningBranchEngineTest, BaseStateReadsHonourBranchDeletesAndUnionNati
 
   std::vector<uint64_t> scanned;
   auto scan = mv::ScanBranchVertices(ctx, ms::View::NEW);
-  for (auto vertex : *scan) {
+  for (auto vertex : scan) {
     scanned.push_back(vertex.Gid().AsUint());
     EXPECT_EQ(vertex.storage_,
               vertex.Gid() == native.Gid() ? static_cast<ms::Storage *>(&BranchStorage()) : storage_.get());
@@ -1440,7 +1440,7 @@ TEST_F(VersioningBranchEngineTest, ResolveAndUnionScanMergeOverlaysAndIncludeNat
 
   std::vector<uint64_t> order;
   auto scan = mv::ScanBranchVertices(ctx, ms::View::NEW);
-  for (auto v : *scan) order.push_back(v.Gid().AsUint());
+  for (auto v : scan) order.push_back(v.Gid().AsUint());
   EXPECT_EQ(order.size(), 5U) << "A, B, the committed native, C and D, each exactly once";
   EXPECT_TRUE(std::ranges::is_sorted(order)) << "the branch scan must be gid-ordered";
   auto const values = BranchValues(ctx, x, ms::View::NEW);
@@ -1682,7 +1682,7 @@ TEST_F(VersioningBranchEngineTest, PostForkPreBuildMainObjectsAreBaseCandidatesB
     EXPECT_EQ(out_edges.size(), with_natives ? 2U : 1U) << "e1, plus the native edge off the v1 anchor";
     std::vector<uint64_t> scanned;
     auto scan = mv::ScanBranchVertices(Ctx(), ms::View::NEW);
-    for (auto v : *scan) scanned.push_back(v.Gid().AsUint());
+    for (auto v : scan) scanned.push_back(v.Gid().AsUint());
     EXPECT_EQ(scanned.size(), with_natives ? 4U : 2U);
     for (auto gid : invisible_vertices) EXPECT_EQ(std::ranges::count(scanned, gid.AsUint()), 0);
   };
@@ -1793,7 +1793,7 @@ TEST_F(VersioningBranchWriteTest, ANativeVertexTakesItsGidFromMainsCounterAndRai
   Read([&] {
     std::set<uint64_t> natives;
     auto scan = mv::ScanBranchVertices(Ctx(), ms::View::NEW);
-    for (auto v : *scan) {
+    for (auto v : scan) {
       if (!Ctx().IsBaseVertexGid(v.Gid())) natives.insert(v.Gid().AsUint());
     }
     EXPECT_EQ(natives, (std::set<uint64_t>{first.AsUint(), second.AsUint()}));

@@ -24,6 +24,7 @@
 #include "storage/v2/id_types.hpp"
 #include "storage/v2/indices/label_property_index.hpp"
 #include "storage/v2/storage.hpp"
+#include "storage/v2/value_field.hpp"
 #include "storage/v2/vertex.hpp"
 #include "storage/v2/vertex_accessor.hpp"
 #include "storage/v2/vertices_iterable.hpp"
@@ -167,40 +168,71 @@ class RowScan {
 using VertexScan = RowScan<storage::VertexAccessor>;
 using EdgeScan = RowScan<storage::EdgeAccessor>;
 
+template <typename Row, typename F>
+class ReopenableScanOf;
+
 /// What a query iterable holds for a branch scan. Like main's iterable, each begin() starts a fresh pass: the first
-/// begin() takes the scan opened with the iterable, later ones open a new scan with `open`. Earlier scans are kept, as
-/// iterators from them are handles onto them.
+/// begin() takes the scan opened with the iterable, later ones open a new scan. Earlier scans are kept, as iterators
+/// from them are handles onto them. The first scan is held inline; `later_` stays empty unless begin() is called again.
 template <typename Row>
 class ReopenableScan {
  public:
-  using Open = std::function<std::shared_ptr<RowScan<Row>>()>;
-
-  ReopenableScan(std::shared_ptr<RowScan<Row>> first, Open open) : open_(std::move(open)) {
-    scans_.push_back(std::move(first));
-  }
+  ReopenableScan(ReopenableScan const &) = delete;
+  ReopenableScan &operator=(ReopenableScan const &) = delete;
+  virtual ~ReopenableScan() = default;
 
   /// Opens the first scan now, so errors surface when the iterable is built rather than at its first begin().
-  static std::shared_ptr<ReopenableScan> Make(Open open) {
-    auto first = open();
-    return std::make_shared<ReopenableScan>(std::move(first), std::move(open));
+  /// `open` returns a RowScan<Row> by value and is kept in the same allocation as the scans.
+  template <typename F>
+  static std::shared_ptr<ReopenableScan> Make(F open) {
+    auto scan = std::make_shared<ReopenableScanOf<Row, F>>(std::move(open));
+    scan->Start();
+    return scan;
   }
 
   typename RowScan<Row>::Iterator begin() {
-    if (begun_) scans_.push_back(open_());
+    if (begun_) later_.push_back(std::make_unique<RowScan<Row>>(Open()));
     begun_ = true;
-    return scans_.back()->begin();
+    return Current().begin();
   }
 
-  typename RowScan<Row>::Iterator end() { return scans_.back()->end(); }
+  typename RowScan<Row>::Iterator end() { return Current().end(); }
+
+ protected:
+  ReopenableScan() = default;
 
  private:
-  Open open_;
-  std::vector<std::shared_ptr<RowScan<Row>>> scans_;
+  virtual RowScan<Row> Open() const = 0;
+
+  void Start() { first_.emplace(Open()); }
+
+  RowScan<Row> &Current() { return later_.empty() ? *first_ : *later_.back(); }
+
+  std::optional<RowScan<Row>> first_;
+  std::vector<std::unique_ptr<RowScan<Row>>> later_;  // not by value: an earlier scan's iterators must stay valid
   bool begun_{false};
 };
 
-using VertexScanResult = std::shared_ptr<VertexScan>;
-using EdgeScanResult = std::shared_ptr<EdgeScan>;
+/// The closure sits in a base declared before ReopenableScan, so the scans, which may point into it, are destroyed
+/// before it: bases are destroyed in reverse declaration order. Keep the order.
+template <typename F>
+struct ClosureHolder {
+  explicit ClosureHolder(F f) : open_(std::move(f)) {}
+
+  F open_;
+};
+
+template <typename Row, typename F>
+class ReopenableScanOf final : private ClosureHolder<F>, public ReopenableScan<Row> {
+ public:
+  explicit ReopenableScanOf(F f) : ClosureHolder<F>(std::move(f)) {}
+
+ private:
+  RowScan<Row> Open() const override { return this->open_(); }
+};
+
+using VertexScanResult = VertexScan;
+using EdgeScanResult = EdgeScan;
 
 /// main at the fork merged with the branch storage.
 VertexScanResult ScanBranchVertices(BranchContext &ctx, storage::View view);
@@ -212,14 +244,36 @@ VertexScanResult ScanBranchVertices(BranchContext &ctx, storage::View view);
 /// share one cursor.
 VertexScanResult ScanBranchVertices(BranchContext &ctx, storage::View view, storage::LabelId label);
 
-/// A label+property lookup as the `open` of a ReopenableScan. The lookup's key is built here once, from the arguments
-/// (copied; they need not outlive the call), and owned by the returned closure; every scan it opens reads it, so the
-/// scans must not outlive the closure (ReopenableScan declares it before its scans).
-ReopenableScan<storage::VertexAccessor>::Open OpenBranchLookup(BranchContext &ctx, storage::View view,
-                                                               storage::LabelId label,
-                                                               std::span<storage::PropertyPath const> properties,
-                                                               std::span<storage::PropertyValueRange const> ranges,
-                                                               storage::IndexOrder order);
+/// What a label+property lookup reads, built once per lookup: the plan's paths and the evaluated ranges do not outlive
+/// the call, the scans do. Every hook of a scan points at it, so the scans must not outlive it.
+struct LookupKey {
+  BranchContext *ctx;
+  storage::View view;
+  storage::LabelId label;
+  storage::IndexOrder order;
+  std::vector<storage::PropertyPath> properties;
+  std::vector<std::optional<storage::ValueField>> fields;  // per path, as ReadKeyWith needs
+  std::vector<storage::PropertyValueRange> ranges;         // normalised, for the in-range check
+  std::vector<storage::PropertyValueRange> open_ranges;    // as given, for re-opening the branch side
+  std::vector<storage::PropertyId> key_properties;         // root property of each path
+};
+
+/// A label+property lookup as the `open` of a ReopenableScan, which keeps it at a stable address: it owns the lookup's
+/// key, and every scan it opens reads it.
+class BranchLookup {
+ public:
+  explicit BranchLookup(LookupKey key) : key_(std::move(key)) {}
+
+  VertexScan operator()() const;
+
+ private:
+  LookupKey key_;
+};
+
+/// The key is built here once, from the arguments (copied; they need not outlive the call).
+BranchLookup OpenBranchLookup(BranchContext &ctx, storage::View view, storage::LabelId label,
+                              std::span<storage::PropertyPath const> properties,
+                              std::span<storage::PropertyValueRange const> ranges, storage::IndexOrder order);
 
 VertexScanResult ScanBranchVertices(BranchContext &ctx, storage::View view, storage::PropertyId property);
 

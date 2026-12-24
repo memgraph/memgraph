@@ -293,7 +293,7 @@ inline std::vector<VertexDump> ReadVertices(memgraph::dbms::Database &db, mv::Br
   auto &st = *db.storage();
   std::vector<VertexDump> vertices;
   auto scan = mv::ScanBranchVertices(ctx, ms::View::NEW);
-  for (auto v : *scan) {
+  for (auto v : scan) {
     VertexDump d;
     d.gid = v.Gid().AsUint();
     for (const auto label : *ctx.Labels(v, ms::View::NEW)) d.labels.insert(st.LabelToName(label));
