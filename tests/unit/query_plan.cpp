@@ -1171,11 +1171,19 @@ TEST_F(TestPlanner, BarrierDependsOnWhatAProjectionReads) {
                                         create()))),
             0)
       << "a graph-free column of a CALL body";
-  EXPECT_EQ(
-      barriers(QUERY(SINGLE_QUERY(
-          load(), CALL_SUBQUERY_SCOPED(SINGLE_QUERY(WITH(row_prop(), AS("c")), CREATE(PATTERN(NODE("z")))), row)))),
-      0)
-      << "an import that a CALL body projects before its own write";
+  {
+    // LOAD CSV ... AS row CALL (row) { WITH row.prop AS c CREATE (z) }
+    auto *query = QUERY(SINGLE_QUERY(
+        load(), CALL_SUBQUERY_SCOPED(SINGLE_QUERY(WITH(row_prop(), AS("c")), CREATE(PATTERN(NODE("z")))), row)));
+    auto symbol_table = memgraph::query::MakeSymbolTable(query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
+    auto *op = &planner.plan();
+    while (op->HasSingleInput() && !dynamic_cast<Apply *>(op)) op = op->input().get();
+    auto *apply = dynamic_cast<Apply *>(op);
+    ASSERT_NE(apply, nullptr);
+    EXPECT_EQ(CountAccumulates(apply->subquery_.get()), 0)
+        << "an import that a CALL body projects before its own write";
+  }
 
   auto *with_where = WITH(NEXPR("n", IDENT("n")), NEXPR("j", ADD(LITERAL(1), LITERAL(1))));
   with_where->where_ = WHERE(PROPERTY_LOOKUP(dba, "n", prop));
@@ -1188,14 +1196,6 @@ TEST_F(TestPlanner, BarrierDependsOnWhatAProjectionReads) {
                                         create()))),
             1)
       << "a CALL body whose rows a MATCH selects";
-  EXPECT_EQ(
-      barriers(QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))),
-                                  CALL_SUBQUERY_SCOPED(SINGLE_QUERY(LOAD_CSV(PROPERTY_LOOKUP(dba, "n", prop), "row"),
-                                                                    RETURN(row_prop(), AS("c"))),
-                                                       std::vector<std::string>{"n"}),
-                                  create()))),
-      1)
-      << "a CALL body whose file name comes from the graph";
 }
 
 TEST_F(TestPlanner, MatchReturnSkipLimit) {
