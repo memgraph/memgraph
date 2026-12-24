@@ -178,7 +178,7 @@ struct IndexSpec {
   // The key of a base row at the fork (not range-checked), none if it has no key there.
   std::function<std::optional<BranchKey>(Row const &)> base_key;
   // Whether the branch may have changed a base row's match or key; asked only of rows `MaybeBranched` admits.
-  typename RowTraits<Row>::Probe may_have_changed;
+  RowTraits<Row>::Probe may_have_changed;
   // Whether `gid` can name a base object; `base_identity` is the base object a branch side hit stands for, none if it
   // has none.
   std::function<bool(storage::Gid)> is_base_candidate;
