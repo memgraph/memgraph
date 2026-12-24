@@ -1168,3 +1168,34 @@ Feature: Pattern comprehensions
         Then the result should be:
             | name            |
             | 'mg.procedures' |
+
+    # The comprehension's own WHERE reads a name that another pattern binds. The filter must wait for that name.
+    Scenario: A comprehension in a WHERE reads a name of another pattern in its filter
+        Given an empty graph
+        And having executed:
+            """
+            CREATE (a:Q {id: 1})-[:R]->(:Z {v: 1}), (a)-[:R]->(:Z {v: 2}), (:Q {id: 2})-[:R]->(:W {v: 1})
+            """
+        When executing query:
+            """
+            MATCH (a:Q), (k:Z) WHERE size([(a)-[:R]->(p) WHERE p.v = k.v | p]) = 1 RETURN a.id AS id, k.v AS v
+            """
+        Then the result should be:
+            | id | v |
+            | 1  | 1 |
+            | 1  | 2 |
+            | 2  | 1 |
+
+    Scenario: A comprehension in the WHERE of a comprehension reads a name of the outer one in its filter
+        Given an empty graph
+        And having executed:
+            """
+            CREATE (a:Q {id: 1})-[:R]->(:Z {v: 1}), (a)-[:R]->(:Z {v: 2})
+            """
+        When executing query:
+            """
+            RETURN [(a:Q)-[:R]->(b) WHERE size([(a)-[:R]->(c) WHERE c.v < b.v | c]) = 1 | b.v] AS vs
+            """
+        Then the result should be:
+            | vs  |
+            | [2] |

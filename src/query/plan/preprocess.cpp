@@ -1169,13 +1169,17 @@ void AddMatching(const std::vector<Pattern *> &patterns, Where *where, SymbolTab
 }
 
 namespace {
-/// Attaches to each filter the subqueries and pattern comprehensions its expression holds.
+/// Attaches to each filter the subqueries and pattern comprehensions its expression holds. The filter waits for all
+/// that a comprehension reads from outside, which `UsedSymbolsCollector` does not report.
 void CollectSubqueryMatchings(Filters &filters, SymbolTable &symbol_table, AstStorage &storage) {
   for (auto &filter : filters) {
     SubqueryMatchingCollector collector(symbol_table, storage);
     filter.expression->Accept(collector);
     filter.subquery_matchings = collector.getSubqueryMatchings();
     filter.pattern_comprehension_matchings = collector.getPatternComprehensionMatchings();
+    for (const auto &comprehension : filter.pattern_comprehension_matchings) {
+      filter.used_symbols.insert(comprehension.outer_read_symbols.begin(), comprehension.outer_read_symbols.end());
+    }
   }
 }
 
@@ -1210,12 +1214,7 @@ bool SubqueryMatchingCollector::PreVisit(PatternComprehension &op) {
   }
 
   // Process nested pattern comprehensions in filters
-  for (auto &filter : matching.filters) {
-    SubqueryMatchingCollector nested_collector(symbol_table_, storage_);
-    filter.expression->Accept(nested_collector);
-    filter.subquery_matchings = nested_collector.getSubqueryMatchings();
-    filter.pattern_comprehension_matchings = nested_collector.getPatternComprehensionMatchings();
-  }
+  CollectSubqueryMatchings(matching.filters, symbol_table_, storage_);
 
   // Process nested pattern comprehensions in result expression
   SubqueryMatchingCollector result_collector(symbol_table_, storage_);
