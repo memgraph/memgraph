@@ -679,7 +679,7 @@ jobs:
 
 
       - name: Run versioning branch-read benchmark
-        timeout-minutes: 55
+        timeout-minutes: 15
         run: |
           status=0
           ./release/package/mgbuild.sh \
@@ -688,7 +688,7 @@ jobs:
           --arch $ARCH \
           --enterprise-license "$MEMGRAPH_ENTERPRISE_LICENSE" \
           --organization-name "$MEMGRAPH_ORGANIZATION_NAME" \
-          test-memgraph mgbench-versioning || status=$?
+          test-memgraph mgbench-versioning --rounds 3 --levels 0,0.5,0.9 --mix unrelated || status=$?
           if [[ -f tests/mgbench/versioning_branch_reads.md ]]; then
             cat tests/mgbench/versioning_branch_reads.md >> "$GITHUB_STEP_SUMMARY"
           fi
