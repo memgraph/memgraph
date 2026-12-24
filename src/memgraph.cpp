@@ -98,6 +98,9 @@
 #include "utils/terminate_handler.hpp"
 #include "utils/variant_helpers.hpp"
 #include "version.hpp"
+#ifdef MG_ENTERPRISE
+#include "versioning/gate.hpp"
+#endif
 
 #include <fmt/format.h>
 #include <gflags/gflags.h>
@@ -706,6 +709,9 @@ int main(int argc, char **argv) {
                      .allow_parallel_schema_creation = FLAGS_storage_parallel_schema_recovery},
       .experimental_commit_lock_narrowing =
           memgraph::flags::AreExperimentsEnabled(memgraph::flags::Experiments::COMMIT_LOCK_NARROWING),
+#ifdef MG_ENTERPRISE
+      .experimental_versioning = memgraph::flags::AreExperimentsEnabled(memgraph::flags::Experiments::VERSIONING),
+#endif
       .transaction = {.isolation_level = memgraph::flags::ParseIsolationLevel()},
       .salient.items = {.properties_on_edges = FLAGS_storage_properties_on_edges,
                         .enable_edges_metadata =
@@ -777,6 +783,14 @@ int main(int argc, char **argv) {
   }
 
 #ifdef MG_ENTERPRISE
+  // Only the startup flags: a database created later in another storage mode is handled by the runtime gate.
+  if (!is_coordinator_instance && db_config.experimental_versioning) {
+    if (const auto valid = memgraph::versioning::ValidateStartupConfig(db_config.salient.storage_mode, db_config);
+        !valid) {
+      LOG_FATAL("{}", valid.error());
+    }
+  }
+
   MG_ASSERT(!(coordination_setup.IsDataInstanceManagedByCoordinator() &&
               db_config.salient.storage_mode == IN_MEMORY_ANALYTICAL),
             "Data instances cannot use analytical mode!");

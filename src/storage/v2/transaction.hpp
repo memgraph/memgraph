@@ -27,6 +27,17 @@
 #include "storage/v2/indices/text_index_utils.hpp"
 #include "storage/v2/property_write_targets.hpp"
 #include "storage/v2/schema_info.hpp"
+#ifdef MG_ENTERPRISE
+#include "storage/v2/exceptions.hpp"
+#endif
+
+#ifdef MG_ENTERPRISE
+namespace memgraph::versioning {
+class BranchContext;
+}  // namespace memgraph::versioning
+#endif
+
+#include "utils/logging.hpp"
 #include "utils/memory.hpp"
 #include "utils/query_memory_tracker.hpp"
 #include "utils/skip_list.hpp"
@@ -181,6 +192,9 @@ struct Transaction {
   /// @throw std::bad_alloc if failed to create the `commit_info`
   void EnsureCommitInfoExists() {
     if (commit_info != nullptr) return;
+#ifdef MG_ENTERPRISE
+    DMG_ASSERT(!is_historical_, "A historical transaction must not write.");
+#endif
     commit_info = std::make_unique<CommitInfo>(transaction_id);
   }
 
@@ -262,6 +276,17 @@ struct Transaction {
   bool commit_lock_narrowing{false};
   // Set at construction; never reassigned. Stable across PeriodicCommit.
   uint64_t original_start_timestamp{};
+#ifdef MG_ENTERPRISE
+  // Non-owning; set only on a branch-storage transaction and on its historical fork reader, so query accessors find the
+  // branch through the transaction instead of carrying state.
+  versioning::BranchContext *branch_ctx{nullptr};
+  // Read-only accessor at a pinned past fork_ts. fork_ts is not this transaction's own commit-log id (it may be
+  // another transaction's start tick under narrowing, and is already finished otherwise), so finalization releases
+  // the fork pin instead of MarkFinished(start_timestamp). Callers never write through it.
+  bool is_historical_{false};
+  // The historical reader's own commit-log id (0 otherwise), finished with the fork pin when the transaction ends.
+  uint64_t historical_reader_id{0};
+#endif
   // The `Transaction` object is stack allocated, but the `commit_info`
   // must be heap allocated because `Delta`s have a pointer to it, and that
   // pointer must stay valid after the `Transaction` is moved into

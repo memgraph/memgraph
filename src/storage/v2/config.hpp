@@ -114,6 +114,11 @@ struct Config {
 
     bool allow_parallel_snapshot_creation{false};  // PER DATABASE
     bool allow_parallel_schema_creation{false};    // PER DATABASE
+
+    // When set, files an earlier run left in the snapshot and WAL directories stay in place instead of being moved to
+    // .backup because recover_on_startup is off. For an owner that reads them itself before use (a branch storage
+    // replaying its own WAL).
+    bool keep_existing_files{false};  // PER DATABASE
     friend bool operator==(const Durability &lrh, const Durability &rhs) = default;
   } durability;
 
@@ -121,6 +126,11 @@ struct Config {
   // cluster may disagree about it. Must stay out of SalientConfig: durable output must not depend on
   // it, which is what lets an instance restart with the flag flipped and still recover what it wrote.
   bool experimental_commit_lock_narrowing{false};
+#ifdef MG_ENTERPRISE
+
+  // --experimental-enabled=versioning. Startup-only and per-instance, so deliberately not in SalientConfig.
+  bool experimental_versioning{false};
+#endif
 
   struct Transaction {
     IsolationLevel isolation_level{IsolationLevel::SNAPSHOT_ISOLATION};

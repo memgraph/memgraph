@@ -244,6 +244,29 @@ std::optional<std::vector<WalDurabilityInfo>> GetWalFiles(const std::filesystem:
   return wal_files;
 }
 
+void CheckWalChain(std::span<const WalDurabilityInfo> wal_files, std::optional<uint64_t> snapshot_durable_timestamp) {
+  if (wal_files.empty()) return;
+  const auto &first_wal = wal_files.front();
+  spdlog::trace("Checking 1st wal file: {}.", first_wal.path);
+  if (first_wal.seq_num != 0) {
+    spdlog::trace("1st wal file {} has sequence number {} which is != 0.", first_wal.path, first_wal.seq_num);
+    if (!snapshot_durable_timestamp) {
+      // Without a snapshot the chain must start at seq_num == 0.
+      throw RecoveryFailure("There are missing prefix WAL files and data can't be recovered without them!");
+    } else if (first_wal.from_timestamp > *snapshot_durable_timestamp) {
+      // With a snapshot, some WAL file must start at or before it to show nothing is missing from the chain's start.
+      throw RecoveryFailure(
+          "You must have at least one WAL file that contains at least one delta that was created before the "
+          "snapshot file!");
+    }
+  }
+  for (const auto &[previous, current] : std::views::pairwise(wal_files)) {
+    if (current.seq_num - previous.seq_num > 1) {
+      throw RecoveryFailure("You are missing a WAL file with the sequence number {}!", previous.seq_num + 1);
+    }
+  }
+}
+
 // Function used to recover all discovered indices and constraints. The
 // indices and constraints must be recovered after the data recovery is done
 // to ensure that the indices and constraints are consistent at the end of the
@@ -634,7 +657,8 @@ std::optional<RecoveryInfo> Recovery::RecoverData(
     memory::ArenaPool *db_arena_pool, uint64_t *wal_seq_num, EnumStore *enum_store, SharedSchemaTracking *schema_info,
     std::function<std::optional<std::tuple<EdgeRef, EdgeTypeId, Vertex *, Vertex *>>(Gid)> find_edge,
     std::string const &db_name, memgraph::storage::ttl::TTL *ttl,
-    memgraph::storage::DescriptionStore *description_store) {
+    memgraph::storage::DescriptionStore *description_store, uint64_t const recovery_floor, RecoveryTail *const tail) {
+  MG_ASSERT(recovery_floor == kNoRetentionFloor || tail, "A recovery floor needs a tail to receive the rest.");
   utils::MemoryTracker::OutOfMemoryExceptionEnabler oom_exception;
   spdlog::info(
       "Recovering persisted data using snapshot ({}) and WAL directory ({}).", snapshot_directory_, wal_directory_);
@@ -650,7 +674,10 @@ std::optional<RecoveryInfo> Recovery::RecoverData(
   if (!maybe_snapshot_files.has_value()) {
     throw RecoveryFailure("Couldn't recover data because of the failure to read snapshot files");
   }
-  auto const &snapshot_files = *maybe_snapshot_files;
+  // Snapshots above the floor are ignored. If none is left, recovery runs from the WAL chain alone; if some are left
+  // and none loads, recovery fails.
+  auto snapshot_files = *maybe_snapshot_files;
+  std::erase_if(snapshot_files, [&](auto const &file) { return file.durable_timestamp > recovery_floor; });
 
   RecoveryInfo recovery_info;
   RecoveredIndicesAndConstraints indices_constraints;
@@ -713,7 +740,9 @@ std::optional<RecoveryInfo> Recovery::RecoverData(
   } else {
     // UUID couldn't be recovered from the snapshot; recovering it from WALs
     spdlog::info("No snapshot file was found, collecting information from WAL directory {}.", wal_directory_);
-    if (!utils::DirExists(wal_directory_)) return std::nullopt;
+    // Snapshots exist but all were filtered out by the floor, so WAL files are required.
+    bool const snapshots_filtered_out = !maybe_snapshot_files->empty();
+    if (!snapshots_filtered_out && !utils::DirExists(wal_directory_)) return std::nullopt;
 
     // The UUID isn't known yet, so every file in the directory is collected and the unrelated ones dropped below.
     auto maybe_wal_files = GetWalFiles(wal_directory_);
@@ -723,6 +752,9 @@ std::optional<RecoveryInfo> Recovery::RecoverData(
     wal_files = std::move(*maybe_wal_files);
 
     if (wal_files.empty()) {
+      if (snapshots_filtered_out) {
+        throw RecoveryFailure("No snapshot at or below the recovery floor and no WAL files to recover from!");
+      }
       spdlog::warn(utils::MessageWithLink("No snapshot or WAL file found.", "https://memgr.ph/durability"));
       return std::nullopt;
     }
@@ -749,36 +781,17 @@ std::optional<RecoveryInfo> Recovery::RecoverData(
     spdlog::info("Checking WAL files.");
     r::for_each(wal_files,
                 [](auto &&wal_file) { spdlog::trace("Wal file: {}. Seq num: {}.", wal_file.path, wal_file.seq_num); });
-    {
-      const auto &first_wal = wal_files[0];
-      spdlog::trace("Checking 1st wal file: {}.", first_wal.path);
-      if (first_wal.seq_num != 0) {
-        spdlog::trace("1st wal file {} has sequence number {} which is != 0.", first_wal.path, first_wal.seq_num);
-        // We don't have all WAL files. We need to see whether we need them all.
-        if (!snapshot_durable_timestamp) {
-          // We didn't recover from a snapshot, and we must have all WAL files
-          // starting from the first one (seq_num == 0) to be able to recover
-          // data from them.
-          throw RecoveryFailure("There are missing prefix WAL files and data can't be recovered without them!");
-        } else if (first_wal.from_timestamp > *snapshot_durable_timestamp) {
-          // We recovered from a snapshot and we must have at least one WAL file
-          // that has at least one delta that was created before the snapshot in order to
-          // verify that nothing is missing from the beginning of the WAL chain.
-          throw RecoveryFailure(
-              "You must have at least one WAL file that contains at least one delta that was created before the "
-              "snapshot file!");
-        }
-      }
-    }
-    std::optional<uint64_t> previous_seq_num;
+    CheckWalChain(wal_files, snapshot_durable_timestamp);
     auto last_loaded_timestamp = snapshot_durable_timestamp;
     spdlog::info("Trying to load WAL files.");
 
     for (const auto &wal_file : wal_files) {
-      if (previous_seq_num && (wal_file.seq_num - *previous_seq_num) > 1) {
-        throw RecoveryFailure("You are missing a WAL file with the sequence number {}!", *previous_seq_num + 1);
+      // A file straddling the floor is both tailed and loaded up to it, so tail replay resumes from the recovered
+      // durable timestamp; a file wholly past the floor is tail-only.
+      if (wal_file.to_timestamp > recovery_floor) {
+        tail->wal_files.push_back(wal_file.path);
+        if (wal_file.from_timestamp > recovery_floor) continue;
       }
-      previous_seq_num = wal_file.seq_num;
 
       try {
         auto info = LoadWal(wal_file.path,
@@ -793,7 +806,8 @@ std::optional<RecoveryInfo> Recovery::RecoverData(
                             schema_info,
                             find_edge,
                             ttl,
-                            description_store);
+                            description_store,
+                            recovery_floor);
         // Update recovery info data only if WAL file was used and its deltas loaded
 
         bool wal_contains_changes{false};
@@ -810,16 +824,8 @@ std::optional<RecoveryInfo> Recovery::RecoverData(
         }
 
         if (wal_contains_changes) {
-          if (!epoch_history->empty() && epoch_history->back().first == wal_file.epoch_id) {
-            epoch_history->back().second = *last_loaded_timestamp;
-            spdlog::trace("WAL file continuation from the epoch perspective. Updates epoch {} to ldt {}.",
-                          wal_file.epoch_id,
-                          *last_loaded_timestamp);
-          } else {  // Update history with new epoch that contains new timestamp
-            epoch_history->emplace_back(wal_file.epoch_id, *last_loaded_timestamp);
-            repl_storage_state.epoch_.SetEpoch(wal_file.epoch_id);
-            spdlog::trace("Set epoch to {} for db {} with ldt {}", wal_file.epoch_id, db_name, *last_loaded_timestamp);
-          }
+          repl_storage_state.RecordWalEpoch(wal_file.epoch_id, *last_loaded_timestamp);
+          spdlog::trace("Recorded epoch {} for db {} with ldt {}", wal_file.epoch_id, db_name, *last_loaded_timestamp);
         }
 
       } catch (const RecoveryFailure &e) {
@@ -828,7 +834,7 @@ std::optional<RecoveryInfo> Recovery::RecoverData(
     }
     // The sequence number needs to be recovered even though `LoadWal` didn't
     // load any deltas from that file.
-    *wal_seq_num = *previous_seq_num + 1;
+    *wal_seq_num = wal_files.back().seq_num + 1;
 
     spdlog::info("All necessary WAL files are loaded successfully.");
 
@@ -873,6 +879,7 @@ std::optional<RecoveryInfo> Recovery::RecoverData(
   r::for_each(repl_storage_state.history, [](auto &&history) {
     spdlog::trace("Epoch id: {}. Commit timestamp: {}.", std::string(history.first), history.second);
   });
+  if (recovery_floor != kNoRetentionFloor) tail->reached_timestamp = recovery_info.last_durable_timestamp;
   return recovery_info;
 }
 

@@ -20,6 +20,11 @@
 #include <mutex>
 #include <optional>
 #include <ranges>
+#ifdef MG_ENTERPRISE
+#include <limits>
+#include <set>
+#include <vector>
+#endif
 #include <string_view>
 #include <utility>
 #include "memory/db_arena_fwd.hpp"
@@ -37,6 +42,8 @@
 #include "storage/v2/inmemory/light_edge_guard.hpp"
 #include "storage/v2/inmemory/replication/recovery.hpp"
 #include "storage/v2/inmemory/snapshot_info.hpp"
+#include "storage/v2/inmemory/storagefwd.hpp"
+#include "storage/v2/inmemory/wal_apply.hpp"
 #include "storage/v2/replication/replication_client.hpp"
 #include "storage/v2/replication/replication_transaction.hpp"
 #include "storage/v2/schema_info.hpp"
@@ -75,6 +82,16 @@ using EdgeInfo = std::optional<std::tuple<EdgeRef, EdgeTypeId, Vertex *, Vertex 
 // https://db.in.tum.de/~muehlbau/papers/mvcc.pdf
 // The paper implements a fully serializable storage, in our implementation we
 // only implement snapshot isolation for transactions.
+
+#ifdef MG_ENTERPRISE
+// A branch storage only: gids below a floor are overlays (owned outside the engine's vertices_/edges_) that a
+// collection pass unlinks the deltas of but never retires. They also seed vertex_id_/edge_id_, so the storage's own
+// gids start at the floors. 0 retains nothing, as on main.
+struct RetainedGidFloors {
+  uint64_t vertex{0};
+  uint64_t edge{0};
+};
+#endif
 
 class InMemoryStorage final : public Storage {
   friend struct memgraph::replication::ReplicationHandler;
@@ -164,7 +181,14 @@ class InMemoryStorage final : public Storage {
                            metrics::DatabaseMetricHandles metric_handles = {},
                            std::function<storage::DatabaseProtectorPtr()> database_protector_factory = nullptr,
                            memgraph::memory::ArenaPool *db_arena = nullptr,
-                           utils::MemoryTracker *db_embedding_memory_tracker = nullptr);
+                           utils::MemoryTracker *db_embedding_memory_tracker = nullptr,
+                           std::shared_ptr<storage::NameIdMapper> shared_name_id_mapper = nullptr,
+                           durability::HistoryFloor history_floor = {}
+#ifdef MG_ENTERPRISE
+                           ,
+                           RetainedGidFloors retained_gid_floors = {}
+#endif
+  );
 
   InMemoryStorage(const InMemoryStorage &) = delete;
   InMemoryStorage(InMemoryStorage &&) = delete;
@@ -186,9 +210,14 @@ class InMemoryStorage final : public Storage {
    private:
     friend class InMemoryStorage;
 
-    /// Takes ownership of a hold the caller acquired; see Accessor's constructor.
-    explicit InMemoryAccessor(InMemoryStorage *storage, std::optional<IsolationLevel> override_isolation_level,
-                              utils::ResourceLockGuard guard);
+#ifdef MG_ENTERPRISE
+    explicit InMemoryAccessor(HistoricalAccess tag, InMemoryStorage *storage,
+                              std::function<Transaction()> build_transaction,
+                              std::optional<std::chrono::milliseconds> timeout = std::nullopt);
+
+    InMemoryAccessor(HistoricalAccess tag, InMemoryStorage *storage, std::function<Transaction()> build_transaction,
+                     LentHold hold);
+#endif
 
     /// A borrower; see Storage::Accessor::BorrowHold.
     InMemoryAccessor(InMemoryStorage *storage, std::optional<IsolationLevel> override_isolation_level, LentHold hold);
@@ -224,6 +253,10 @@ class InMemoryStorage final : public Storage {
     ~InMemoryAccessor() override;
 
    protected:
+    /// Takes ownership of a hold the caller acquired; see Accessor's constructor.
+    explicit InMemoryAccessor(InMemoryStorage *storage, std::optional<IsolationLevel> override_isolation_level,
+                              utils::ResourceLockGuard guard);
+
     void EndTransaction() override;
 
    public:
@@ -800,6 +833,12 @@ class InMemoryStorage final : public Storage {
 
     void DowngradeToReadIfValid();
 
+#ifdef MG_ENTERPRISE
+    /// Finds out-edge `edge_gid` by scanning the adjacency of `from`, for versioning overlays that live in neither
+    /// vertices_ nor edges_ and so are invisible to FindEdge. Returns nullopt if absent or properties_on_edges is off.
+    std::optional<EdgeAccessor> FindEdgeFrom(Gid edge_gid, const VertexAccessor &from, View view);
+#endif
+
    protected:
     // TODO Better naming
     /// @throw std::bad_alloc
@@ -861,6 +900,58 @@ class InMemoryStorage final : public Storage {
                                          std::optional<IsolationLevel> override_isolation_level) override;
 
  public:
+#ifdef MG_ENTERPRISE
+  // Mints a fork timestamp (commits below it are visible) left unfinished in the commit log until released.
+  // Takes commit_mutex_ (narrowing) then engine_lock_ to mint: never call with either held.
+  uint64_t RegisterForkPin();
+
+  // RegisterForkPin that also lowers the retention floor to `fork_ts - 1` in the mint's engine_lock_ hold; a
+  // snapshot's retention pass reads it after its transaction starts.
+  uint64_t RegisterBranchForkPin();
+
+  // Call exactly once per reference (a RegisterForkPin, or a historical reader's, released when its transaction
+  // ends); an unregistered fork_ts MG_ASSERTs. Removes one multiset entry; the last release of a fork_ts finishes it.
+  void ReleaseForkPin(uint64_t fork_ts);
+
+  const RetainedGidFloors &retained_gid_floors() const { return retained_gid_floors_; }
+
+  uint64_t LastDurableTimestamp() const {
+    return repl_storage_state_.commit_ts_info_.load(std::memory_order_acquire).ldt_;
+  }
+
+  struct ApproximateCounts {
+    uint64_t vertices;
+    uint64_t edges;
+  };
+
+  // What Accessor::ApproximateVertexCount and ApproximateEdgeCount return, read without a transaction.
+  ApproximateCounts GetApproximateCounts() const {
+    return {.vertices = vertices_.size(), .edges = edge_count_.load(std::memory_order_acquire)};
+  }
+
+  enum class HistoricalAccessError : uint8_t {
+    // `fork_ts` is not a live pin: never registered, or already released.
+    ForkTimestampNotPinned,
+    // Only IN_MEMORY_TRANSACTIONAL keeps the MVCC history a past snapshot is rebuilt from.
+    StorageModeNotTransactional,
+  };
+
+  // Read-only accessor at `fork_ts` (must be a live pin, else ForkTimestampNotPinned). Holds a pin reference until its
+  // transaction ends, keeping GC from unlinking what the reader may still walk, and its own commit-log id, keeping GC
+  // from freeing it.
+  // SNAPSHOT_ISOLATION; callers never write through it. Usable indexes are those ListIndices(fork_ts) lists.
+  // Waiting for the shared lock throws SharedAccessTimeout on expiry; no timeout blocks indefinitely.
+  std::expected<std::unique_ptr<Storage::Accessor>, HistoricalAccessError> HistoricalAccess(
+      uint64_t fork_ts, std::optional<std::chrono::milliseconds> timeout = std::nullopt);
+
+  // HistoricalAccess on a main_lock_ hold the caller already owns; it acquires nothing, so it cannot queue behind a
+  // waiting UNIQUE that the caller's own hold blocks. The hold goes back to `hold.guard` when the accessor is
+  // destroyed, and on failure, and must not be used until then.
+  std::expected<Storage::Accessor::GuardBorrowedAccessor, HistoricalAccessError> HistoricalAccess(uint64_t fork_ts,
+                                                                                                  LentHold hold);
+
+#endif
+
   utils::FileRetainer::FileLockerAccessor::ret_type IsPathLocked();
   utils::FileRetainer::FileLockerAccessor::ret_type LockPath();
   utils::FileRetainer::FileLockerAccessor::ret_type UnlockPath();
@@ -903,7 +994,18 @@ class InMemoryStorage final : public Storage {
 
   Transaction CreateTransaction(IsolationLevel isolation_level, StorageMode storage_mode) override;
 
+#ifdef MG_ENTERPRISE
+ private:
+  // Only called via `build_transaction`, i.e. with the accessor's `guard_` already held.
+  Transaction CreateHistoricalTransaction(uint64_t fork_ts, uint64_t reader_id);
+
+ public:
+  // `under_unique_access` runs once the UNIQUE hold is taken, before anything changes; it may throw to refuse.
+  void SetStorageMode(StorageMode storage_mode, const std::function<void()> &under_unique_access = {});
+#endif
+#ifndef MG_ENTERPRISE
   void SetStorageMode(StorageMode storage_mode);
+#endif
 
   const durability::Recovery &GetRecovery() const noexcept { return recovery_; }
 
@@ -937,6 +1039,61 @@ class InMemoryStorage final : public Storage {
 
   [[nodiscard]] uint64_t VertexStoreSize() const { return vertices_.size(); }
 
+#ifdef MG_ENTERPRISE
+  /// Whether an edge object with this gid is stored, one deleted but not yet collected included. Heavy edges only.
+  [[nodiscard]] bool HoldsEdgeObject(Gid gid) const { return edges_.access().contains(gid); }
+
+  /// Files left out of the recovered state by `HistoryFloor::recover_only_to_floor`. Moves them out: the second call,
+  /// and any call without the flag, returns an empty tail.
+  [[nodiscard]] durability::RecoveryTail TakeRecoveryTail() { return std::exchange(recovery_tail_, {}); }
+#endif
+
+#ifdef MG_ENTERPRISE
+  /// While alive, no snapshot runs: new periodic ticks are paused and an in-flight snapshot is asked to abort and
+  /// waited out (unbounded), since holding `snapshot_lock_` also blocks any that is about to start. A snapshot taken
+  /// mid-replay would capture a half-replayed state. Restores the runner to the state it had at construction (it may
+  /// already be paused, e.g. analytical mode, and Scheduler's pause is a flag, not a counter, so this is not nestable).
+  class PauseSnapshotsScope {
+   public:
+    explicit PauseSnapshotsScope(InMemoryStorage &storage)
+        : storage_{storage}, was_paused_{storage.snapshot_runner_.IsPaused()} {
+      storage_.snapshot_runner_.Pause();
+      snapshot_guard_ = std::unique_lock{storage_.snapshot_lock_, std::try_to_lock};
+      if (!snapshot_guard_.owns_lock()) {
+        // One-shot flag: set only on contention, or it would abort the next snapshot.
+        storage_.abort_snapshot_.store(true, std::memory_order_release);
+        snapshot_guard_.lock();
+        // The holder may not have been a snapshot, or finished before seeing the flag; do not leak it past the scope.
+        storage_.abort_snapshot_.store(false, std::memory_order_release);
+      }
+    }
+
+    ~PauseSnapshotsScope() {
+      snapshot_guard_.unlock();
+      if (!was_paused_) storage_.snapshot_runner_.Resume();
+    }
+
+    PauseSnapshotsScope(PauseSnapshotsScope const &) = delete;
+    PauseSnapshotsScope &operator=(PauseSnapshotsScope const &) = delete;
+    PauseSnapshotsScope(PauseSnapshotsScope &&) = delete;
+    PauseSnapshotsScope &operator=(PauseSnapshotsScope &&) = delete;
+
+   private:
+    InMemoryStorage &storage_;
+    std::unique_lock<utils::ResourceLock> snapshot_guard_;
+    bool was_paused_;
+  };
+
+  /// Moves the transaction clock to at least max(last durable timestamp + 1, `min_next`); replayed commits take local
+  /// MVCC ids but record main's durable timestamps, so the clock can trail them. Requires no transaction in flight.
+  /// Mirrors the clock move on promotion in replication_handler.cpp (MarkFinishedInRange +
+  /// SetTimestampQuiescent(ldt + 1)).
+  void BumpClockPastDurable(uint64_t min_next = 0);
+
+  /// Continues WAL numbering after a self-run replay; before anything commits, so no lock.
+  void SetNextWalSeqNum(uint64_t seq_num);
+#endif
+
   // The highest fully-published commit timestamp; under the experiment this is what a snapshot
   // isolation reader freezes as its own boundary at BEGIN.
   [[nodiscard]] uint64_t LastCommittedMvccTimestamp() const {
@@ -948,6 +1105,11 @@ class InMemoryStorage final : public Storage {
     if (!config_.experimental_commit_lock_narrowing) return std::nullopt;
     return std::unique_lock{commit_mutex_};
   }
+
+  // Applies one transaction's deltas read from `decoder` (a stream or WAL file, see WalApplyOptions::mode); the
+  // consumed count includes skipped ones. Returns nullopt if a delta failed; throws BasicException on a bad delta.
+  std::optional<SingleTxnDeltasProcessingResult> ApplyWalTransaction(durability::BaseDecoder *decoder, uint64_t version,
+                                                                     const WalApplyOptions &options);
 
  private:
   /// @throw std::system_error
@@ -1103,6 +1265,10 @@ class InMemoryStorage final : public Storage {
   memory::ArenaAwareUniquePtr<durability::WalFile> wal_file_;
   uint64_t wal_unsynced_transactions_{0};
 
+#ifdef MG_ENTERPRISE
+  durability::RecoveryTail recovery_tail_;
+#endif
+
   utils::FileRetainer file_retainer_;
 
   // Global locker that is used for clients file locking
@@ -1159,6 +1325,12 @@ class InMemoryStorage final : public Storage {
   // splice: the FastDiscard/Abort critical sections must not do O(batch) work
   // while holding this SpinLock. The GC consume side runs off the lock.
   utils::Synchronized<BatchedList<Edge *>, utils::SpinLock> deleted_edges_;
+
+#ifdef MG_ENTERPRISE
+  // The ctor's retained_gid_floors, fixed before the GC thread starts. A deleted object below a floor is an overlay:
+  // the collection pass unlinks its deltas but never retires it. A floor of 0 retains nothing.
+  const RetainedGidFloors retained_gid_floors_;
+#endif
 
   // Deleted light edges awaiting deferred free (see DrainLightEdgeGraveyard).
   utils::Synchronized<std::list<LightEdgeGraveyardEntry, memory::DbAwareAllocator<LightEdgeGraveyardEntry>>,
@@ -1250,6 +1422,32 @@ class InMemoryStorage final : public Storage {
   uint64_t last_processed_commit_ts_{0};
 
   void ProcessPendingSchemaUpdates(uint64_t up_to_commit_ts);
+
+#ifdef MG_ENTERPRISE
+  uint64_t RegisterForkPinImpl(bool lower_retention_floor);
+
+  // A historical reader's reference on a pinned `fork_ts`; false if it is not pinned. Checked and taken in one critical
+  // section, so a concurrent DROP BRANCH cannot finish fork_ts in between.
+  bool TakeForkPinReference(uint64_t fork_ts);
+
+  // A historical reader's own commit-log id, minted at open and finished when its transaction ends. Pin ids are not
+  // readers to GC's free horizon; this id is what holds freeing back for as long as the reader may walk a chain.
+  uint64_t MintHistoricalReaderId();
+  void FinishHistoricalReaderId(uint64_t reader_id);
+
+  // Live fork pins (branches, historical readers) as a multiset: they may share a fork_ts. Each fork_ts stays
+  // unfinished in the commit log while present. Guarded by version_fork_pin_lock_ (never with engine_lock_).
+  utils::SpinLock version_fork_pin_lock_;
+  std::multiset<uint64_t> version_fork_pins_;
+
+  // The distinct fork_ts values of version_fork_pins_, ascending; copied out so the commit log is never called under
+  // version_fork_pin_lock_.
+  std::vector<uint64_t> LiveForkPinsAscending();
+
+  // Lower bound for GC's scan for the first non-pin unfinished commit-log id; only used while pins exist. Read and
+  // written in CollectGarbage under gc_lock_, reset in Clear (the commit log restarts).
+  uint64_t gc_reclaim_scan_hint_{0};
+#endif
 };
 
 class ReplicationAccessor final : public InMemoryStorage::InMemoryAccessor {

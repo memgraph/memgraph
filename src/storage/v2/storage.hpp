@@ -32,6 +32,7 @@
 #include "storage/v2/config.hpp"
 #include "storage/v2/database_protector.hpp"
 #include "storage/v2/description_store.hpp"
+#include "storage/v2/durability/retention_floor.hpp"
 #include "storage/v2/edge_accessor.hpp"
 #include "storage/v2/edge_ref.hpp"
 #include "storage/v2/edges_chunked_iterable.hpp"
@@ -289,7 +290,9 @@ class Storage {
   Storage(Config config, StorageMode storage_mode, PlanInvalidatorPtr invalidator,
           metrics::DatabaseMetricHandles metric_handles = {}, memory::ArenaPool *db_arena_pool = nullptr,
           utils::MemoryTracker *db_embedding_memory_tracker = nullptr,
-          std::function<std::unique_ptr<DatabaseProtector>()> database_protector_factory = nullptr);
+          std::function<std::unique_ptr<DatabaseProtector>()> database_protector_factory = nullptr,
+          // Non-null: shared instead of constructing this storage's own.
+          std::shared_ptr<NameIdMapper> shared_name_id_mapper = nullptr);
 
   Storage(const Storage &) = delete;
   Storage(Storage &&) = delete;
@@ -312,6 +315,22 @@ class Storage {
   bool IsBroken() const noexcept { return broken_.load(std::memory_order_acquire); }
 
   void SetBroken(bool value) noexcept { broken_.store(value, std::memory_order_release); }
+
+#ifdef MG_ENTERPRISE
+  // Durable timestamp that must stay recoverable: retention keeps the newest snapshot at or below it plus its WAL.
+  // Lowered by RegisterBranchForkPin in the mint's engine_lock_ hold; a snapshot's retention pass reads it after its
+  // transaction starts.
+  [[nodiscard]] uint64_t RetentionFloor() const { return retention_floor_.load(std::memory_order_acquire); }
+
+  // Callers must serialize with RegisterBranchForkPin (a value computed without a concurrent fork would overwrite its
+  // lowering); the version store does this under its registry lock.
+  void SetRetentionFloor(uint64_t floor) { retention_floor_.store(floor, std::memory_order_release); }
+
+ protected:
+  std::atomic<uint64_t> retention_floor_{durability::kNoRetentionFloor};
+
+ public:
+#endif
 
   memory::ArenaPool *DbArenaPool() const noexcept { return db_arena_pool_; }
 
@@ -355,6 +374,12 @@ class Storage {
   EdgeTypeId NameToEdgeType(const std::string_view name) const {
     return EdgeTypeId::FromUint(name_id_mapper_->NameToId(name));
   }
+
+#ifdef MG_ENTERPRISE
+  // Lets a branch storage (BranchCore::Build) share this mapper so ids read from main decode in one id space.
+  // NameIdMapper is safe for concurrent NameToId/IdToName from both storages (SkipList + atomic counter).
+  std::shared_ptr<NameIdMapper> GetSharedNameIdMapper() const { return name_id_mapper_; }
+#endif
 
   StorageMode GetStorageMode() const noexcept { return storage_mode_; }
 
@@ -463,7 +488,7 @@ class Storage {
   // Set when durability recovery failed and the storage was brought up empty.
   std::atomic<bool> broken_{false};
 
-  std::unique_ptr<NameIdMapper> name_id_mapper_;
+  std::shared_ptr<NameIdMapper> name_id_mapper_;
   Config config_;
 
   // Transaction engine
@@ -590,6 +615,20 @@ class Accessor {
   /// constructor takes the hold with TakeHold() as its last step.
   Accessor(Storage *storage, std::optional<IsolationLevel> override_isolation_level, LentHold hold);
 
+#ifdef MG_ENTERPRISE
+  // Tag for opening a read-only accessor on an explicit historical Transaction (see InMemoryStorage::HistoricalAccess).
+  static constexpr struct HistoricalAccess {
+  } historical_access;
+
+  // SHARED (READ) guard, not READ_ONLY: coexists with writers and GC, excludes UNIQUE ops (DDL, Clear, SetStorageMode).
+  // `build_transaction` runs after `guard_` is held (member order), so its snapshot cannot race UNIQUE ops.
+  Accessor(HistoricalAccess /* tag */, Storage *storage, std::function<Transaction()> build_transaction,
+           std::optional<std::chrono::milliseconds> timeout = std::nullopt);
+
+  /// A historical borrower; see HistoricalAccess(fork_ts, LentHold). The lender's hold must be a held guard on
+  /// `storage`'s main_lock_. The most-derived constructor takes it with TakeHold() as its last step.
+  Accessor(HistoricalAccess /* tag */, Storage *storage, std::function<Transaction()> build_transaction, LentHold hold);
+#endif
   Accessor(const Accessor &) = delete;
   Accessor &operator=(const Accessor &) = delete;
   Accessor &operator=(Accessor &&other) = delete;
@@ -625,6 +664,16 @@ class Accessor {
   };
 
   using BorrowedAccessor = std::unique_ptr<Accessor, ReturnHold>;
+
+#ifdef MG_ENTERPRISE
+  /// Like ReturnHold, for a lender that is a bare guard rather than an accessor.
+  struct ReturnGuard {
+    utils::ResourceLockGuard *lender;
+    void operator()(Accessor *borrower) const;
+  };
+
+  using GuardBorrowedAccessor = std::unique_ptr<Accessor, ReturnGuard>;
+#endif
 
   /// A second accessor, with a transaction of its own, on this accessor's hold of main_lock_.
   ///
