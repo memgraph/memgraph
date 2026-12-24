@@ -3522,6 +3522,108 @@ TEST_F(InterpreterTest, AnalyzeGraphCountsWhatANestedIndexHolds) {
   }
 }
 
+// A statement that names labels explicitly has to account for every one of them: either it computes (or deletes)
+// that label's statistics, or it reports the name. A label with no index contributes nothing either way, whether
+// the label exists in the graph or not, so silently succeeding on it hides the request from the user.
+// The diagnostic is raised while the query executes, not while it is prepared, so `Prepare` stays a pass-through.
+TEST_F(InterpreterTest, AnalyzeGraphDiagnosesEveryUnmatchedLabel) {
+  // :Indexed has an index and a vertex; :NoIndex has a vertex but no index; :Missing has neither.
+  Interpret("CREATE (:Indexed {id: 1});");
+  Interpret("CREATE (:NoIndex {id: 1});");
+  Interpret("CREATE INDEX ON :Indexed(id);");
+
+  // Returns the diagnostic text, or an empty string when the statement was not rejected. Prepare throwing would
+  // propagate out of here, which is itself a failure: the handler validates after authorization.
+  auto diagnostic = [this](const std::string &query) {
+    auto [stream, qid] = Prepare(query);
+    try {
+      Pull(&stream, {}, qid);
+    } catch (const memgraph::query::QueryRuntimeException &e) {
+      return std::string(e.what());
+    }
+    return std::string{};
+  };
+
+  struct Case {
+    const char *query;
+    std::vector<const char *> names;
+  };
+
+  for (auto const &[query, names] :
+       std::vector<Case>{{"ANALYZE GRAPH ON LABELS :Missing", {"Missing"}},
+                         {"ANALYZE GRAPH ON LABELS :NoIndex", {"NoIndex"}},
+                         {"ANALYZE GRAPH ON LABELS :Indexed, :Missing", {"Missing"}},
+                         // Every unmatched name is reported, not only the first one.
+                         {"ANALYZE GRAPH ON LABELS :Indexed, :Missing, :NoIndex", {"Missing", "NoIndex"}},
+                         {"ANALYZE GRAPH ON LABELS :Missing, :Missing", {"Missing"}},
+                         {"ANALYZE GRAPH ON LABELS :Missing DELETE STATISTICS", {"Missing"}},
+                         {"ANALYZE GRAPH ON LABELS :NoIndex DELETE STATISTICS", {"NoIndex"}},
+                         {"ANALYZE GRAPH ON LABELS :Indexed, :Missing DELETE STATISTICS", {"Missing"}},
+                         {"ANALYZE GRAPH ON LABELS :NoIndex, :Missing DELETE STATISTICS", {"Missing", "NoIndex"}}}) {
+    SCOPED_TRACE(query);
+    auto const message = diagnostic(query);
+    EXPECT_FALSE(message.empty()) << query << " should be rejected instead of silently succeeding";
+    for (auto const *name : names) {
+      EXPECT_NE(message.find(name), std::string::npos)
+          << query << " should name the unmatched label " << name << ", got: " << message;
+    }
+  }
+}
+
+// A list the selector can satisfy keeps computing statistics: `ON LABELS *` never takes the explicit-list path, an
+// indexed label whose index holds no vertices is still matched (count 0, not a diagnostic), and the matched set is
+// the union of the label and label-property index lists.
+TEST_F(InterpreterTest, AnalyzeGraphKeepsWildcardZeroVertexAndMatchedRows) {
+  Interpret("CREATE INDEX ON :Empty;");  // label index, no vertices
+  Interpret("CREATE (:OnlyLabel {id: 1}), (:OnlyProp {p: 1});");
+  Interpret("CREATE INDEX ON :OnlyLabel;");    // label index only
+  Interpret("CREATE INDEX ON :OnlyProp(p);");  // label-property index only
+
+  // ON LABELS * is not an explicit list; it keeps selecting every index.
+  auto const wildcard = Interpret("ANALYZE GRAPH ON LABELS *").GetResults();
+  EXPECT_EQ(wildcard.size(), 3U);
+
+  // An indexed label with no vertices is matched and reports a count-0 row rather than a diagnostic.
+  auto const empty = Interpret("ANALYZE GRAPH ON LABELS :Empty").GetResults();
+  ASSERT_EQ(empty.size(), 1U);
+  EXPECT_EQ(empty[0][0].ValueString(), "Empty");
+  EXPECT_EQ(empty[0][2].ValueInt(), 0);
+
+  // A repeated explicit name still yields one row per (label, properties).
+  auto const duplicated = Interpret("ANALYZE GRAPH ON LABELS :OnlyProp, :OnlyProp").GetResults();
+  ASSERT_EQ(duplicated.size(), 1U);
+  EXPECT_EQ(duplicated[0][0].ValueString(), "OnlyProp");
+
+  // One label lives only in the label-index list, the other only in the label-property list, so both must survive
+  // the filter for this to return two rows.
+  auto const both = Interpret("ANALYZE GRAPH ON LABELS :OnlyLabel, :OnlyProp").GetResults();
+  EXPECT_EQ(both.size(), 2U);
+
+  // DELETE selects the same union, and wildcard DELETE keeps working.
+  EXPECT_EQ(Interpret("ANALYZE GRAPH ON LABELS :OnlyLabel, :OnlyProp DELETE STATISTICS").GetResults().size(), 2U);
+  EXPECT_EQ(Interpret("ANALYZE GRAPH ON LABELS * DELETE STATISTICS").GetResults().size(), 1U);
+}
+
+// A rejected statement must not reach the point where it writes or clears statistics: a label that matched by
+// name must not be mutated when another name in the same list is unmatched. The evidence is the state a later
+// wildcard DELETE reports - statistics are only returned by it when they had been written.
+TEST_F(InterpreterTest, AnalyzeGraphRejectionPerformsNoStatsMutation) {
+  Interpret("CREATE (:Indexed {id: 1});");
+  Interpret("CREATE INDEX ON :Indexed(id);");
+
+  // A rejected CREATE records nothing, so a later wildcard DELETE has nothing to report.
+  EXPECT_THROW(Interpret("ANALYZE GRAPH ON LABELS :Indexed, :Missing"), memgraph::query::QueryRuntimeException);
+  EXPECT_TRUE(Interpret("ANALYZE GRAPH DELETE STATISTICS").GetResults().empty())
+      << "a rejected ANALYZE GRAPH must not write statistics for the labels it did match";
+
+  // Seed statistics, then reject a DELETE that names both the indexed label and a missing one.
+  ASSERT_EQ(Interpret("ANALYZE GRAPH ON LABELS :Indexed").GetResults().size(), 1U);
+  EXPECT_THROW(Interpret("ANALYZE GRAPH ON LABELS :Indexed, :Missing DELETE STATISTICS"),
+               memgraph::query::QueryRuntimeException);
+  EXPECT_EQ(Interpret("ANALYZE GRAPH DELETE STATISTICS").GetResults().size(), 1U)
+      << "a rejected DELETE STATISTICS must not erase statistics for the labels it did match";
+}
+
 TEST_F(InterpreterTest, UncacheableQueryDetachingAnInListTest) {
   using EPV = memgraph::storage::ExternalPropertyValue;
   Interpret("CREATE (:Node {x: 1, list: [1, 2]}), (:Node {x: 3, list: [1, 2]}), (:Node {x: 3, list: [1, 2]})");
