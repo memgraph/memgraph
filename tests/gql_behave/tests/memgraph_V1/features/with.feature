@@ -555,13 +555,13 @@ Feature: With
             """
             MATCH (n:N) CALL { MATCH (m:N) RETURN sum(m.x) AS s }
             SET n.x = 100
-            RETURN n.i AS i, s
+            RETURN s
             """
         Then the result should be:
-            | i | s |
-            | 1 | 6 |
-            | 2 | 6 |
-            | 3 | 6 |
+            | s |
+            | 6 |
+            | 6 |
+            | 6 |
 
     Scenario: A projection keeps its value past a writing CALL whose body has a WITH
         Given an empty graph

@@ -1120,7 +1120,7 @@ TEST_F(TestPlanner, GraphFreeItemsGetNoBarrier) {
       << "UNWIND of collected nodes";
   EXPECT_EQ(
       barriers(QUERY(SINGLE_QUERY(
-          MATCH(PATTERN(NODE("n"))), WITH(FN("coalesce", IDENT("n")), AS("row")), WITH(row_prop_as_c()), create()))),
+          MATCH(PATTERN(NODE("n"))), WITH(FN("head", LIST(IDENT("n"))), AS("row")), WITH(row_prop_as_c()), create()))),
       2)
       << "a node that passed through a function";
   EXPECT_EQ(
