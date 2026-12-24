@@ -3822,3 +3822,62 @@ Feature: Subquery expressions
           | 1 | 1    |
           | 2 | null |
           | 3 | 3    |
+
+  # A WITH in a body ends the body's own names. It never ends an outer one, listed or not.
+  Scenario: A body WITH keeps a list element that anchors a later MATCH
+      Given an empty graph
+      And having executed:
+          """
+          CREATE (:Q {id: 1})-[:R]->(:Z {v: 1}), (:Q {id: 2}), (:Q {id: 3})-[:R]->(:Z {v: 2})
+          """
+      When executing query:
+          """
+          MATCH (q:Q) WHERE any(x IN [q] WHERE EXISTS { MATCH (a:Z) WITH a MATCH (x)-[:R]->() RETURN a }) RETURN q.id AS id
+          """
+      Then the result should be:
+          | id |
+          | 1  |
+          | 3  |
+
+  Scenario: A body WITH keeps a list element that a later WHERE reads
+      Given an empty graph
+      And having executed:
+          """
+          CREATE (:Q {id: 1})-[:R]->(:Z {v: 1}), (:Q {id: 2}), (:Q {id: 3})-[:R]->(:Z {v: 2})
+          """
+      When executing query:
+          """
+          MATCH (q:Q) WHERE any(x IN [2] WHERE EXISTS { MATCH (a:Z) WITH a MATCH (q)-[:R]->(a) WHERE a.v = x RETURN a }) RETURN q.id AS id
+          """
+      Then the result should be:
+          | id |
+          | 3  |
+
+  Scenario: A body WITH keeps an UNWIND value of the outer query
+      Given an empty graph
+      And having executed:
+          """
+          CREATE (:Q {id: 1})-[:R]->(:Z {v: 1}), (:Q {id: 2}), (:Q {id: 3})-[:R]->(:Z {v: 2})
+          """
+      When executing query:
+          """
+          MATCH (q:Q) UNWIND [q] AS x MATCH (q) WHERE EXISTS { MATCH (a:Z) WITH a MATCH (x)-[:R]->() RETURN a } RETURN q.id AS id
+          """
+      Then the result should be:
+          | id |
+          | 1  |
+          | 3  |
+
+  Scenario: A body WITH keeps the outer names for a later MATCH of two patterns
+      Given an empty graph
+      And having executed:
+          """
+          CREATE (:Q {id: 1})-[:R]->(:Z {v: 1}), (:Q {id: 2}), (:Q {id: 3})-[:R]->(:Z {v: 2})
+          """
+      When executing query:
+          """
+          MATCH (q:Q) WHERE any(x IN [q] WHERE EXISTS { MATCH (a:Z) WITH a MATCH (k:Z {v: q.id}) MATCH (x)-[:R]->() RETURN a }) RETURN q.id AS id
+          """
+      Then the result should be:
+          | id |
+          | 1  |

@@ -116,7 +116,7 @@ struct PlanningContext {
   std::unordered_set<Symbol> bound_symbols{};
   /// @brief Symbols imported by an enclosing `CALL (v1, v2, ...) { ... }` / `CALL (*) { ... }`.
   /// These outlive a WITH inside the body, so a later pattern must not re-scan them. `GenWith`
-  /// re-adds them on the non-EXISTS path; the EXISTS branch already keeps every re-scannable type.
+  /// re-adds them outside a subquery expression's body, which keeps all its outer symbols.
   std::unordered_set<Symbol> scoped_call_imports{};
   bool in_subquery_body{false};
 };
@@ -252,7 +252,8 @@ std::unique_ptr<LogicalOperator> GenWith(With &with, std::unique_ptr<LogicalOper
                                          SymbolTable &symbol_table, bool is_write,
                                          std::unordered_set<Symbol> &bound_symbols, AstStorage &storage,
                                          SubqueryContext &subquery_ctx, Expression *commit_frequency,
-                                         bool in_subquery_body, const std::unordered_set<Symbol> &scoped_call_imports);
+                                         bool in_subquery_body, const std::unordered_set<Symbol> &outer_bound_symbols,
+                                         const std::unordered_set<Symbol> &scoped_call_imports);
 
 std::unique_ptr<LogicalOperator> GenUnion(const CypherUnion &cypher_union, std::shared_ptr<LogicalOperator> left_op,
                                           std::shared_ptr<LogicalOperator> right_op, SymbolTable &symbol_table);
@@ -524,6 +525,7 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
                                      subquery_ctx,
                                      nullptr,
                                      context.in_subquery_body,
+                                     outer_bound_symbols,
                                      context.scoped_call_imports);
             // WITH clause advances the command, so reset the flag.
             wrote_since_with = false;
@@ -1294,7 +1296,8 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
       impl::ThrowPlannerBug("Expected to create expansions for every expansion group.");
     }
 
-    return last_op;
+    // Without a second branch no Cartesian is made, so a filter on an outer symbol can still be waiting.
+    return GenFilters(std::move(last_op), bound_symbols, filters, storage, symbol_table);
   }
 
   std::unique_ptr<LogicalOperator> HandleExpansionsWithoutCartesian(
