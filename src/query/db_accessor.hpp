@@ -31,6 +31,14 @@
 #include "utils/logging.hpp"
 #include "utils/pmr/unordered_set.hpp"
 #include "utils/variant_helpers.hpp"
+#ifdef MG_ENTERPRISE
+#include <memory>
+#include <utility>
+
+#include "versioning/branch_index_scan.hpp"
+#include "versioning/branch_of.hpp"
+
+#endif
 
 namespace memgraph::storage {
 enum class PointDistanceCondition : uint8_t;
@@ -119,16 +127,53 @@ class SubgraphVertexAccessor final {
 
 namespace memgraph::query {
 
+#ifdef MG_ENTERPRISE
+// The scan owns its cursor, so the iterator is a trivially-copyable handle; copies share the scan's position.
+template <typename Accessor, typename Row>
+class BranchScanIterator {
+ public:
+  explicit BranchScanIterator(typename versioning::RowScan<Row>::Iterator it) : it_(it) {}
+
+  Accessor operator*() const { return Accessor(*it_); }
+
+  BranchScanIterator &operator++() {
+    ++it_;
+    return *this;
+  }
+
+  bool operator==(const BranchScanIterator &other) const { return it_ == other.it_; }
+
+ private:
+  typename versioning::RowScan<Row>::Iterator it_;
+};
+#endif
+
 class VerticesIterable final {
-  std::variant<storage::VerticesIterable, std::unordered_set<VertexAccessor, std::hash<VertexAccessor>,
-                                                             std::equal_to<void>, utils::Allocator<VertexAccessor>> *>
+#ifdef MG_ENTERPRISE
+  using BranchIterator = BranchScanIterator<VertexAccessor, storage::VertexAccessor>;
+  using BranchScan = versioning::ReopenableScan<storage::VertexAccessor>;
+#endif
+
+  std::variant<storage::VerticesIterable,
+               std::unordered_set<VertexAccessor, std::hash<VertexAccessor>, std::equal_to<void>,
+                                  utils::Allocator<VertexAccessor>> *
+#ifdef MG_ENTERPRISE
+               ,
+               std::shared_ptr<BranchScan>
+#endif
+               >
       iterable_;
 
  public:
   class Iterator final {
     std::variant<storage::VerticesIterable::Iterator,
                  std::unordered_set<VertexAccessor, std::hash<VertexAccessor>, std::equal_to<void>,
-                                    utils::Allocator<VertexAccessor>>::iterator>
+                                    utils::Allocator<VertexAccessor>>::iterator
+#ifdef MG_ENTERPRISE
+                 ,
+                 BranchIterator
+#endif
+                 >
         it_;
 
    public:
@@ -137,6 +182,10 @@ class VerticesIterable final {
     explicit Iterator(std::unordered_set<VertexAccessor, std::hash<VertexAccessor>, std::equal_to<void>,
                                          utils::Allocator<VertexAccessor>>::iterator it)
         : it_(it) {}
+
+#ifdef MG_ENTERPRISE
+    explicit Iterator(BranchIterator it) : it_(std::move(it)) {}
+#endif
 
     VertexAccessor operator*() const {
       return std::visit([](auto &it_) { return VertexAccessor(*it_); }, it_);
@@ -152,21 +201,54 @@ class VerticesIterable final {
     bool operator!=(const Iterator &other) const { return !(other == *this); }
   };
 
+#ifdef MG_ENTERPRISE
+  static_assert(
+      sizeof(Iterator) ==
+          sizeof(std::variant<storage::VerticesIterable::Iterator,
+                              std::unordered_set<VertexAccessor, std::hash<VertexAccessor>, std::equal_to<void>,
+                                                 utils::Allocator<VertexAccessor>>::iterator>),
+      "the branch alternative must not grow main's iterator");
+#endif
+
   explicit VerticesIterable(storage::VerticesIterable iterable) : iterable_(std::move(iterable)) {}
 
   explicit VerticesIterable(std::unordered_set<VertexAccessor, std::hash<VertexAccessor>, std::equal_to<void>,
                                                utils::Allocator<VertexAccessor>> *vertices)
       : iterable_(vertices) {}
 
+#ifdef MG_ENTERPRISE
+  explicit VerticesIterable(std::shared_ptr<BranchScan> scan) : iterable_(std::move(scan)) {}
+
+  // main at the fork merged with the branch storage; `ctx` must outlive the iterable.
+  static VerticesIterable OfBranch(versioning::BranchContext &ctx, storage::View view);
+
+  // Index scans on a branch; semantics as versioning::ScanBranchVertices (branch_index_scan.hpp).
+  static VerticesIterable OfBranch(versioning::BranchContext &ctx, storage::View view, storage::LabelId label);
+  static VerticesIterable OfBranch(versioning::BranchContext &ctx, storage::View view, storage::LabelId label,
+                                   std::span<storage::PropertyPath const> properties,
+                                   std::span<storage::PropertyValueRange const> property_ranges,
+                                   storage::IndexOrder order);
+  static VerticesIterable OfBranch(versioning::BranchContext &ctx, storage::View view, storage::PropertyId property);
+  static VerticesIterable OfBranch(versioning::BranchContext &ctx, storage::View view, storage::PropertyId property,
+                                   std::optional<utils::Bound<storage::PropertyValue>> const &lower,
+                                   std::optional<utils::Bound<storage::PropertyValue>> const &upper);
+  static VerticesIterable OfBranch(versioning::BranchContext &ctx, storage::View view, storage::PropertyId property,
+                                   storage::PropertyValueRange const &range);
+#endif
+
   Iterator begin() {
     return std::visit(
-        memgraph::utils::Overloaded{[](storage::VerticesIterable &iterable_) { return Iterator(iterable_.begin()); },
-                                    [](std::unordered_set<VertexAccessor,
-                                                          std::hash<VertexAccessor>,
-                                                          std::equal_to<void>,
-                                                          utils::Allocator<VertexAccessor>> *iterable_) {
-                                      return Iterator(iterable_->begin());
-                                    }},
+        memgraph::utils::Overloaded{
+            [](storage::VerticesIterable &iterable_) { return Iterator(iterable_.begin()); },
+            [](std::unordered_set<VertexAccessor,
+                                  std::hash<VertexAccessor>,
+                                  std::equal_to<void>,
+                                  utils::Allocator<VertexAccessor>> *iterable_) { return Iterator(iterable_->begin()); }
+#ifdef MG_ENTERPRISE
+            ,
+            [](std::shared_ptr<BranchScan> &scan) { return Iterator(BranchIterator(scan->begin())); }
+#endif
+        },
         iterable_);
   }
 
@@ -177,7 +259,12 @@ class VerticesIterable final {
             [](std::unordered_set<VertexAccessor,
                                   std::hash<VertexAccessor>,
                                   std::equal_to<void>,
-                                  utils::Allocator<VertexAccessor>> *iterable_) { return Iterator(iterable_->end()); }},
+                                  utils::Allocator<VertexAccessor>> *iterable_) { return Iterator(iterable_->end()); }
+#ifdef MG_ENTERPRISE
+            ,
+            [](std::shared_ptr<BranchScan> &scan) { return Iterator(BranchIterator(scan->end())); }
+#endif
+        },
         iterable_);
   }
 };
@@ -301,15 +388,31 @@ class EdgesChunkedIterable {
 };
 
 class EdgesIterable final {
-  std::variant<storage::EdgesIterable, std::unordered_set<EdgeAccessor, std::hash<EdgeAccessor>, std::equal_to<void>,
-                                                          utils::Allocator<EdgeAccessor>> *>
+#ifdef MG_ENTERPRISE
+  using BranchIterator = BranchScanIterator<EdgeAccessor, storage::EdgeAccessor>;
+  using BranchScan = versioning::ReopenableScan<storage::EdgeAccessor>;
+#endif
+
+  std::variant<
+      storage::EdgesIterable,
+      std::unordered_set<EdgeAccessor, std::hash<EdgeAccessor>, std::equal_to<void>, utils::Allocator<EdgeAccessor>> *
+#ifdef MG_ENTERPRISE
+      ,
+      std::shared_ptr<BranchScan>
+#endif
+      >
       iterable_;
 
  public:
   class Iterator final {
     std::variant<storage::EdgesIterable::Iterator,
                  std::unordered_set<EdgeAccessor, std::hash<EdgeAccessor>, std::equal_to<void>,
-                                    utils::Allocator<EdgeAccessor>>::iterator>
+                                    utils::Allocator<EdgeAccessor>>::iterator
+#ifdef MG_ENTERPRISE
+                 ,
+                 BranchIterator
+#endif
+                 >
         it_;
 
    public:
@@ -318,6 +421,10 @@ class EdgesIterable final {
     explicit Iterator(std::unordered_set<EdgeAccessor, std::hash<EdgeAccessor>, std::equal_to<void>,
                                          utils::Allocator<EdgeAccessor>>::iterator it)
         : it_(it) {}
+
+#ifdef MG_ENTERPRISE
+    explicit Iterator(BranchIterator it) : it_(std::move(it)) {}
+#endif
 
     EdgeAccessor operator*() const {
       return std::visit([](auto &it_) { return EdgeAccessor(*it_); }, it_);
@@ -333,11 +440,31 @@ class EdgesIterable final {
     bool operator!=(const Iterator &other) const { return !(other == *this); }
   };
 
+#ifdef MG_ENTERPRISE
+  static_assert(sizeof(Iterator) ==
+                    sizeof(std::variant<storage::EdgesIterable::Iterator,
+                                        std::unordered_set<EdgeAccessor, std::hash<EdgeAccessor>, std::equal_to<void>,
+                                                           utils::Allocator<EdgeAccessor>>::iterator>),
+                "the branch alternative must not grow main's iterator");
+#endif
+
   explicit EdgesIterable(storage::EdgesIterable iterable) : iterable_(std::move(iterable)) {}
 
   explicit EdgesIterable(std::unordered_set<EdgeAccessor, std::hash<EdgeAccessor>, std::equal_to<void>,
                                             utils::Allocator<EdgeAccessor>> *edges)
       : iterable_(edges) {}
+
+#ifdef MG_ENTERPRISE
+  explicit EdgesIterable(std::shared_ptr<BranchScan> scan) : iterable_(std::move(scan)) {}
+
+  // Edge index scans on a branch; semantics as versioning::ScanBranchEdges (branch_index_scan.hpp). `ctx` must outlive
+  // the iterable.
+  static EdgesIterable OfBranch(versioning::BranchContext &ctx, storage::View view, storage::EdgeTypeId edge_type);
+  static EdgesIterable OfBranch(versioning::BranchContext &ctx, storage::View view, storage::EdgeTypeId edge_type,
+                                storage::PropertyId property, storage::PropertyValueRange const &range);
+  static EdgesIterable OfBranch(versioning::BranchContext &ctx, storage::View view, storage::PropertyId property,
+                                storage::PropertyValueRange const &range);
+#endif
 
   Iterator begin() {
     return std::visit(
@@ -346,7 +473,12 @@ class EdgesIterable final {
             [](std::unordered_set<EdgeAccessor,
                                   std::hash<EdgeAccessor>,
                                   std::equal_to<void>,
-                                  utils::Allocator<EdgeAccessor>> *iterable_) { return Iterator(iterable_->begin()); }},
+                                  utils::Allocator<EdgeAccessor>> *iterable_) { return Iterator(iterable_->begin()); }
+#ifdef MG_ENTERPRISE
+            ,
+            [](std::shared_ptr<BranchScan> &scan) { return Iterator(BranchIterator(scan->begin())); }
+#endif
+        },
         iterable_);
   }
 
@@ -357,7 +489,12 @@ class EdgesIterable final {
             [](std::unordered_set<EdgeAccessor,
                                   std::hash<EdgeAccessor>,
                                   std::equal_to<void>,
-                                  utils::Allocator<EdgeAccessor>> *iterable_) { return Iterator(iterable_->end()); }},
+                                  utils::Allocator<EdgeAccessor>> *iterable_) { return Iterator(iterable_->end()); }
+#ifdef MG_ENTERPRISE
+            ,
+            [](std::shared_ptr<BranchScan> &scan) { return Iterator(BranchIterator(scan->end())); }
+#endif
+        },
         iterable_);
   }
 };
@@ -389,9 +526,45 @@ class VerticesChunkCollection final {
 
 class DbAccessor final {
   storage::Storage::Accessor *accessor_;
+#ifdef MG_ENTERPRISE
+  // Non-null iff this belongs to a branch's transaction, where `accessor_` is the branch-storage accessor.
+  versioning::BranchContext *branch_ctx_{nullptr};
+
+  using NameView = decltype(std::declval<const storage::Storage &>().name_view());
+
+  // The owning database's name, which RENAME DATABASE keeps live on main; the branch storage's own name only labels
+  // its logs and never matches the name auth grants are keyed on.
+  std::string BranchDatabaseName() const;
+  NameView BranchDatabaseNameView() const;
+
+  // Branch reads (db_accessor.cpp), reached only when OnBranch(): main at the fork merged with the branch
+  // storage.
+  std::optional<VertexAccessor> BranchFindVertex(storage::Gid gid, storage::View view);
+  std::optional<EdgeAccessor> BranchFindEdge(storage::Gid gid, storage::View view);
+  std::optional<EdgeAccessor> BranchFindEdge(storage::Gid edge_gid, storage::Gid from_vertex_gid, storage::View view);
+#endif
+
+  // On a branch, schema listings are main's (the branch storage has no TTL or descriptions): MVCC index kinds as of the
+  // fork; text, point and vector indexes, TTL and descriptions as main has them now. A branch has no constraints.
+  storage::Storage::Accessor &SchemaAccessor() const;
 
  public:
-  explicit DbAccessor(storage::Storage::Accessor *accessor) : accessor_(accessor) {}
+  explicit DbAccessor(storage::Storage::Accessor *accessor)
+      : accessor_(accessor)
+#ifdef MG_ENTERPRISE
+        ,
+        branch_ctx_(versioning::BranchOf(*accessor->GetTransaction()))
+#endif
+  {
+  }
+
+#ifdef MG_ENTERPRISE
+  versioning::BranchContext *branch_context() const { return branch_ctx_; }
+
+  bool OnBranch() const { return branch_ctx_ != nullptr; }
+#else
+  constexpr bool OnBranch() const { return false; }
+#endif
 
   void EnableDeltaChainCache() { accessor_->GetTransaction()->EnableDeltaChainCache(); }
 
@@ -404,18 +577,30 @@ class DbAccessor final {
   auto type() const { return accessor_->type(); }
 
   std::optional<VertexAccessor> FindVertex(storage::Gid gid, storage::View view) {
+#ifdef MG_ENTERPRISE
+    if (OnBranch()) [[unlikely]]
+      return BranchFindVertex(gid, view);
+#endif
     auto maybe_vertex = accessor_->FindVertex(gid, view);
     if (maybe_vertex) return VertexAccessor(*maybe_vertex);
     return std::nullopt;
   }
 
   std::optional<EdgeAccessor> FindEdge(storage::Gid gid, storage::View view) {
+#ifdef MG_ENTERPRISE
+    if (OnBranch()) [[unlikely]]
+      return BranchFindEdge(gid, view);
+#endif
     auto maybe_edge = accessor_->FindEdge(gid, view);
     if (maybe_edge) return EdgeAccessor(*maybe_edge);
     return std::nullopt;
   }
 
   std::optional<EdgeAccessor> FindEdge(storage::Gid edge_gid, storage::Gid from_vertex_gid, storage::View view) {
+#ifdef MG_ENTERPRISE
+    if (OnBranch()) [[unlikely]]
+      return BranchFindEdge(edge_gid, from_vertex_gid, view);
+#endif
     auto maybe_edge = accessor_->FindEdge(edge_gid, from_vertex_gid, view);
     if (maybe_edge) return EdgeAccessor(*maybe_edge);
     return std::nullopt;
@@ -437,9 +622,19 @@ class DbAccessor final {
 
   bool TransactionHasSerializationError() const { return accessor_->TransactionHasSerializationError(); }
 
-  VerticesIterable Vertices(storage::View view) { return VerticesIterable(accessor_->Vertices(view)); }
+  VerticesIterable Vertices(storage::View view) {
+#ifdef MG_ENTERPRISE
+    if (OnBranch()) [[unlikely]]
+      return VerticesIterable::OfBranch(*branch_ctx_, view);
+#endif
+    return VerticesIterable(accessor_->Vertices(view));
+  }
 
   VerticesIterable Vertices(storage::View view, storage::LabelId label) {
+#ifdef MG_ENTERPRISE
+    if (OnBranch()) [[unlikely]]
+      return VerticesIterable::OfBranch(*branch_ctx_, view, label);
+#endif
     return VerticesIterable(accessor_->Vertices(label, view));
   }
 
@@ -447,10 +642,18 @@ class DbAccessor final {
                             std::span<storage::PropertyPath const> properties,
                             std::span<storage::PropertyValueRange const> property_ranges,
                             storage::IndexOrder order = storage::IndexOrder::ASC) {
+#ifdef MG_ENTERPRISE
+    if (OnBranch()) [[unlikely]]
+      return VerticesIterable::OfBranch(*branch_ctx_, view, label, properties, property_ranges, order);
+#endif
     return VerticesIterable(accessor_->Vertices(label, properties, property_ranges, view, order));
   }
 
   VerticesIterable Vertices(storage::View view, storage::PropertyId property) {
+#ifdef MG_ENTERPRISE
+    if (OnBranch()) [[unlikely]]
+      return VerticesIterable::OfBranch(*branch_ctx_, view, property);
+#endif
     return VerticesIterable(accessor_->Vertices(property, view));
   }
 
@@ -461,11 +664,19 @@ class DbAccessor final {
   VerticesIterable Vertices(storage::View view, storage::PropertyId property,
                             std::optional<utils::Bound<storage::PropertyValue>> const &lower,
                             std::optional<utils::Bound<storage::PropertyValue>> const &upper) {
+#ifdef MG_ENTERPRISE
+    if (OnBranch()) [[unlikely]]
+      return VerticesIterable::OfBranch(*branch_ctx_, view, property, lower, upper);
+#endif
     return VerticesIterable(accessor_->Vertices(property, lower, upper, view));
   }
 
   VerticesIterable Vertices(storage::View view, storage::PropertyId property,
                             storage::PropertyValueRange const &range) {
+#ifdef MG_ENTERPRISE
+    if (OnBranch()) [[unlikely]]
+      return VerticesIterable::OfBranch(*branch_ctx_, view, property, range);
+#endif
     return VerticesIterable(accessor_->Vertices(property, range, view));
   }
 
@@ -533,23 +744,43 @@ class DbAccessor final {
       -> PointIterable;
 
   EdgesIterable Edges(storage::View view, storage::EdgeTypeId edge_type) {
+#ifdef MG_ENTERPRISE
+    if (OnBranch()) [[unlikely]]
+      return EdgesIterable::OfBranch(*branch_ctx_, view, edge_type);
+#endif
     return EdgesIterable(accessor_->Edges(edge_type, view));
   }
 
   EdgesIterable Edges(storage::View view, storage::EdgeTypeId edge_type, storage::PropertyId property) {
+#ifdef MG_ENTERPRISE
+    if (OnBranch()) [[unlikely]]
+      return EdgesIterable::OfBranch(*branch_ctx_, view, edge_type, property, storage::PropertyValueRange::IsNotNull());
+#endif
     return EdgesIterable(accessor_->Edges(edge_type, property, view));
   }
 
   EdgesIterable Edges(storage::View view, storage::PropertyId property) {
+#ifdef MG_ENTERPRISE
+    if (OnBranch()) [[unlikely]]
+      return EdgesIterable::OfBranch(*branch_ctx_, view, property, storage::PropertyValueRange::IsNotNull());
+#endif
     return EdgesIterable(accessor_->Edges(property, view));
   }
 
   EdgesIterable Edges(storage::View view, storage::EdgeTypeId edge_type, storage::PropertyId property,
                       storage::PropertyValueRange const &range) {
+#ifdef MG_ENTERPRISE
+    if (OnBranch()) [[unlikely]]
+      return EdgesIterable::OfBranch(*branch_ctx_, view, edge_type, property, range);
+#endif
     return EdgesIterable(accessor_->Edges(edge_type, property, range, view));
   }
 
   EdgesIterable Edges(storage::View view, storage::PropertyId property, storage::PropertyValueRange const &range) {
+#ifdef MG_ENTERPRISE
+    if (OnBranch()) [[unlikely]]
+      return EdgesIterable::OfBranch(*branch_ctx_, view, property, range);
+#endif
     return EdgesIterable(accessor_->Edges(property, range, view));
   }
 
@@ -690,9 +921,21 @@ class DbAccessor final {
 
   const std::string &EdgeTypeToName(storage::EdgeTypeId type) const { return accessor_->EdgeTypeToName(type); }
 
-  std::string DatabaseName() const { return accessor_->id(); }
+  std::string DatabaseName() const {
+#ifdef MG_ENTERPRISE
+    if (OnBranch()) [[unlikely]]
+      return BranchDatabaseName();
+#endif
+    return accessor_->id();
+  }
 
-  auto DatabaseNameView() const { return accessor_->id_view(); }
+  auto DatabaseNameView() const {
+#ifdef MG_ENTERPRISE
+    if (OnBranch()) [[unlikely]]
+      return BranchDatabaseNameView();
+#endif
+    return accessor_->id_view();
+  }
 
   void AdvanceCommand() { accessor_->AdvanceCommand(); }
 
@@ -881,7 +1124,7 @@ class DbAccessor final {
     return accessor_->ApproximateEdgeCount(property, lower, upper);
   }
 
-  storage::IndicesInfo ListAllIndices() const { return accessor_->ListAllIndices(); }
+  storage::IndicesInfo ListAllIndices() const { return SchemaAccessor().ListAllIndices(); }
 
   storage::ConstraintsInfo ListAllConstraints() const { return accessor_->ListAllConstraints(); }
 
@@ -889,9 +1132,9 @@ class DbAccessor final {
 
   void DropAllConstraints() { accessor_->DropAllConstraints(); }
 
-  std::string id() const { return accessor_->id(); }
+  std::string id() const { return DatabaseName(); }
 
-  auto id_view() const { return accessor_->id_view(); }
+  auto id_view() const { return DatabaseNameView(); }
 
   std::expected<void, storage::StorageIndexDefinitionError> CreateIndex(
       storage::LabelId label, storage::CheckCancelFunction cancel_check = storage::neverCancel) {
@@ -1063,7 +1306,7 @@ class DbAccessor final {
   bool DeleteLabelDescription(std::span<std::string const> labels) { return accessor_->DeleteLabelDescription(labels); }
 
   std::optional<std::string> GetLabelDescription(std::span<std::string const> labels) const {
-    return accessor_->GetLabelDescription(labels);
+    return SchemaAccessor().GetLabelDescription(labels);
   }
 
   void SetEdgeTypeDescription(std::string_view name, std::string_view desc) {
@@ -1073,7 +1316,7 @@ class DbAccessor final {
   bool DeleteEdgeTypeDescription(std::string_view name) { return accessor_->DeleteEdgeTypeDescription(name); }
 
   std::optional<std::string> GetEdgeTypeDescription(std::string_view name) const {
-    return accessor_->GetEdgeTypeDescription(name);
+    return SchemaAccessor().GetEdgeTypeDescription(name);
   }
 
   void SetLabelPropertyDescription(std::span<std::string const> label_qualifier, std::string_view prop_name,
@@ -1087,7 +1330,7 @@ class DbAccessor final {
 
   std::optional<std::string> GetLabelPropertyDescription(std::span<std::string const> label_qualifier,
                                                          std::string_view prop_name) const {
-    return accessor_->GetLabelPropertyDescription(label_qualifier, prop_name);
+    return SchemaAccessor().GetLabelPropertyDescription(label_qualifier, prop_name);
   }
 
   void SetEdgeTypePropertyDescription(std::string_view edge_type_name, std::string_view prop_name,
@@ -1101,7 +1344,7 @@ class DbAccessor final {
 
   std::optional<std::string> GetEdgeTypePropertyDescription(std::string_view edge_type_name,
                                                             std::string_view prop_name) const {
-    return accessor_->GetEdgeTypePropertyDescription(edge_type_name, prop_name);
+    return SchemaAccessor().GetEdgeTypePropertyDescription(edge_type_name, prop_name);
   }
 
   void SetPropertyDescription(std::string_view prop_name, std::string_view desc) {
@@ -1111,7 +1354,7 @@ class DbAccessor final {
   bool DeletePropertyDescription(std::string_view prop_name) { return accessor_->DeletePropertyDescription(prop_name); }
 
   std::optional<std::string> GetPropertyDescription(std::string_view prop_name) const {
-    return accessor_->GetPropertyDescription(prop_name);
+    return SchemaAccessor().GetPropertyDescription(prop_name);
   }
 
   void SetPropertyValueDescription(std::string_view prop_name, storage::ExternalPropertyValue const &value,
@@ -1125,7 +1368,7 @@ class DbAccessor final {
 
   std::optional<std::string> GetPropertyValueDescription(std::string_view prop_name,
                                                          storage::ExternalPropertyValue const &value) const {
-    return accessor_->GetPropertyValueDescription(prop_name, value);
+    return SchemaAccessor().GetPropertyValueDescription(prop_name, value);
   }
 
   void SetEdgeTypePatternDescription(std::span<std::string const> from_labels, std::string_view edge_type_name,
@@ -1141,7 +1384,7 @@ class DbAccessor final {
   std::optional<std::string> GetEdgeTypePatternDescription(std::span<std::string const> from_labels,
                                                            std::string_view edge_type_name,
                                                            std::span<std::string const> to_labels) const {
-    return accessor_->GetEdgeTypePatternDescription(from_labels, edge_type_name, to_labels);
+    return SchemaAccessor().GetEdgeTypePatternDescription(from_labels, edge_type_name, to_labels);
   }
 
   void SetEdgeTypePatternPropertyDescription(std::span<std::string const> from_labels, std::string_view edge_type_name,
@@ -1160,16 +1403,16 @@ class DbAccessor final {
                                                                    std::string_view edge_type_name,
                                                                    std::span<std::string const> to_labels,
                                                                    std::string_view prop_name) const {
-    return accessor_->GetEdgeTypePatternPropertyDescription(from_labels, edge_type_name, to_labels, prop_name);
+    return SchemaAccessor().GetEdgeTypePatternPropertyDescription(from_labels, edge_type_name, to_labels, prop_name);
   }
 
   void SetDatabaseDescription(std::string_view desc) { accessor_->SetDatabaseDescription(desc); }
 
   bool DeleteDatabaseDescription() { return accessor_->DeleteDatabaseDescription(); }
 
-  std::optional<std::string> GetDatabaseDescription() const { return accessor_->GetDatabaseDescription(); }
+  std::optional<std::string> GetDatabaseDescription() const { return SchemaAccessor().GetDatabaseDescription(); }
 
-  std::vector<storage::DescriptionEntry> GetAllDescriptions() const { return accessor_->GetAllDescriptions(); }
+  std::vector<storage::DescriptionEntry> GetAllDescriptions() const { return SchemaAccessor().GetAllDescriptions(); }
 
   auto GetStorageAccessor() const -> storage::Storage::Accessor * { return accessor_; }
 
@@ -1185,7 +1428,7 @@ class DbAccessor final {
 
   void StopTtl() { accessor_->StopTtl(); }
 
-  storage::ttl::TtlInfo GetTtlConfig() const { return accessor_->GetTtlConfig(); }
+  storage::ttl::TtlInfo GetTtlConfig() const { return SchemaAccessor().GetTtlConfig(); }
 #endif
 };
 

@@ -17,6 +17,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <string>
@@ -508,6 +509,70 @@ TEST_F(VersioningHistoricalAccessTest, ScanHintFromEarlierGcRunsDoesNotSkipALate
   Mem()->ReleaseForkPin(pin_b);
   Gc(*storage);
   EXPECT_EQ(0, Unreleased());
+}
+
+// A borrowed (LentHold) reader finishes its id exactly once, on abort.
+TEST_F(VersioningHistoricalAccessTest, LentHoldReaderAbortFinishesItsReaderId) {
+  const auto prop = storage->NameToProperty("p");
+  const auto gid = CommitNewVertex(*storage, prop, 1);
+  const uint64_t pin_a = Mem()->RegisterForkPin();
+  CommitSetProp(*storage, gid, prop, 2);
+  const uint64_t pin_b = Mem()->RegisterForkPin();
+  CommitSetProp(*storage, gid, prop, 3);
+  {
+    auto guard = ms::AcquireGuardOrThrow(storage.get(), ms::StorageAccessType::READ, std::nullopt);
+    auto reader = Mem()->HistoricalAccess(pin_b, ms::LentHold{guard});
+    ASSERT_TRUE(reader.has_value());
+    EXPECT_EQ(ReadProp(**reader, gid, prop), Val(2));
+    (*reader)->Abort();
+  }
+  Mem()->ReleaseForkPin(pin_a);
+  Gc(*storage);
+  EXPECT_EQ(1, Unreleased()) << "the borrowed reader's id still holds the free back";
+  Mem()->ReleaseForkPin(pin_b);
+  Gc(*storage);
+  EXPECT_EQ(0, Unreleased());
+}
+
+// A refused open (analytical mode) on either overload finishes its pin reference and reader id: afterwards GC frees
+// all.
+TEST_F(VersioningHistoricalAccessTest, RefusedOpenOnBothOverloadsLeavesNoPinOrReaderId) {
+  auto const dir = std::filesystem::temp_directory_path() / "MG_test_versioning_historical_refused_open";
+  std::filesystem::remove_all(dir);
+  InitStorage(std::chrono::seconds(3600), false, dir);
+
+  struct RemoveDir {
+    std::filesystem::path path;
+
+    ~RemoveDir() { std::filesystem::remove_all(path); }
+  } const cleanup{dir};
+
+  const auto prop = storage->NameToProperty("p");
+  const auto gid = CommitNewVertex(*storage, prop, 1);
+  const uint64_t pin_a = Mem()->RegisterForkPin();
+  CommitSetProp(*storage, gid, prop, 2);
+  const uint64_t pin_b = Mem()->RegisterForkPin();
+  CommitSetProp(*storage, gid, prop, 3);
+
+  Mem()->SetStorageMode(ms::StorageMode::IN_MEMORY_ANALYTICAL);
+  {
+    auto result = Mem()->HistoricalAccess(pin_b);
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error(), ms::InMemoryStorage::HistoricalAccessError::StorageModeNotTransactional);
+  }
+  {
+    auto guard = ms::AcquireGuardOrThrow(storage.get(), ms::StorageAccessType::READ, std::nullopt);
+    auto result = Mem()->HistoricalAccess(pin_b, ms::LentHold{guard});
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error(), ms::InMemoryStorage::HistoricalAccessError::StorageModeNotTransactional);
+    EXPECT_TRUE(guard.owns_lock());
+  }
+  Mem()->SetStorageMode(ms::StorageMode::IN_MEMORY_TRANSACTIONAL);
+
+  Mem()->ReleaseForkPin(pin_a);
+  Mem()->ReleaseForkPin(pin_b);
+  Gc(*storage);
+  EXPECT_EQ(0, Unreleased()) << "a refused open left a pin reference or reader id unfinished";
 }
 
 // An open that fails (unpinned fork_ts, or the shared lock timing out after the self-pin) leaves no reference: the

@@ -987,6 +987,12 @@ add_unit_test(storage_v2_index_arming
 )
 
 if (MG_ENTERPRISE)
+add_unit_test(storage_v2_property_store_explicit_null
+    SOURCES storage_v2_property_store_explicit_null.cpp
+    LINK_TARGETS mg::storage
+    CUSTOM_MAIN
+)
+
 add_unit_test(versioning_historical_access
     SOURCES versioning_historical_access.cpp
     LINK_TARGETS mg::storage storage_test_utils
@@ -1022,9 +1028,119 @@ add_unit_test(versioning_ledger
     LINK_TARGETS mg::versioning
 )
 
+add_unit_test(versioning_durability_restart
+    SOURCES versioning_durability_restart.cpp
+    LINK_TARGETS mg::versioning mg::storage mg-dbms
+)
+
 add_unit_test(versioning_version_store
     SOURCES versioning_version_store.cpp
     LINK_TARGETS mg::versioning mg::storage
+)
+
+add_unit_test(versioning_overlay_state
+    SOURCES versioning_overlay_state.cpp
+    LINK_TARGETS mg::versioning mg::storage
+)
+
+add_unit_test(versioning_overlay_delete
+    SOURCES versioning_overlay_delete.cpp
+    LINK_TARGETS mg::versioning mg::storage
+)
+
+add_unit_test(versioning_edge_overlay_index
+    SOURCES versioning_edge_overlay_index.cpp
+    LINK_TARGETS mg::versioning mg::storage
+)
+
+add_unit_test(versioning_overlay_index
+    SOURCES versioning_overlay_index.cpp
+    LINK_TARGETS mg::versioning mg::storage
+)
+
+add_unit_test(versioning_branch_change_filter
+    SOURCES versioning_branch_change_filter.cpp
+    LINK_TARGETS mg::versioning
+)
+
+add_unit_test(versioning_branch_engine
+    SOURCES versioning_branch_engine.cpp
+    LINK_TARGETS mg::versioning mg::storage mg-memory-utils
+)
+
+add_unit_test(versioning_branch_recovery
+    SOURCES versioning_branch_recovery.cpp
+    LINK_TARGETS mg::versioning mg::storage mg-dbms
+)
+
+add_unit_test(versioning_crash_recovery
+    SOURCES versioning_crash_recovery.cpp
+    LINK_TARGETS mg::versioning mg::storage mg-dbms
+)
+
+add_unit_test(versioning_recovery_equivalence
+    SOURCES versioning_recovery_equivalence.cpp
+    LINK_TARGETS mg::versioning mg::storage mg-dbms
+)
+
+add_unit_test(versioning_session
+    SOURCES versioning_session.cpp ${CMAKE_SOURCE_DIR}/src/glue/communication.cpp
+    LINK_TARGETS mg-communication mg-query mg-glue mg::versioning
+)
+
+add_unit_test(versioning_read
+    SOURCES versioning_read.cpp ${CMAKE_SOURCE_DIR}/src/glue/communication.cpp
+    LINK_TARGETS mg-communication mg-query mg-glue mg::versioning
+)
+
+add_unit_test(versioning_write
+    SOURCES versioning_write.cpp ${CMAKE_SOURCE_DIR}/src/glue/communication.cpp
+    LINK_TARGETS mg-communication mg-query mg-glue mg::versioning
+)
+
+add_unit_test(versioning_index
+    SOURCES versioning_index.cpp ${CMAKE_SOURCE_DIR}/src/glue/communication.cpp
+    LINK_TARGETS mg-communication mg-query mg-glue mg-flags mg::versioning
+)
+
+add_unit_test(versioning_refusals
+    SOURCES versioning_refusals.cpp ${CMAKE_SOURCE_DIR}/src/glue/communication.cpp
+    LINK_TARGETS mg-communication mg-query mg-glue mg::versioning
+)
+
+add_unit_test(versioning_mgmt
+    SOURCES versioning_mgmt.cpp ${CMAKE_SOURCE_DIR}/src/glue/communication.cpp
+    LINK_TARGETS mg-communication mg-query mg-glue mg::versioning
+)
+
+add_unit_test(versioning_use
+    SOURCES versioning_use.cpp ${CMAKE_SOURCE_DIR}/src/glue/communication.cpp
+    LINK_TARGETS mg-communication mg-query mg-glue mg::versioning
+)
+
+add_unit_test(versioning_using
+    SOURCES versioning_using.cpp ${CMAKE_SOURCE_DIR}/src/glue/communication.cpp
+    LINK_TARGETS mg-communication mg-query mg-glue mg::versioning
+)
+
+add_unit_test(versioning_info
+    SOURCES versioning_info.cpp ${CMAKE_SOURCE_DIR}/src/glue/communication.cpp
+    LINK_TARGETS mg-communication mg-query mg-glue mg::versioning
+)
+
+add_unit_test(versioning_dump
+    SOURCES versioning_dump.cpp ${CMAKE_SOURCE_DIR}/src/glue/communication.cpp
+    LINK_TARGETS mg-communication mg-query mg-glue mg::versioning
+)
+
+add_unit_test(versioning_mgp
+    SOURCES versioning_mgp.cpp ${CMAKE_SOURCE_DIR}/src/glue/communication.cpp
+    LINK_TARGETS mg-communication mg-query mg-glue mg::versioning
+)
+
+add_unit_test(versioning_stress
+    SOURCES versioning_stress.cpp ${CMAKE_SOURCE_DIR}/src/glue/communication.cpp
+    LINK_TARGETS mg-communication mg-query mg-glue mg::versioning
 )
 endif ()
 

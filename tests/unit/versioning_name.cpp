@@ -17,7 +17,9 @@
 
 #include "versioning/branch_info.hpp"
 
+using memgraph::versioning::SplitDatabaseBranch;
 using memgraph::versioning::ValidateBranchName;
+using memgraph::versioning::ValidateDatabaseName;
 
 namespace {
 constexpr std::string_view kInvalidMsg = "Invalid branch name";
@@ -65,4 +67,24 @@ TEST(VersioningName, ValidNamesAreAccepted) {
                                        std::string_view{longest}}) {
     EXPECT_TRUE(ValidateBranchName(input).has_value()) << "input '" << input << "'";
   }
+}
+
+TEST(VersioningName, DatabaseBranchSplitsAtTheSeparator) {
+  const auto split = [](std::string_view value) {
+    const auto parts = SplitDatabaseBranch(value);
+    EXPECT_TRUE(parts.has_value()) << value;
+    if (!parts) return std::pair<std::string, std::string>{};
+    return std::pair{std::string{parts->database}, parts->branch ? std::string{*parts->branch} : "<none>"};
+  };
+  EXPECT_EQ(split("db"), (std::pair<std::string, std::string>{"db", "<none>"}));
+  EXPECT_EQ(split("db@b"), (std::pair<std::string, std::string>{"db", "b"}));
+  EXPECT_EQ(split("db@main"), (std::pair<std::string, std::string>{"db", "main"}));
+  for (const std::string_view bad : {"db@", "@b", "@", "a@b@c", "@@"}) {
+    EXPECT_FALSE(SplitDatabaseBranch(bad).has_value()) << bad;
+  }
+}
+
+TEST(VersioningName, DatabaseNameReservesTheSeparatorOnlyWithVersioningOn) {
+  EXPECT_FALSE(ValidateDatabaseName("a@b", true).has_value());
+  EXPECT_TRUE(ValidateDatabaseName("a@b", false).has_value());
 }

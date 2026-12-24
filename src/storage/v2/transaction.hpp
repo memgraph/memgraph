@@ -30,6 +30,13 @@
 #ifdef MG_ENTERPRISE
 #include "storage/v2/exceptions.hpp"
 #endif
+
+#ifdef MG_ENTERPRISE
+namespace memgraph::versioning {
+class BranchContext;
+}  // namespace memgraph::versioning
+#endif
+
 #include "utils/logging.hpp"
 #include "utils/memory.hpp"
 #include "utils/query_memory_tracker.hpp"
@@ -270,6 +277,9 @@ struct Transaction {
   // Set at construction; never reassigned. Stable across PeriodicCommit.
   uint64_t original_start_timestamp{};
 #ifdef MG_ENTERPRISE
+  // Non-owning; set only on a branch-storage transaction and on its historical fork reader, so query accessors find the
+  // branch through the transaction instead of carrying state.
+  versioning::BranchContext *branch_ctx{nullptr};
   // Read-only accessor at a pinned past fork_ts. fork_ts is not this transaction's own commit-log id (it may be
   // another transaction's start tick under narrowing, and is already finished otherwise), so finalization releases
   // the fork pin instead of MarkFinished(start_timestamp). Callers never write through it.

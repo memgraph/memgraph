@@ -362,9 +362,15 @@ InMemoryStorage::InMemoryStorage(Config config, std::optional<free_mem_fn> free_
                                  std::function<storage::DatabaseProtectorPtr()> database_protector_factory,
                                  memgraph::memory::ArenaPool *db_arena,
                                  utils::MemoryTracker *db_embedding_memory_tracker,
-                                 durability::HistoryFloor history_floor)
+                                 std::shared_ptr<storage::NameIdMapper> shared_name_id_mapper,
+                                 durability::HistoryFloor history_floor
+#ifdef MG_ENTERPRISE
+                                 ,
+                                 RetainedGidFloors retained_gid_floors
+#endif
+                                 )
     : Storage(config, config.salient.storage_mode, std::move(invalidator), metric_handles, db_arena,
-              db_embedding_memory_tracker, std::move(database_protector_factory)),
+              db_embedding_memory_tracker, std::move(database_protector_factory), std::move(shared_name_id_mapper)),
       db_arena_(db_arena),
       vertices_{},
       edges_{},
@@ -375,12 +381,21 @@ InMemoryStorage::InMemoryStorage(Config config, std::optional<free_mem_fn> free_
                 .wal_directory_ = config.durability.storage_directory / durability::kWalDirectory},
       lock_file_path_(config.durability.storage_directory / durability::kLockFile),
       snapshot_periodic_observer_(std::make_shared<PeriodicSnapshotObserver>(snapshot_runner_)),
-      global_locker_(file_retainer_.AddLocker()) {
+      global_locker_(file_retainer_.AddLocker())
+#ifdef MG_ENTERPRISE
+      ,
+      retained_gid_floors_(retained_gid_floors)
+#endif
+{
   MG_ASSERT(!config_.salient.items.storage_light_edge || config_.salient.items.properties_on_edges,
             "Light edges require properties on edges (--storage-light-edge implies "
             "--storage-properties-on-edges=true).");
 #ifdef MG_ENTERPRISE
   SetRetentionFloor(history_floor.floor);
+  if (retained_gid_floors_.vertex != 0 || retained_gid_floors_.edge != 0) [[unlikely]] {
+    vertex_id_.store(retained_gid_floors_.vertex, std::memory_order_release);
+    edge_id_.store(retained_gid_floors_.edge, std::memory_order_release);
+  }
 #endif
   if (config_.durability.snapshot_wal_mode != Config::Durability::SnapshotWalMode::DISABLED ||
       config_.durability.snapshot_on_exit || config_.durability.recover_on_startup) {
@@ -515,8 +530,9 @@ InMemoryStorage::InMemoryStorage(Config config, std::optional<free_mem_fn> free_
       }
     }
 
-  } else if (config_.durability.snapshot_wal_mode != Config::Durability::SnapshotWalMode::DISABLED ||
-             config_.durability.snapshot_on_exit) {
+  } else if (!config_.durability.keep_existing_files &&
+             (config_.durability.snapshot_wal_mode != Config::Durability::SnapshotWalMode::DISABLED ||
+              config_.durability.snapshot_on_exit)) {
     bool files_moved = false;
     auto backup_root = config_.durability.storage_directory / durability::kBackupDirectory;
     for (const auto &[path, dirname, what] :
@@ -679,6 +695,12 @@ InMemoryStorage::InMemoryAccessor::InMemoryAccessor(HistoricalAccess tag, InMemo
                                                     std::function<Transaction()> build_transaction,
                                                     std::optional<std::chrono::milliseconds> timeout)
     : Accessor(tag, storage, std::move(build_transaction), timeout), config_(storage->config_.salient.items) {}
+
+InMemoryStorage::InMemoryAccessor::InMemoryAccessor(HistoricalAccess tag, InMemoryStorage *storage,
+                                                    std::function<Transaction()> build_transaction, LentHold hold)
+    : Accessor(tag, storage, std::move(build_transaction), hold), config_(storage->config_.salient.items) {
+  TakeHold(hold);
+}
 #endif
 
 InMemoryStorage::InMemoryAccessor::InMemoryAccessor(InMemoryAccessor &&other) noexcept
@@ -1702,7 +1724,14 @@ void InMemoryStorage::InMemoryAccessor::Abort(ProgressCallback const &on_progres
                 index_abort_processor.CollectOnEdgePropertyChange(
                     prop_id, *current->property.value, from_vertex, edge, transaction_.deltas);
 
-                edge->properties.SetProperty(prop_id, *current->property.value);
+#ifdef MG_ENTERPRISE
+                if (IsExplicitNullBeforeImage(current->property.value)) {
+                  edge->properties.SetExplicitNull(prop_id);
+                } else
+#endif
+                {
+                  edge->properties.SetProperty(prop_id, *current->property.value);
+                }
 
                 break;
               }
@@ -1787,7 +1816,14 @@ void InMemoryStorage::InMemoryAccessor::Abort(ProgressCallback const &on_progres
             //  value
             index_abort_processor.CollectOnPropertyChange(current->property.key, *current->property.value, vertex);
             // Setting the correct value
-            vertex->properties.SetProperty(current->property.key, *current->property.value);
+#ifdef MG_ENTERPRISE
+            if (IsExplicitNullBeforeImage(current->property.value)) {
+              vertex->properties.SetExplicitNull(current->property.key);
+            } else
+#endif
+            {
+              vertex->properties.SetProperty(current->property.key, *current->property.value);
+            }
             break;
           }
           case Delta::Action::ADD_IN_EDGE: {
@@ -3240,15 +3276,16 @@ Transaction InMemoryStorage::CreateHistoricalTransaction(uint64_t fork_ts, uint6
   return transaction;
 }
 
+bool InMemoryStorage::TakeForkPinReference(uint64_t fork_ts) {
+  auto pin_guard = std::scoped_lock{version_fork_pin_lock_};
+  if (!version_fork_pins_.contains(fork_ts)) return false;
+  version_fork_pins_.insert(fork_ts);
+  return true;
+}
+
 std::expected<std::unique_ptr<Storage::Accessor>, InMemoryStorage::HistoricalAccessError>
 InMemoryStorage::HistoricalAccess(uint64_t fork_ts, std::optional<std::chrono::milliseconds> timeout) {
-  {
-    // Check and take the reader's reference in one critical section: a concurrent DROP BRANCH must not finish fork_ts
-    // in between.
-    auto pin_guard = std::scoped_lock{version_fork_pin_lock_};
-    if (!version_fork_pins_.contains(fork_ts)) return std::unexpected{HistoricalAccessError::ForkTimestampNotPinned};
-    version_fork_pins_.insert(fork_ts);
-  }
+  if (!TakeForkPinReference(fork_ts)) return std::unexpected{HistoricalAccessError::ForkTimestampNotPinned};
   // The reader's own commit-log id: GC's free horizon skips pin ids, so this is what holds back freeing under it.
   auto const reader_id = MintHistoricalReaderId();
   // Until the accessor exists; from then on its commit or abort releases the reference and the id.
@@ -3266,9 +3303,33 @@ InMemoryStorage::HistoricalAccess(uint64_t fork_ts, std::optional<std::chrono::m
   }
   return accessor;
 }
+
+std::expected<Storage::Accessor::GuardBorrowedAccessor, InMemoryStorage::HistoricalAccessError>
+InMemoryStorage::HistoricalAccess(uint64_t fork_ts, LentHold hold) {
+  if (!TakeForkPinReference(fork_ts)) return std::unexpected{HistoricalAccessError::ForkTimestampNotPinned};
+  auto const reader_id = MintHistoricalReaderId();
+  utils::OnScopeExit release_on_throw{[this, fork_ts, reader_id] {
+    ReleaseForkPin(fork_ts);
+    FinishHistoricalReaderId(reader_id);
+  }};
+  auto build_transaction = [this, fork_ts, reader_id] { return CreateHistoricalTransaction(fork_ts, reader_id); };
+  // Wrapped as soon as it exists, so every later exit hands the hold back to the lender.
+  Storage::Accessor::GuardBorrowedAccessor accessor{
+      new InMemoryAccessor{Storage::Accessor::historical_access, this, std::move(build_transaction), hold},
+      Storage::Accessor::ReturnGuard{&hold.guard}};
+  release_on_throw.Disable();
+  if (accessor->GetTransaction()->storage_mode != StorageMode::IN_MEMORY_TRANSACTIONAL) {
+    return std::unexpected{HistoricalAccessError::StorageModeNotTransactional};
+  }
+  return accessor;
+}
 #endif
 
+#ifdef MG_ENTERPRISE
+void InMemoryStorage::SetStorageMode(StorageMode new_storage_mode, const std::function<void()> &under_unique_access) {
+#else
 void InMemoryStorage::SetStorageMode(StorageMode new_storage_mode) {
+#endif
   // Drain before UNIQUE: worker holds AsyncIndexer::mutex_ while waiting on
   // main_lock_, so draining under UNIQUE would deadlock.
   if (new_storage_mode == StorageMode::IN_MEMORY_ANALYTICAL && storage_mode_ == StorageMode::IN_MEMORY_TRANSACTIONAL) {
@@ -3278,6 +3339,9 @@ void InMemoryStorage::SetStorageMode(StorageMode new_storage_mode) {
   }
 
   auto unique_accessor = UniqueAccess();
+#ifdef MG_ENTERPRISE
+  if (under_unique_access) under_unique_access();
+#endif
   MG_ASSERT(
       (storage_mode_ == StorageMode::IN_MEMORY_ANALYTICAL || storage_mode_ == StorageMode::IN_MEMORY_TRANSACTIONAL) &&
       (new_storage_mode == StorageMode::IN_MEMORY_ANALYTICAL ||
@@ -3837,6 +3901,21 @@ void InMemoryStorage::CollectGarbage(utils::ResourceLockGuard main_guard, bool p
   // On object deletion, theses indexes MUST be cleaned for functional correctness, their entries with raw pointers to
   // the actual objects need removing before the object is removed itself. Also moving from IN_MEMORY_ANALYTICAL to
   // IN_MEMORY_TRANSACTIONAL any object could have been deleted so also index cleanup is required for correctness.
+#ifdef MG_ENTERPRISE
+  // A marked-deleted overlay reaches the deleted lists through its RECREATE_OBJECT delta, but it is not in
+  // `vertices_`/`edges_`, so retiring it would fail the skip-list MG_ASSERT in RetireVertices/RetireEdges. Overlays are
+  // owned by the branch's overlay indexes; the floor tells them apart, as native gids are at or above it.
+  bool overlays_filtered_vertices = false;
+  bool overlays_filtered_edges = false;
+  if (retained_gid_floors_.vertex != 0 || retained_gid_floors_.edge != 0) [[unlikely]] {
+    // In place: the lists were already swapped out, so an allocation failure here would drop their objects.
+    overlays_filtered_vertices =
+        current_deleted_vertices.erase_if([&](Gid gid) { return gid.AsUint() < retained_gid_floors_.vertex; }) != 0;
+    overlays_filtered_edges =
+        current_deleted_edges.erase_if([&](Edge *edge) { return edge->gid.AsUint() < retained_gid_floors_.edge; }) != 0;
+  }
+#endif
+
   bool const index_cleanup_vertex_needed = need_full_scan_vertices || !current_deleted_vertices.empty();
   bool const index_cleanup_edge_needed = need_full_scan_edges || !current_deleted_edges.empty();
 
@@ -3849,6 +3928,11 @@ void InMemoryStorage::CollectGarbage(utils::ResourceLockGuard main_guard, bool p
   sweep_arming |= cycle_arming;
   if (index_cleanup_vertex_needed) sweep_arming.arm_all_vertex_indexes();
   if (index_cleanup_edge_needed) sweep_arming.arm_all_edge_indexes();
+#ifdef MG_ENTERPRISE
+  // A filtered overlay may still have index entries, so the read-only stale-entry sweep is armed to remove them.
+  if (overlays_filtered_vertices) sweep_arming.arm_all_vertex_indexes();
+  if (overlays_filtered_edges) sweep_arming.arm_all_edge_indexes();
+#endif
 
   auto index_cleanup_vertex_performance = sweep_arming.arms_vertex_indexes();
   auto index_cleanup_edge_performance = sweep_arming.arms_edge_indexes();
@@ -5303,6 +5387,8 @@ void InMemoryStorage::BumpClockPastDurable(uint64_t min_next) {
   SetTimestampQuiescent(target);
   commit_log_->MarkFinishedInRange(first_skipped, target - 1);
 }
+
+void InMemoryStorage::SetNextWalSeqNum(uint64_t seq_num) { wal_seq_num_ = seq_num; }
 #endif
 
 void InMemoryStorage::PrepareForNewEpoch() {
@@ -5574,6 +5660,17 @@ EdgeInfo InMemoryStorage::FindEdge(Gid edge_gid, Gid from_vertex_gid) {
   }
   return ExtractEdgeInfo(&(*vertex_it), edge_ptr);
 }
+
+#ifdef MG_ENTERPRISE
+std::optional<EdgeAccessor> InMemoryStorage::InMemoryAccessor::FindEdgeFrom(Gid edge_gid, const VertexAccessor &from,
+                                                                            View view) {
+  if (!config_.properties_on_edges) return std::nullopt;
+  const auto maybe_edge_info = ScanOutEdgesForGid(from.vertex_, edge_gid);
+  if (!maybe_edge_info) return std::nullopt;
+  const auto &[edge_ref, edge_type, from_vertex, to_vertex] = *maybe_edge_info;
+  return EdgeAccessor::Create(edge_ref, edge_type, from_vertex, to_vertex, storage_, &transaction_, view);
+}
+#endif
 
 Result<size_t> InMemoryStorage::InMemoryAccessor::DeleteEdgesEx(std::span<EdgeDeleteSpec const> edges) {
   if (edges.empty()) return size_t{0};
