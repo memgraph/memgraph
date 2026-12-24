@@ -45,15 +45,6 @@ bool HasLabel(BranchContext &ctx, VertexAccessor const &vertex, storage::View vi
   return has_label.has_value() && *has_label;
 }
 
-// Whether the branch may have deleted base vertex `gid`, changed its labels (if a label is in the key, and the branch
-// ever changed that label) or written a key property. A filter probe: false is exact, true is not.
-bool MayHaveKeyChange(BranchChangeFilters const &filters, storage::Gid gid, std::optional<storage::LabelId> key_label,
-                      std::span<storage::PropertyId const> key_properties) {
-  return filters.MayHaveVertexDeleted(gid) ||
-         (key_label && filters.MayHaveLabelTouched(*key_label) && filters.MayHaveLabelChange(gid)) ||
-         std::ranges::any_of(key_properties, [&](auto key) { return filters.MayHavePropertyFieldChange(gid, key); });
-}
-
 // A key read through `get_property`, as main's index reads it (`ReadPropertyPath`). A missing part is null; none only
 // if a read fails (the vertex is deleted on the branch). `fields[i]` is the field named by path i's last segment.
 template <typename GetProperty>
@@ -186,8 +177,8 @@ struct IndexSpec {
   std::function<std::optional<BranchKey>(Row const &)> branch_key;
   // The key of a base row at the fork (not range-checked), none if it has no key there.
   std::function<std::optional<BranchKey>(Row const &)> base_key;
-  // Whether the branch may have changed a base row's match or key.
-  std::function<bool(Row const &)> may_have_changed;
+  // Whether the branch may have changed a base row's match or key; asked only of rows `MaybeBranched` admits.
+  typename RowTraits<Row>::Probe may_have_changed;
   // Whether `gid` can name a base object; `base_identity` is the base object a branch side hit stands for, none if it
   // has none.
   std::function<bool(storage::Gid)> is_base_candidate;
@@ -251,7 +242,7 @@ class IndexStream final : public RowStream<Row> {
     this->lane_ = {.it = &base_it_,
                    .end = &base_end_,
                    .core = spec_.keyed ? spec_.core : nullptr,
-                   .may_have_changed = &spec_.may_have_changed,
+                   .probe = &spec_.may_have_changed,
                    .epoch = seen_epoch_.value_or(0),
                    .open = !base_head_ && !branch_head_ && BranchSideIdle()};
     return more;
@@ -437,11 +428,9 @@ IndexSpec<VertexAccessor> VertexStreamSpec(BranchContext &ctx, bool keyed, stora
           .order = order,
           .branch_key = std::move(branch_key),
           .base_key = std::move(base_key),
-          .may_have_changed =
-              [filters, key_label, key_properties = std::move(key_properties)](VertexAccessor const &raw) {
-                return RowTraits<VertexAccessor>::MaybeBranched(raw) &&
-                       MayHaveKeyChange(*filters, raw.Gid(), key_label, key_properties);
-              },
+          .may_have_changed = {.filters = filters,
+                               .key_label = key_label,
+                               .key_properties = {key_properties.begin(), key_properties.end()}},
           .is_base_candidate = [&ctx](storage::Gid gid) { return ctx.IsBaseVertexGid(gid); },
           .base_identity = [&ctx](VertexAccessor const &raw) { return std::optional{ctx.BaseIdentity(raw)}; },
           .open_branch_side = std::move(open_branch_side),
@@ -590,7 +579,7 @@ IndexSpec<EdgeAccessor> EdgeStreamSpec(BranchContext &ctx, bool keyed,
           .order = storage::IndexOrder::ASC,
           .branch_key = std::move(branch_key),
           .base_key = std::move(base_key),
-          .may_have_changed = [overlays](EdgeAccessor const &raw) { return overlays->Find(raw.Gid()) != nullptr; },
+          .may_have_changed = {.overlays = overlays},
           .is_base_candidate = [&ctx](storage::Gid gid) { return ctx.IsBaseEdgeGid(gid); },
           .base_identity = [&ctx](EdgeAccessor const &raw) { return ctx.BaseEdgeOf(raw); },
           .open_branch_side = std::move(open_branch_side),

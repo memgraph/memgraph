@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <functional>
 #include <memory>
@@ -18,6 +19,8 @@
 #include <span>
 #include <utility>
 #include <vector>
+
+#include <boost/container/small_vector.hpp>
 
 #include "storage/v2/edge_accessor.hpp"
 #include "storage/v2/edges_iterable.hpp"
@@ -30,7 +33,10 @@
 #include "storage/v2/vertices_iterable.hpp"
 #include "storage/v2/view.hpp"
 #include "utils/bound.hpp"
+#include "utils/logging.hpp"
+#include "versioning/branch_change_filter.hpp"
 #include "versioning/branch_engine.hpp"
+#include "versioning/edge_overlay_index.hpp"
 
 namespace memgraph::versioning {
 
@@ -41,9 +47,30 @@ class RowScan;
 template <typename Row>
 struct RowTraits;
 
+/// Whether a branch may have changed a base row's match or key: false is exact, true is not. The caller has tested
+/// `RowTraits<Row>::MaybeBranched(raw)` first. Held by value, so the lane's per-row test inlines.
+struct VertexChangeProbe {
+  // Whether the branch may have deleted base vertex `raw`, changed its labels (if a label is in the key, and the
+  // branch ever changed that label) or written a key property.
+  bool operator()(storage::VertexAccessor const &raw) const;
+
+  BranchChangeFilters const *filters;
+  std::optional<storage::LabelId> key_label;
+  boost::container::small_vector<storage::PropertyId, 4> key_properties;
+};
+
+/// A base edge is deleted by its own overlay's deleted flag (deleting a vertex deletes its edges first), so having an
+/// overlay decides.
+struct EdgeChangeProbe {
+  bool operator()(storage::EdgeAccessor const &raw) const;
+
+  EdgeOverlayIndex const *overlays;
+};
+
 template <>
 struct RowTraits<storage::VertexAccessor> {
   using Iterable = storage::VerticesIterable;
+  using Probe = VertexChangeProbe;
 
   // A clear branched bit proves the branch never wrote the row.
   static bool MaybeBranched(storage::VertexAccessor const &raw) { return raw.vertex_->branched(); }
@@ -54,6 +81,7 @@ struct RowTraits<storage::VertexAccessor> {
 template <>
 struct RowTraits<storage::EdgeAccessor> {
   using Iterable = storage::EdgesIterable;
+  using Probe = EdgeChangeProbe;
 
   // The bit exists only with properties_on_edges; without it every edge may have an overlay.
   static bool MaybeBranched(storage::EdgeAccessor const &raw) {
@@ -62,6 +90,19 @@ struct RowTraits<storage::EdgeAccessor> {
 
   static uint64_t IndexEpoch(BranchCore const &core) { return core.edge_index_epoch(); }
 };
+
+inline bool VertexChangeProbe::operator()(storage::VertexAccessor const &raw) const {
+  DMG_ASSERT(RowTraits<storage::VertexAccessor>::MaybeBranched(raw), "probe asked about a never-branched row");
+  auto const gid = raw.Gid();
+  return filters->MayHaveVertexDeleted(gid) ||
+         (key_label && filters->MayHaveLabelTouched(*key_label) && filters->MayHaveLabelChange(gid)) ||
+         std::ranges::any_of(key_properties, [&](auto key) { return filters->MayHavePropertyFieldChange(gid, key); });
+}
+
+inline bool EdgeChangeProbe::operator()(storage::EdgeAccessor const &raw) const {
+  DMG_ASSERT(RowTraits<storage::EdgeAccessor>::MaybeBranched(raw), "probe asked about a never-branched row");
+  return overlays->Find(raw.Gid()) != nullptr;
+}
 
 /// The rows of a branch index scan, pulled one at a time in scan order. The stream owns the storage scans it reads.
 template <typename Row>
@@ -79,13 +120,13 @@ class RowStream {
   using BaseIterator = typename RowTraits<Row>::Iterable::Iterator;
 
   // Inline path a stream may publish: while `open`, the next row is the base iterator's next unless it is branched and
-  // this branch may have changed it (`may_have_changed`, unset: any branched row) or (`core` set) the branch's index
+  // this branch may have changed it (`probe`) or (`core` set) the branch's index
   // epoch left `epoch`. `yielded` tells the stream to catch up at its next call.
   struct BaseLane {
     BaseIterator *it{nullptr};
     BaseIterator *end{nullptr};
     BranchCore const *core{nullptr};
-    std::function<bool(Row const &)> const *may_have_changed{nullptr};
+    typename RowTraits<Row>::Probe const *probe{nullptr};
     uint64_t epoch{0};
     bool open{false};
     bool yielded{false};
@@ -153,7 +194,7 @@ class RowScan {
     if (!lane.open || *lane.it == *lane.end) return false;
     if (lane.core != nullptr && RowTraits<Row>::IndexEpoch(*lane.core) != lane.epoch) return false;
     auto const &raw = **lane.it;
-    if (RowTraits<Row>::MaybeBranched(raw) && (!lane.may_have_changed || (*lane.may_have_changed)(raw))) return false;
+    if (RowTraits<Row>::MaybeBranched(raw) && (*lane.probe)(raw)) return false;
     current_ = raw;
     ++*lane.it;
     lane.yielded = true;
