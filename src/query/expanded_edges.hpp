@@ -73,6 +73,13 @@ class ExpandedEdges {
 
   auto IsCycleAt(std::size_t index) const -> bool { return storage_edges_.IsCycleAt(index); }
 
+  /// The edges `keep` accepts, still built as they are looked at (storage::ExpandedEdges::Filtered).
+  template <typename Predicate>
+  auto Filtered(Predicate keep) const -> ExpandedEdges {
+    return ExpandedEdges{
+        storage_edges_.Filtered([&keep](storage::EdgeAccessor const &edge) { return keep(EdgeAccessor{edge}); })};
+  }
+
   /// Worth calling, over walking the expansion, only where visiting an edge waits on memory: an
   /// edge is built as it is looked at, so collecting first lets several of those waits be
   /// outstanding at once. `out` keeps its capacity.

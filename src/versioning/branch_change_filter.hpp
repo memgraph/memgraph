@@ -53,7 +53,15 @@ class BranchChangeFilters {
   BranchChangeFilters &operator=(BranchChangeFilters &&) = delete;
   ~BranchChangeFilters() = default;
 
-  void RecordLabelChange(storage::Gid gid) { label_.Insert(gid); }
+  void RecordLabelChange(storage::Gid gid, storage::LabelId label) {
+    label_.Insert(gid);
+    label_gate_[GateWord(label.AsUint())].fetch_or(GateBit(label.AsUint()), std::memory_order_release);
+  }
+
+  // False if no label change of `label` was ever recorded on this branch.
+  [[nodiscard]] bool MayHaveLabelTouched(storage::LabelId label) const noexcept {
+    return (label_gate_[GateWord(label.AsUint())].load(std::memory_order_acquire) & GateBit(label.AsUint())) != 0;
+  }
 
   void RecordPropertyChange(storage::Gid gid) { property_.Insert(gid); }
 
@@ -114,6 +122,7 @@ class BranchChangeFilters {
   [[nodiscard]] static uint64_t PidBit(storage::PropertyId pid) noexcept { return GateBit(pid.AsUint()); }
 
   std::array<std::atomic<uint64_t>, kPidGateBits / 64> pid_gate_{};
+  std::array<std::atomic<uint64_t>, kPidGateBits / 64> label_gate_{};
   std::atomic<bool> any_vertex_deleted_{false};
   LazyGidFilter property_;
   LazyGidFilter label_;

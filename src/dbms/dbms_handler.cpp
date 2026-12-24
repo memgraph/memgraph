@@ -39,12 +39,34 @@
 #include "utils/synchronized.hpp"
 #include "utils/uuid.hpp"
 #ifdef MG_ENTERPRISE
+#include "versioning/branch_info.hpp"
 #include "versioning/branch_ledger.hpp"
+#include "versioning/gate.hpp"
+#include "versioning/version_store.hpp"
 #endif
 
 #include <mutex>
 
 namespace memgraph::dbms {
+
+#ifdef MG_ENTERPRISE
+std::vector<std::string> DbmsHandler::DatabasesWithBranches() {
+  if (!versioning::Enabled(default_config_)) return {};
+  auto const rd = std::shared_lock{lock_};
+  std::vector<std::string> names;
+  ForEachLocked_([&names](DatabaseAccess db_acc) {
+    if (auto *const store = db_acc->version_store(); store && !store->Empty()) names.push_back(db_acc->name());
+  });
+  for (auto const &[name, entry] : suspended_) {
+    auto const ledger = versioning::BranchLedger{*durability_, entry.rel_dir}.Read();
+    if (!ledger || !ledger->branches.empty()) names.push_back(name);
+  }
+  // A database mid-suspend is both HOT and COLD for a moment.
+  std::ranges::sort(names);
+  names.erase(std::ranges::unique(names).begin(), names.end());
+  return names;
+}
+#endif
 
 namespace {
 #ifdef MG_ENTERPRISE
@@ -277,6 +299,27 @@ DbmsHandler::DbmsHandler(storage::Config config, ResumeRetryPolicy resume_retry_
         if (json.contains("cold_stats")) entry.cold_stats = Durability::StatsFromJson(json.at("cold_stats"));
         return entry;
       };
+
+  // With versioning on, '@' is reserved for <database>@<branch>: refuse to start before any storage is built, naming
+  // every such database (HOT and COLD); their data is untouched.
+  if (default_config_.experimental_versioning) {
+    std::string reserved;
+    for (auto it = durability_->begin(std::string(kDBPrefix)), end = durability_->end(std::string(kDBPrefix));
+         it != end;
+         ++it) {
+      const auto name = std::string_view{it->first}.substr(kDBPrefix.size());
+      if (!versioning::ValidateDatabaseName(name, true)) {
+        reserved += fmt::format("{}'{}'", reserved.empty() ? "" : ", ", name);
+      }
+    }
+    if (!reserved.empty()) {
+      LOG_FATAL(
+          "Database name(s) {} contain '@', which is reserved for <database>@<branch> addressing while versioning is "
+          "enabled. Start without --experimental-enabled=versioning, RENAME DATABASE each of them to a name without "
+          "'@', then enable versioning again.",
+          reserved);
+    }
+  }
 
   // Restore databases. A tenant is restored HOT (storage built + recovered) unless its durable entry
   // carries `cold:true`, in which case only a no-value COLD shell + suspended_ metadata is restored

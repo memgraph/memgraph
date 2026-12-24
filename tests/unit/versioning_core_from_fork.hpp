@@ -25,7 +25,7 @@ namespace memgraph::tests::versioning_core {
 
 // A Branch with a core, forked from `main` at `fork_ts` (a pinned RegisterForkPin timestamp), taking the fork point
 // from main's current counters as the registry does. For unit tests that have no registry. The Branch does not release
-// the pin: the test owns it. Each transaction on it is `branch->core()->Access(branch, ...)`.
+// the pin: the test owns it. Each transaction on it is `branch->Access(...)`.
 inline std::expected<std::shared_ptr<memgraph::versioning::Branch>, memgraph::versioning::BranchCore::BuildError>
 BranchFromFork(memgraph::storage::InMemoryStorage &main, uint64_t fork_ts, uint64_t branch_id) {
   // Read after the fork pin, as AcquireForkPoint does (src/dbms/database.cpp).
@@ -35,10 +35,17 @@ BranchFromFork(memgraph::storage::InMemoryStorage &main, uint64_t fork_ts, uint6
   memgraph::versioning::ForkPoint const fork{.vertex_gid_floor = vertex_gid_floor,
                                              .edge_gid_floor = edge_gid_floor,
                                              .counts = {.vertices = counts.vertices, .edges = counts.edges}};
-  auto core = memgraph::versioning::BranchCore::Build(main, fork, fork_ts, branch_id);
+  auto guard = memgraph::storage::AcquireGuardOrThrow(&main, memgraph::storage::StorageAccessType::READ, std::nullopt);
+  auto core =
+      memgraph::versioning::BranchCore::Build(main, fork, fork_ts, branch_id, memgraph::storage::LentHold{guard});
   if (!core) return std::unexpected(std::move(core.error()));
   auto branch = std::make_shared<memgraph::versioning::Branch>(
-      "test", memgraph::versioning::BranchInfo{.fork = fork}, fork_ts, [](uint64_t) {}, std::filesystem::path{});
+      "test",
+      memgraph::versioning::BranchInfo{.fork = fork},
+      fork_ts,
+      [](uint64_t) {},
+      std::filesystem::path{},
+      /*plan_cache_capacity=*/10);
   branch->AttachCore(std::move(*core));
   return branch;
 }

@@ -157,6 +157,17 @@ Storage::Accessor::Accessor(HistoricalAccess /* tag */, Storage *storage,
       transaction_(build_transaction()),
       is_transaction_active_(true),
       original_access_type_(StorageAccessType::READ) {}
+
+Storage::Accessor::Accessor(HistoricalAccess /* tag */, Storage *storage,
+                            std::function<Transaction()> build_transaction, LentHold hold)
+    : storage_(storage),
+      // The lender still owns the hold the transaction is built under; guard_ stays empty until TakeHold().
+      transaction_(build_transaction()),
+      is_transaction_active_(true),
+      original_access_type_(StorageAccessType::READ) {
+  MG_ASSERT(hold.guard.owns_lock() && hold.guard.mutex() == std::addressof(storage_->main_lock_),
+            "a borrower must be built on a held guard on its own storage's main_lock_");
+}
 #endif
 
 Storage::Accessor::Accessor(Accessor &&other) noexcept
@@ -189,6 +200,16 @@ void Accessor::ReturnHold::operator()(Accessor *borrower) const {
   lender->guard_ = borrower->ReleaseGuard();
   delete borrower;
 }
+
+#ifdef MG_ENTERPRISE
+void Accessor::ReturnGuard::operator()(Accessor *borrower) const {
+  // Runs from a destructor, where a throw terminates, and ending the transaction allocates.
+  utils::MemoryTracker::OutOfMemoryExceptionBlocker const oom_blocker;
+  borrower->EndTransaction();
+  *lender = borrower->ReleaseGuard();
+  delete borrower;
+}
+#endif
 
 IsolationLevel Storage::GetIsolationLevel() const noexcept { return isolation_level_; }
 

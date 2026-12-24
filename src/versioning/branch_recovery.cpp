@@ -112,7 +112,7 @@ class BranchWalReplayer {
 
   BranchContext &Acc(TxnState &txn, uint64_t timestamp) {
     if (txn.acc == nullptr) {
-      txn.acc = core_.Access(branch_, storage::WRITE);
+      txn.acc = branch_->Access(storage::WRITE);
       txn.timestamp = timestamp;
     } else if (txn.timestamp != timestamp) {
       throw utils::BasicException("A WAL transaction mixes timestamps {} and {}.", txn.timestamp, timestamp);
@@ -120,14 +120,14 @@ class BranchWalReplayer {
     return *txn.acc;
   }
 
+  [[noreturn]] static void Fail(std::string_view what, storage::Gid gid, storage::Error error) {
+    throw utils::BasicException(
+        "Replaying the branch WAL failed: {} {} (storage error {}).", what, gid.AsUint(), static_cast<int>(error));
+  }
+
   template <typename T>
   static T Require(storage::Result<T> result, std::string_view what, storage::Gid gid) {
-    if (!result) {
-      throw utils::BasicException("Replaying the branch WAL failed: {} {} (storage error {}).",
-                                  what,
-                                  gid.AsUint(),
-                                  static_cast<int>(result.error()));
-    }
+    if (!result) Fail(what, gid, result.error());
     return std::move(*result);
   }
 
@@ -200,7 +200,9 @@ class BranchWalReplayer {
               if (acc.IsBaseVertexGid(d.gid)) {
                 // Not a detach, as stock replay: the WAL records every edge delete of the vertex before its own, so an
                 // edge left over is an inconsistent WAL and fails the replay (VERTEX_HAS_EDGES).
-                if (!Require(acc.DeleteBaseVertex(d.gid, /*detach=*/false), "deleting base vertex", d.gid)) {
+                auto base_vertex = acc.FindBaseVertex(d.gid);
+                if (!base_vertex) Fail("deleting base vertex", d.gid, storage::Error::NONEXISTENT_OBJECT);
+                if (!Require(acc.DetachDelete({&*base_vertex}, {}, /*detach=*/false), "deleting base vertex", d.gid)) {
                   throw utils::BasicException("Base vertex {} is already deleted in the branch.", d.gid.AsUint());
                 }
                 return;
@@ -239,7 +241,7 @@ class BranchWalReplayer {
             [&](const dur::WalEdgeDelete &d) {
               auto [acc, edge] = Edge(txn, ts, d.gid, d.from_vertex);
               if (acc.IsBaseEdgeGid(d.gid)) {
-                Require(acc.DeleteBaseEdge(edge), "deleting base edge", d.gid);
+                Require(acc.DetachDelete({}, {&edge}, /*detach=*/false), "deleting base edge", d.gid);
                 return;
               }
               if (!acc.DeleteEdge(&edge)) throw utils::BasicException("Deleting edge {} failed.", d.gid.AsUint());
@@ -366,7 +368,12 @@ std::expected<void, std::string> RecoverBranch(VersionStore &store, storage::InM
                                   wal_dir.string());
     }
     const auto &info = (*branch)->info();
-    auto built = BranchCore::Build(main, info.fork, (*branch)->fork_ts(), info.id);
+    // Held for the build only: the replay's transactions take their own holds, and a second hold on this thread would
+    // wait for good behind a queued exclusive request that this one blocks.
+    auto built = [&] {
+      auto main_guard = storage::AcquireGuardOrThrow(&main, storage::StorageAccessType::READ, std::nullopt);
+      return BranchCore::Build(main, info.fork, (*branch)->fork_ts(), info.id, storage::LentHold{main_guard});
+    }();
     if (!built) return std::unexpected(std::move(built.error().message));
     store.SetCore(info.id, std::move(*built));
     auto replayed = ReplayBranchWal(*branch, wal_dir);
