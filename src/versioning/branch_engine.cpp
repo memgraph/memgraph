@@ -657,14 +657,24 @@ storage::Result<std::map<storage::PropertyId, storage::PropertyValue>> BranchCon
   return overlay::MergeProperties(*own, vertex);
 }
 
+namespace {
+
+storage::Result<storage::PropertyValue> ReadOverlayProperty(const storage::VertexAccessor &overlay,
+                                                            const storage::VertexAccessor &vertex,
+                                                            storage::PropertyId key, storage::View view) {
+  auto own = overlay::ReadProperty(overlay.transaction_, *overlay.vertex_, key, view);
+  if (!own) return std::unexpected{own.error()};
+  return overlay::MergeProperty(*own, vertex, key);
+}
+
+}  // namespace
+
 storage::Result<storage::PropertyValue> BranchContext::GetProperty(const storage::VertexAccessor &vertex,
                                                                    storage::PropertyId key, storage::View view) {
   auto const overlay = OverlayForRead(
       vertex, [&](storage::Gid gid) { return core().change_filters().MayHavePropertyFieldChange(gid, key); });
   if (!overlay) return vertex.GetProperty(key, view);
-  auto own = overlay::ReadProperty(overlay->transaction_, *overlay->vertex_, key, view);
-  if (!own) return std::unexpected{own.error()};
-  return overlay::MergeProperty(*own, vertex, key);
+  return ReadOverlayProperty(*overlay, vertex, key, view);
 }
 
 storage::Result<uint64_t> BranchContext::GetPropertySize(const storage::VertexAccessor &vertex, storage::PropertyId key,
@@ -699,14 +709,30 @@ storage::Result<void> ReadEachProperty(BranchContext &ctx, const Record &record,
 storage::Result<void> BranchContext::ReadPropertyValues(const storage::VertexAccessor &vertex,
                                                         const storage::OrderedPropertyPaths &ordered_properties,
                                                         std::span<storage::PropertyValue> out, storage::View view) {
-  // The nullopt condition of OverlayForRead for every key: no overlay can answer any of them, so the stock one-pass
-  // read is the per-key read.
   if (!ordered_properties.empty() && ordered_properties.every_path_names_one_property()) {
     auto const &filters = core().change_filters();
     auto const gid = vertex.Gid();
+    auto const paths = ordered_properties.paths();
     auto const may_change = [&](auto const &path) { return filters.MayHavePropertyFieldChange(gid, path[0]); };
-    if (!filters.MayHaveVertexDeleted(gid) && !std::ranges::any_of(ordered_properties.paths(), may_change)) {
-      return vertex.ReadPropertyValues<storage::EmbeddingRead::Value>(ordered_properties, out, view);
+    if (!filters.MayHaveVertexDeleted(gid)) {
+      auto const changed = static_cast<std::size_t>(std::ranges::count_if(paths, may_change));
+      // No overlay can answer any key: the stock one-pass read is the per-key read.
+      if (changed == 0) return vertex.ReadPropertyValues<storage::EmbeddingRead::Value>(ordered_properties, out, view);
+      if (changed != paths.size()) {
+        // Some keys are the branch's: one stock pass answers the rest, then each possibly-written slot is overwritten
+        // from the overlay, as the per-key read would.
+        auto const overlay = OverlayForRead(vertex, [&](storage::Gid) { return true; });
+        if (!overlay) return vertex.ReadPropertyValues<storage::EmbeddingRead::Value>(ordered_properties, out, view);
+        auto stock = vertex.ReadPropertyValues<storage::EmbeddingRead::Value>(ordered_properties, out, view);
+        if (!stock) return stock;
+        for (std::size_t slot = 0; slot != paths.size(); ++slot) {
+          if (!may_change(paths[slot])) continue;
+          auto value = ReadOverlayProperty(*overlay, vertex, paths[slot][0], view);
+          if (!value) return std::unexpected(value.error());
+          out[slot] = std::move(*value);
+        }
+        return {};
+      }
     }
   }
   return ReadEachProperty(*this, vertex, ordered_properties, out, view);

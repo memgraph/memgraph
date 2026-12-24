@@ -1023,6 +1023,51 @@ TEST_F(VersioningReadTest, ReadPropertyValuesTakesTheBaseReadOnlyWhereNoKeyOrDel
       /*commit=*/false);
 }
 
+// A row the branch wrote some of the requested keys of reads the branch's value in exactly those slots and the base's
+// in the others, whichever slot the written key sits in.
+TEST_F(VersioningReadTest, ReadPropertyValuesPatchesOnlyTheWrittenSlots) {
+  faker.Interpret("CREATE (:Q {k: 1, a: 1, b: 2, c: 3}), (:Q {k: 2, a: 1, b: 2, c: 3}), (:Q {k: 3, a: 1, b: 2, c: 3})");
+  auto const middle = Int("MATCH (n:Q {k: 1}) RETURN id(n)");
+  auto const removed = Int("MATCH (n:Q {k: 2}) RETURN id(n)");
+  auto const all = Int("MATCH (n:Q {k: 3}) RETURN id(n)");
+  Fork();
+  auto const a = Main()->NameToProperty("a");
+  auto const b = Main()->NameToProperty("b");
+  auto const c = Main()->NameToProperty("c");
+  auto const ordered = ms::OrderedPropertyPaths::FromPropertyIds(std::array{a, b, c});
+  InBranchTxn(
+      [&](mv::BranchContext &ctx) {
+        WriteProperty(ctx, middle, b, ms::PropertyValue{20});
+        WriteProperty(ctx, removed, c, ms::PropertyValue{});
+        WriteProperty(ctx, all, a, ms::PropertyValue{10});
+        WriteProperty(ctx, all, b, ms::PropertyValue{20});
+        WriteProperty(ctx, all, c, ms::PropertyValue{30});
+
+        auto const read = [&](int64_t gid) {
+          std::array<ms::PropertyValue, 3> out;
+          auto const result =
+              BranchVertex(gid).ReadPropertyValues<ms::EmbeddingRead::Value>(ordered, out, ms::View::NEW);
+          EXPECT_TRUE(result.has_value());
+          return out;
+        };
+        // Fails on a wrong slot.
+        auto const m = read(middle);
+        EXPECT_EQ(m[0], ms::PropertyValue{1});
+        EXPECT_EQ(m[1], ms::PropertyValue{20});
+        EXPECT_EQ(m[2], ms::PropertyValue{3});
+        // Fails if a removed key falls back to the base's value.
+        auto const r = read(removed);
+        EXPECT_EQ(r[0], ms::PropertyValue{1});
+        EXPECT_EQ(r[1], ms::PropertyValue{2});
+        EXPECT_TRUE(r[2].IsNull());
+        auto const w = read(all);
+        EXPECT_EQ(w[0], ms::PropertyValue{10});
+        EXPECT_EQ(w[1], ms::PropertyValue{20});
+        EXPECT_EQ(w[2], ms::PropertyValue{30});
+      },
+      /*commit=*/false);
+}
+
 // A value holding a base object contains a deleted one when the branch deleted or hid it, not when main deleted it
 // after the fork.
 TEST_F(VersioningReadTest, ContainsDeletedFollowsTheBranchAndNotMain) {
