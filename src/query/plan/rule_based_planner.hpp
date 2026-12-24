@@ -700,8 +700,9 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
             }
             // Above the Apply, so the barrier also covers a body correlated to the outer row.
             bool const periodic_call = call_sub->cypher_query_->pre_query_directives_.commit_frequency_ != nullptr;
-            bool const barrier =
-                !periodic_call && before_write.contains(clause) && CallBodyNeedsBarrier(*subquery, graph_free_);
+            auto const body = InspectCallBody(*subquery, graph_free_);
+            if (body.reads_graph) graph_free_.RemoveColumnsOf(*subquery);
+            bool const barrier = !periodic_call && before_write.contains(clause) && body.computes && body.reads_graph;
             if ((subquery->writes && !has_periodic_commit) || barrier) {
               input_op = std::make_unique<Accumulate>(std::move(input_op),
                                                       input_op->ModifiedSymbols(*context.symbol_table),

@@ -811,6 +811,9 @@ class GraphFreeSymbols {
   /// Adds the file row, UNWIND variable or projected alias that @p clause binds, if it is graph-free.
   void AddBoundBy(const Clause &clause);
 
+  /// For a CALL body that reads the graph: the graph decides whether an OPTIONAL CALL nulls even a constant column.
+  void RemoveColumnsOf(const QueryParts &body);
+
   bool IsGraphFree(Expression &expression) const;
 
   bool IsGraphFree(Clause &clause) const;
@@ -824,9 +827,15 @@ class GraphFreeSymbols {
 /// graph. A plain aggregate is exempt, as `Aggregate` reads all its rows before the first write.
 bool ProjectionNeedsBarrier(const With &with, const GraphFreeSymbols &graph_free);
 
-/// The same for a CALL body, nested bodies included. An aggregate counts as computed here, because the body aggregates
-/// again for each outer row. Call it once the body is planned, which adds the body's symbols to @p graph_free.
-bool CallBodyNeedsBarrier(const QueryParts &body, const GraphFreeSymbols &graph_free);
+/// What the clauses of a CALL body do, nested bodies included. A later write can change the columns when both hold.
+struct CallBodyTraits {
+  /// An aggregate counts, unlike in a WITH, because the body aggregates again for each outer row.
+  bool computes = false;
+  bool reads_graph = false;
+};
+
+/// Call it once the body is planned, which adds the body's symbols to @p graph_free.
+CallBodyTraits InspectCallBody(const QueryParts &body, const GraphFreeSymbols &graph_free);
 
 /**
  * @brief Split expression on AND operators; useful for splitting single filters

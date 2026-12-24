@@ -1547,11 +1547,6 @@ bool IsComputed(const NamedExpression *item) {
          !utils::IsSubtype(expression, ParameterLookup::kType);
 }
 
-struct CallBodyTraits {
-  bool computes = false;
-  bool reads_graph = false;
-};
-
 void CollectCallBodyTraits(const QueryParts &body, const GraphFreeSymbols &graph_free, CallBodyTraits &traits) {
   for (const auto &part : body.query_parts) {
     for (const auto &single_part : part.single_query_parts) {
@@ -1612,6 +1607,20 @@ void GraphFreeSymbols::AddBoundBy(const Clause &clause) {
   }
 }
 
+void GraphFreeSymbols::RemoveColumnsOf(const QueryParts &body) {
+  for (const auto &part : body.query_parts) {
+    for (const auto &single_part : part.single_query_parts) {
+      for (const auto *clause : single_part.remaining_clauses) {
+        const auto *ret = utils::Downcast<const Return>(clause);
+        if (!ret) continue;
+        for (const auto *item : ret->body_.named_expressions) symbols_.erase(symbol_table_->at(*item));
+      }
+    }
+    if (!part.conditional) continue;
+    for (const auto &branch : part.conditional->branches) RemoveColumnsOf(branch.body);
+  }
+}
+
 bool ProjectionNeedsBarrier(const With &with, const GraphFreeSymbols &graph_free) {
   auto const is_computed = [](const NamedExpression *item) {
     return IsComputed(item) && !utils::IsSubtype(*item->expression_, Aggregation::kType);
@@ -1622,10 +1631,10 @@ bool ProjectionNeedsBarrier(const With &with, const GraphFreeSymbols &graph_free
          std::ranges::any_of(computed, [&](const auto *item) { return !graph_free.IsGraphFree(*item->expression_); });
 }
 
-bool CallBodyNeedsBarrier(const QueryParts &body, const GraphFreeSymbols &graph_free) {
+CallBodyTraits InspectCallBody(const QueryParts &body, const GraphFreeSymbols &graph_free) {
   CallBodyTraits traits;
   CollectCallBodyTraits(body, graph_free, traits);
-  return traits.computes && traits.reads_graph;
+  return traits;
 }
 
 // TODO: Think about converting all filtering expression into CNF to improve
