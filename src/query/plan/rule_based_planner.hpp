@@ -334,7 +334,7 @@ inline bool ProducesNoColumns(const LogicalOperator &op, const SymbolTable &symb
 template <class TPlanningContext>
 class RuleBasedPlanner : public SubqueryBranchPlanner {
  public:
-  explicit RuleBasedPlanner(TPlanningContext *context) : context_(context) {}
+  explicit RuleBasedPlanner(TPlanningContext *context) : context_(context), graph_free_(*context->symbol_table) {}
 
   /// Implements SubqueryBranchPlanner interface
   std::unique_ptr<LogicalOperator> Plan(const PatternComprehensionMatching &matching, storage::View view,
@@ -389,7 +389,6 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
       // A projection these precede is materialised before the write, so the write cannot change what it reads.
       auto const [before_write, before_writing_call] =
           under_periodic_commit_ ? impl::ClausesBeforeWrites{} : impl::FindClausesBeforeWrites(query_part);
-      GraphFreeSymbols graph_free{*context.symbol_table};
       for (const auto &single_query_part : query_part.single_query_parts) {
         // Installed before HandleMatching, which plans MATCH-clause comprehensions through the same member.
         auto const restore_symbols = utils::OnScopeExit{
@@ -502,6 +501,7 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
 
         for (const auto &clause : single_query_part.remaining_clauses) {
           MG_ASSERT(!utils::IsSubtype(*clause, Match::kType), "Unexpected Match in remaining clauses");
+          graph_free_.AddBoundBy(*clause);
 
           SubqueryContext subquery_ctx{.pending_comprehensions = pending_comprehensions,
                                        .pending_subqueries = pending_subqueries,
@@ -553,7 +553,7 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
                                      context.scoped_call_imports);
             // The Accumulate below the projection advanced the command.
             if (wrote_since_with) write_pending = false;
-            if (before_write.contains(clause) && ProjectionNeedsBarrier(with->body_, graph_free)) {
+            if (before_write.contains(clause) && ProjectionNeedsBarrier(*with, graph_free_)) {
               // A CALL body runs again after its own write, so only a root query can rely on View::OLD.
               bool const old_hides_later_writes =
                   is_root_query && !write_pending && !before_writing_call.contains(clause);
@@ -701,7 +701,7 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
             // Above the Apply, so the barrier also covers a body correlated to the outer row.
             bool const periodic_call = call_sub->cypher_query_->pre_query_directives_.commit_frequency_ != nullptr;
             bool const barrier =
-                !periodic_call && before_write.contains(clause) && CallBodyNeedsBarrier(*subquery, graph_free);
+                !periodic_call && before_write.contains(clause) && CallBodyNeedsBarrier(*subquery, graph_free_);
             if ((subquery->writes && !has_periodic_commit) || barrier) {
               input_op = std::make_unique<Accumulate>(std::move(input_op),
                                                       input_op->ModifiedSymbols(*context.symbol_table),
@@ -711,7 +711,6 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
             throw utils::NotYetImplemented("clause '{}' conversion to operator(s)", clause->GetTypeInfo().name);
           }
           if (IsWritingClause(*clause)) write_pending = true;
-          graph_free.AddBoundBy(*clause);
         }
       }
 
@@ -811,6 +810,9 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
   }
 
   TPlanningContext *context_;
+
+  /// Of the whole query: each symbol is unique in it, so what one body adds is sound in every other.
+  GraphFreeSymbols graph_free_;
   /// Whether the EXISTS subquery branch currently being planned is spliced after a write in its enclosing query part.
   /// The recursive plan of a subquery body starts a fresh query part with no write history, so without this its
   /// matchings would read View::OLD and miss a write the branch is supposed to see. Every view decision inside the

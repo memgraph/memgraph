@@ -1488,7 +1488,10 @@ class GraphFreeChecker final : public HierarchicalTreeVisitor {
   using HierarchicalTreeVisitor::PreVisit;
   using HierarchicalTreeVisitor::Visit;
 
-  bool Visit(Identifier &ident) override { return Require(graph_free_.contains(symbol_table_.at(ident))); }
+  bool Visit(Identifier &ident) override {
+    auto const &symbol = symbol_table_.at(ident);
+    return Require(graph_free_.contains(symbol) || locals_.contains(symbol));
+  }
 
   bool Visit(PrimitiveLiteral & /*unused*/) override { return true; }
 
@@ -1499,8 +1502,19 @@ class GraphFreeChecker final : public HierarchicalTreeVisitor {
   /// A query module function can read the graph whatever its arguments are.
   bool PreVisit(Function &function) override { return Require(function.IsBuiltin()); }
 
-  /// `count(*)` names no symbol, but it depends on the rows a MATCH found.
-  bool PreVisit(Aggregation & /*unused*/) override { return Require(false); }
+  bool PreVisit(Extract &op) override { return AddLocal(*op.identifier_); }
+
+  bool PreVisit(All &op) override { return AddLocal(*op.identifier_); }
+
+  bool PreVisit(Any &op) override { return AddLocal(*op.identifier_); }
+
+  bool PreVisit(None &op) override { return AddLocal(*op.identifier_); }
+
+  bool PreVisit(Single &op) override { return AddLocal(*op.identifier_); }
+
+  bool PreVisit(ListComprehension &op) override { return AddLocal(*op.identifier_); }
+
+  bool PreVisit(Reduce &op) override { return AddLocal(*op.accumulator_) && AddLocal(*op.identifier_); }
 
   bool PreVisit(SubqueryExpression & /*unused*/) override { return Require(false); }
 
@@ -1514,10 +1528,53 @@ class GraphFreeChecker final : public HierarchicalTreeVisitor {
     return holds;
   }
 
+  /// A local variable takes its values from the list and the initializer, which the walk checks as well.
+  bool AddLocal(const Identifier &ident) {
+    locals_.insert(symbol_table_.at(ident));
+    return true;
+  }
+
   const SymbolTable &symbol_table_;
   const std::unordered_set<Symbol> &graph_free_;
+  std::unordered_set<Symbol> locals_;
   bool is_graph_free_{true};
 };
+
+/// Whether a projection evaluates the item, instead of passing on a value that the row holds or a constant.
+bool IsComputed(const NamedExpression *item) {
+  auto const &expression = *item->expression_;
+  return !utils::IsSubtype(expression, Identifier::kType) && !utils::IsSubtype(expression, PrimitiveLiteral::kType) &&
+         !utils::IsSubtype(expression, ParameterLookup::kType);
+}
+
+struct CallBodyTraits {
+  bool computes = false;
+  bool reads_graph = false;
+};
+
+void CollectCallBodyTraits(const QueryParts &body, const GraphFreeSymbols &graph_free, CallBodyTraits &traits) {
+  for (const auto &part : body.query_parts) {
+    for (const auto &single_part : part.single_query_parts) {
+      traits.reads_graph |= !single_part.matching.expansions.empty() || !single_part.optional_matching.empty();
+      for (auto *clause : single_part.remaining_clauses) {
+        if (const auto *with = utils::Downcast<With>(clause)) {
+          traits.computes |= std::ranges::any_of(with->body_.named_expressions, IsComputed);
+        } else if (const auto *ret = utils::Downcast<Return>(clause)) {
+          traits.computes |= std::ranges::any_of(ret->body_.named_expressions, IsComputed);
+        }
+        traits.reads_graph |= !graph_free.IsGraphFree(*clause);
+      }
+      for (const auto &subquery : single_part.subqueries) CollectCallBodyTraits(*subquery, graph_free, traits);
+    }
+    if (!part.conditional) continue;
+    for (const auto &branch : part.conditional->branches) {
+      // The predicate picks the branch, so its value decides what the body returns.
+      if (branch.predicate && !graph_free.IsGraphFree(*branch.predicate))
+        traits = {.computes = true, .reads_graph = true};
+      CollectCallBodyTraits(branch.body, graph_free, traits);
+    }
+  }
+}
 
 }  // namespace
 
@@ -1527,9 +1584,18 @@ bool GraphFreeSymbols::IsGraphFree(Expression &expression) const {
   return checker.graph_free();
 }
 
+bool GraphFreeSymbols::IsGraphFree(Clause &clause) const {
+  // A CALL body has its own clauses, which the caller checks.
+  if (utils::IsSubtype(clause, CallSubquery::kType)) return true;
+  if (IsWritingClause(clause) || utils::IsSubtype(clause, CallProcedure::kType)) return false;
+  GraphFreeChecker checker{*symbol_table_, symbols_};
+  clause.Accept(checker);
+  return checker.graph_free();
+}
+
 void GraphFreeSymbols::AddBoundBy(const Clause &clause) {
-  auto const add_if_graph_free = [this](const NamedExpression &named_expression) {
-    if (IsGraphFree(*named_expression.expression_)) symbols_.insert(symbol_table_->at(named_expression));
+  auto const add_if_graph_free = [this](const NamedExpression *item) {
+    if (IsGraphFree(*item->expression_)) symbols_.insert(symbol_table_->at(*item));
   };
   if (const auto *load_csv = utils::Downcast<const LoadCsv>(&clause)) {
     symbols_.insert(symbol_table_->at(*load_csv->row_var_));
@@ -1538,47 +1604,28 @@ void GraphFreeSymbols::AddBoundBy(const Clause &clause) {
   } else if (const auto *load_jsonl = utils::Downcast<const LoadJsonl>(&clause)) {
     symbols_.insert(symbol_table_->at(*load_jsonl->row_var_));
   } else if (const auto *unwind = utils::Downcast<const Unwind>(&clause)) {
-    add_if_graph_free(*unwind->named_expression_);
+    add_if_graph_free(unwind->named_expression_);
   } else if (const auto *with = utils::Downcast<const With>(&clause)) {
-    for (const auto *named_expression : with->body_.named_expressions) add_if_graph_free(*named_expression);
+    std::ranges::for_each(with->body_.named_expressions, add_if_graph_free);
+  } else if (const auto *ret = utils::Downcast<const Return>(&clause)) {
+    std::ranges::for_each(ret->body_.named_expressions, add_if_graph_free);
   }
 }
 
-bool ProjectionNeedsBarrier(const ReturnBody &body, const GraphFreeSymbols &graph_free) {
-  return std::ranges::any_of(body.named_expressions, [&](const NamedExpression *named_expression) {
-    auto *expression = named_expression->expression_;
-    return !utils::IsSubtype(*expression, Identifier::kType) && !utils::IsSubtype(*expression, Aggregation::kType) &&
-           !graph_free.IsGraphFree(*expression);
-  });
+bool ProjectionNeedsBarrier(const With &with, const GraphFreeSymbols &graph_free) {
+  auto const is_computed = [](const NamedExpression *item) {
+    return IsComputed(item) && !utils::IsSubtype(*item->expression_, Aggregation::kType);
+  };
+  auto computed = with.body_.named_expressions | std::views::filter(is_computed);
+  if (std::ranges::empty(computed)) return false;
+  return (with.where_ && !graph_free.IsGraphFree(*with.where_->expression_)) ||
+         std::ranges::any_of(computed, [&](const auto *item) { return !graph_free.IsGraphFree(*item->expression_); });
 }
 
-bool CallBodyNeedsBarrier(const QueryParts &body, const GraphFreeSymbols &graph_free_outside) {
-  auto const projection_needs_barrier = [](const ReturnBody &projection, const GraphFreeSymbols &graph_free) {
-    return ProjectionNeedsBarrier(projection, graph_free) ||
-           std::ranges::any_of(projection.named_expressions, [](const NamedExpression *named_expression) {
-             return utils::IsSubtype(*named_expression->expression_, Aggregation::kType);
-           });
-  };
-  auto const part_needs_barrier = [&](const QueryPart &part) {
-    auto graph_free = graph_free_outside;
-    for (const auto &single_part : part.single_query_parts) {
-      size_t subquery_id = 0;
-      for (const auto *clause : single_part.remaining_clauses) {
-        if (const auto *with = utils::Downcast<const With>(clause)) {
-          if (projection_needs_barrier(with->body_, graph_free)) return true;
-        } else if (const auto *ret = utils::Downcast<const Return>(clause)) {
-          if (projection_needs_barrier(ret->body_, graph_free)) return true;
-        } else if (utils::IsSubtype(*clause, CallSubquery::kType)) {
-          if (CallBodyNeedsBarrier(*single_part.subqueries[subquery_id++], graph_free)) return true;
-        }
-        graph_free.AddBoundBy(*clause);
-      }
-    }
-    return part.conditional && std::ranges::any_of(part.conditional->branches, [&](const auto &branch) {
-             return CallBodyNeedsBarrier(branch.body, graph_free);
-           });
-  };
-  return std::ranges::any_of(body.query_parts, part_needs_barrier);
+bool CallBodyNeedsBarrier(const QueryParts &body, const GraphFreeSymbols &graph_free) {
+  CallBodyTraits traits;
+  CollectCallBodyTraits(body, graph_free, traits);
+  return traits.computes && traits.reads_graph;
 }
 
 // TODO: Think about converting all filtering expression into CNF to improve

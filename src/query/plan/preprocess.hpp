@@ -802,29 +802,31 @@ struct ConditionalQueryParts {
 /// AST nodes.
 QueryParts CollectQueryParts(SymbolTable &, AstStorage &, CypherQuery *, bool is_subquery);
 
-/// The symbols of one UNION leg that cannot hold a node, an edge or a path, so that no write changes what is read
-/// from them. A symbol of unknown origin is not one: a CALL column, a YIELD or a matched entity.
+/// The symbols of a query that cannot hold a node, an edge or a path, so that no write changes what is read from them.
+/// A symbol of unknown origin is not one: a YIELD, a matched entity or a column of a UNION body.
 class GraphFreeSymbols {
  public:
   explicit GraphFreeSymbols(const SymbolTable &symbol_table) : symbol_table_(&symbol_table) {}
 
-  /// Adds the file row, UNWIND variable or WITH alias that @p clause binds, if it is graph-free.
+  /// Adds the file row, UNWIND variable or projected alias that @p clause binds, if it is graph-free.
   void AddBoundBy(const Clause &clause);
 
   bool IsGraphFree(Expression &expression) const;
+
+  bool IsGraphFree(Clause &clause) const;
 
  private:
   const SymbolTable *symbol_table_;
   std::unordered_set<Symbol> symbols_;
 };
 
-/// Whether @p body projects an item that a later write can change: one that is not graph-free, a plain identifier or
-/// an aggregate, which `Aggregate` computes from all its rows before the first write.
-bool ProjectionNeedsBarrier(const ReturnBody &body, const GraphFreeSymbols &graph_free);
+/// Whether a later write can change what @p with projects: it computes an item, and an item or its WHERE reads the
+/// graph. A plain aggregate is exempt, as `Aggregate` reads all its rows before the first write.
+bool ProjectionNeedsBarrier(const With &with, const GraphFreeSymbols &graph_free);
 
-/// The same for any WITH or RETURN of a CALL body, nested bodies included. An aggregate counts here, because the body
-/// aggregates again for each outer row.
-bool CallBodyNeedsBarrier(const QueryParts &body, const GraphFreeSymbols &graph_free_outside);
+/// The same for a CALL body, nested bodies included. An aggregate counts as computed here, because the body aggregates
+/// again for each outer row. Call it once the body is planned, which adds the body's symbols to @p graph_free.
+bool CallBodyNeedsBarrier(const QueryParts &body, const GraphFreeSymbols &graph_free);
 
 /**
  * @brief Split expression on AND operators; useful for splitting single filters
