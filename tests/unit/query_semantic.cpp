@@ -46,6 +46,13 @@ class TestSymbolGenerator : public ::testing::Test {
   AstStorage storage;
 
   void TearDown() override {}
+
+  /// `(name {id: value})`: a node whose property map reads `value`.
+  NodeAtom *NodeWithId(const std::string &name, const std::string &value) {
+    auto *node = memgraph::query::test_common::GetNode(storage, name);
+    std::get<0>(node->properties_)[storage.GetPropertyIx("id")] = storage.Create<Identifier>(value);
+    return node;
+  }
 };
 
 namespace {
@@ -1615,6 +1622,40 @@ TEST_F(TestSymbolGenerator, SubqueryExternalSymbols) {
   };
 
   check_shapes([this](auto *subquery) { return EXISTS_SUBQUERY(subquery); });
+}
+
+// A list expression's element is outer to a body that reads it, though no clause declares it. The planner seeds the
+// branch with this set, so an element missing here is scanned again.
+TEST_F(TestSymbolGenerator, SubqueryReadsListElementAsOuterSymbol) {
+  using Names = std::vector<std::string>;
+  // EXISTS { (node)--() }
+  auto exists_from = [this](NodeAtom *node) {
+    return EXISTS(PATTERN(node, EDGE("r", EdgeAtom::Direction::BOTH, {}, false), NODE("m", std::nullopt, false)));
+  };
+  // MATCH (n) WHERE <predicate> RETURN n
+  auto match_where = [this](Expression *predicate) {
+    MakeSymbolTable(QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), WHERE(predicate), RETURN("n"))));
+  };
+
+  {
+    // MATCH (n) WHERE all(x IN [1] WHERE EXISTS { MATCH (q) WHERE EXISTS { (q {id: x})--() } }) RETURN n
+    // The inner body reads `x`, so the outer body reads it too.
+    auto *inner = exists_from(NodeWithId("q", "x"));
+    auto *outer = EXISTS_SUBQUERY(QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("q"))), WHERE(inner))));
+    match_where(ALL("x", LIST(LITERAL(1)), WHERE(outer)));
+    EXPECT_EQ(SymbolNames(inner->outer_read_symbols_), (Names{"q", "x"}));
+    EXPECT_EQ(SymbolNames(outer->outer_read_symbols_), Names{"x"});
+  }
+  {
+    // MATCH (n) WHERE EXISTS { MATCH (q) WHERE all(y IN [1] WHERE EXISTS { (q {id: y})--() }) } RETURN n
+    // `y` is outer to the inner body only: the outer body binds it.
+    auto *inner = exists_from(NodeWithId("q", "y"));
+    auto *outer = EXISTS_SUBQUERY(
+        QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("q"))), WHERE(ALL("y", LIST(LITERAL(1)), WHERE(inner))))));
+    match_where(outer);
+    EXPECT_EQ(SymbolNames(inner->outer_read_symbols_), (Names{"q", "y"}));
+    EXPECT_EQ(SymbolNames(outer->outer_read_symbols_), Names{});
+  }
 }
 
 // The collector takes a subquery's `outer_read_symbols_`, including for a subquery in a comprehension's filter.

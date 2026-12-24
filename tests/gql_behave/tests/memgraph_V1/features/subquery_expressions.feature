@@ -3593,3 +3593,232 @@ Feature: Subquery expressions
       Then the result should be, in order:
           | x   |
           | 'd' |
+
+  # Subqueries inside a list expression read the element, so the body runs once per element. Index copies only where
+  # the branch scans an unbound labelled atom (the COUNT body case).
+
+  # Deferred positions: a MATCH or OPTIONAL MATCH WHERE, a body WHERE and a pattern comprehension WHERE.
+  Scenario: Deferred EXISTS reads the element through a property map
+      Given an empty graph
+      And having executed:
+          """
+          CREATE (:Q {id: 1})-[:R]->(:Z), (:Q {id: 2}), (:Q {id: 3})-[:R]->(:Z)
+          """
+      And parameters are:
+          | ids | [1, 2] |
+      When executing query:
+          """
+          MATCH (n:Q) WHERE any(x IN $ids WHERE EXISTS { (n {id: x})-[:R]->() }) RETURN n.id AS id
+          """
+      Then the result should be:
+          | id |
+          | 1  |
+
+  Scenario: Deferred COUNT reads the element through a property map
+      Given an empty graph
+      And having executed:
+          """
+          CREATE (:Q {id: 1})-[:R]->(:Z), (:Q {id: 2}), (:Q {id: 3})-[:R]->(:Z)
+          """
+      And parameters are:
+          | ids | [1, 2] |
+      When executing query:
+          """
+          MATCH (n:Q) WHERE any(x IN $ids WHERE COUNT { (n {id: x})-[:R]->() } > 0) RETURN n.id AS id
+          """
+      Then the result should be:
+          | id |
+          | 1  |
+
+  Scenario: Deferred EXISTS reads the element in a body WHERE
+      Given an empty graph
+      And having executed:
+          """
+          CREATE (:Q {id: 1})-[:R]->(:Z), (:Q {id: 2}), (:Q {id: 3})-[:R]->(:Z)
+          """
+      And parameters are:
+          | ids | [1, 2] |
+      When executing query:
+          """
+          MATCH (n:Q) WHERE any(x IN $ids WHERE EXISTS { MATCH (n)-[:R]->() WHERE n.id = x }) RETURN n.id AS id
+          """
+      Then the result should be:
+          | id |
+          | 1  |
+
+  Scenario: Deferred exists() pattern function reads the element
+      Given an empty graph
+      And having executed:
+          """
+          CREATE (:Q {id: 1})-[:R]->(:Z), (:Q {id: 2}), (:Q {id: 3})-[:R]->(:Z)
+          """
+      And parameters are:
+          | ids | [1, 2] |
+      When executing query:
+          """
+          MATCH (n:Q) WHERE any(x IN $ids WHERE exists((n {id: x})-[:R]->())) RETURN n.id AS id
+          """
+      Then the result should be:
+          | id |
+          | 1  |
+
+  Scenario: Deferred EXISTS anchored on a node element
+      Given an empty graph
+      And having executed:
+          """
+          CREATE (:Q {id: 1})-[:R]->(:Z), (:Q {id: 2}), (:Q {id: 3})-[:R]->(:Z)
+          """
+      When executing query:
+          """
+          MATCH (q:Q) WHERE any(x IN [q] WHERE EXISTS { (x)-[:R]->() }) RETURN q.id AS id
+          """
+      Then the result should be:
+          | id |
+          | 1  |
+          | 3  |
+
+  Scenario: DETACH DELETE removes only the rows whose element matches
+      Given an empty graph
+      And having executed:
+          """
+          CREATE (:Q {id: 1})-[:R]->(:Z), (:Q {id: 2}), (:Q {id: 3})-[:R]->(:Z)
+          """
+      When executing query:
+          """
+          MATCH (q:Q) WHERE any(x IN [q] WHERE EXISTS { (x)-[:R]->() }) DETACH DELETE q
+          """
+      Then the result should be empty
+      When executing control query:
+          """
+          MATCH (q:Q) RETURN q.id AS id
+          """
+      Then the result should be:
+          | id |
+          | 2  |
+
+  Scenario: DETACH DELETE keeps the rows when a comprehension in the body reads the element
+      Given an empty graph
+      And having executed:
+          """
+          CREATE (q:Q {id: 1})-[:R]->(:Z {v: 1}), (q)-[:R]->(:Z {v: 2}), (:Q {id: 2})
+          """
+      When executing query:
+          """
+          MATCH (n:Q) WHERE any(x IN [1] WHERE NOT EXISTS { MATCH (k:Z) MATCH (a:Q {id: x})-[:R]->(b) WHERE size([(a)-[:R]->(p) WHERE p.v = x | p]) = 1 RETURN b }) DETACH DELETE n
+          """
+      Then the result should be empty
+      When executing control query:
+          """
+          MATCH (q:Q) RETURN q.id AS id
+          """
+      Then the result should be:
+          | id |
+          | 1  |
+          | 2  |
+
+  Scenario: Deferred bare pattern predicate anchored on a node element
+      Given an empty graph
+      And having executed:
+          """
+          CREATE (:Q {id: 1})-[:R]->(:Z), (:Q {id: 2}), (:Q {id: 3})-[:R]->(:Z)
+          """
+      When executing query:
+          """
+          MATCH (q:Q) WHERE any(x IN [q] WHERE (x)-[:R]->()) RETURN q.id AS id
+          """
+      Then the result should be:
+          | id |
+          | 1  |
+          | 3  |
+
+  Scenario: A lambda in a pattern comprehension filter reads its element in a pattern predicate
+      Given an empty graph
+      And having executed:
+          """
+          CREATE (:Q {id: 1})-[:R]->(:Z), (:Q {id: 2}), (:Q {id: 3})-[:R]->(:Z)
+          """
+      And parameters are:
+          | ids | [1, 2] |
+      When executing query:
+          """
+          RETURN [(q:Q)-[:R]->(z) WHERE any(y IN $ids WHERE (q {id: y})-[:R]->()) | q.id] AS r
+          """
+      Then the result should be:
+          | r   |
+          | [1] |
+
+  Scenario: A lambda in a body WHERE reads its element in a pattern predicate
+      Given an empty graph
+      And having executed:
+          """
+          CREATE (:Q {id: 1})-[:R]->(:Z), (:Q {id: 2}), (:Q {id: 3})-[:R]->(:Z)
+          """
+      And parameters are:
+          | ids | [1, 2] |
+      When executing query:
+          """
+          MATCH (n:Q) WHERE EXISTS { MATCH (n)-[:R]->(z) WHERE any(y IN $ids WHERE (n {id: y})-[:R]->()) } RETURN n.id AS id
+          """
+      Then the result should be:
+          | id |
+          | 1  |
+
+  Scenario: A lambda in a COUNT body WHERE reads its element in an EXISTS
+      Given an empty graph
+      And having executed:
+          """
+          CREATE (:Q {id: 1})-[:R]->(:Z), (:Q {id: 2}), (:Q {id: 3})-[:R]->(:Z)
+          """
+      When executing query:
+          """
+          RETURN COUNT { MATCH (q:Q) WHERE any(y IN [q.id] WHERE EXISTS { (:Q {id: y})-[:R]->() }) } AS c
+          """
+      Then the result should be:
+          | c |
+          | 2 |
+
+  Scenario: A lambda in a COUNT body WHERE reads its element in an EXISTS (index :Q(id))
+      Given an empty graph
+      And with new index :Q(id)
+      And having executed:
+          """
+          CREATE (:Q {id: 1})-[:R]->(:Z), (:Q {id: 2}), (:Q {id: 3})-[:R]->(:Z)
+          """
+      When executing query:
+          """
+          RETURN COUNT { MATCH (q:Q) WHERE any(y IN [q.id] WHERE EXISTS { (:Q {id: y})-[:R]->() }) } AS c
+          """
+      Then the result should be:
+          | c |
+          | 2 |
+
+  Scenario: A lambda in a COUNT body WHERE reads its element in an EXISTS (index :Q)
+      Given an empty graph
+      And with new index :Q
+      And having executed:
+          """
+          CREATE (:Q {id: 1})-[:R]->(:Z), (:Q {id: 2}), (:Q {id: 3})-[:R]->(:Z)
+          """
+      When executing query:
+          """
+          RETURN COUNT { MATCH (q:Q) WHERE any(y IN [q.id] WHERE EXISTS { (:Q {id: y})-[:R]->() }) } AS c
+          """
+      Then the result should be:
+          | c |
+          | 2 |
+
+  Scenario: OPTIONAL MATCH WHERE with an EXISTS anchored on a node element
+      Given an empty graph
+      And having executed:
+          """
+          CREATE (:Q {id: 1})-[:R]->(:Z), (:Q {id: 2}), (:Q {id: 3})-[:R]->(:Z)
+          """
+      When executing query:
+          """
+          MATCH (m:Q) OPTIONAL MATCH (q:Q) WHERE q = m AND any(x IN [m] WHERE EXISTS { (x)-[:R]->() }) RETURN m.id AS m, q.id AS q ORDER BY m
+          """
+      Then the result should be, in order:
+          | m | q    |
+          | 1 | 1    |
+          | 2 | null |
+          | 3 | 3    |
