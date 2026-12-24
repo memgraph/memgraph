@@ -1380,7 +1380,8 @@ ClausesBeforeWrites FindClausesBeforeWrites(const QueryPart &part) {
   struct ClauseWrites {
     const Clause *clause;
     bool writes;
-    bool is_writing_call;
+    bool is_call;
+    bool is_periodic;
   };
 
   std::vector<ClauseWrites> clause_writes;
@@ -1390,20 +1391,21 @@ ClausesBeforeWrites FindClausesBeforeWrites(const QueryPart &part) {
       if (const auto *call = utils::Downcast<const CallSubquery>(clause)) {
         bool const body_writes = single_part.subqueries[subquery_id++]->writes;
         bool const periodic = call->cypher_query_->pre_query_directives_.commit_frequency_ != nullptr;
-        clause_writes.emplace_back(clause, body_writes && !periodic, body_writes);
+        clause_writes.emplace_back(clause, body_writes, /*is_call=*/true, periodic);
       } else {
-        clause_writes.emplace_back(clause, IsWritingClause(*clause), false);
+        clause_writes.emplace_back(clause, IsWritingClause(*clause), /*is_call=*/false, /*is_periodic=*/false);
       }
     }
   }
   ClausesBeforeWrites result;
   bool write_follows = false;
   bool writing_call_follows = false;
-  for (const auto &[clause, writes, is_writing_call] : clause_writes | std::views::reverse) {
+  for (const auto &[clause, writes, is_call, is_periodic] : clause_writes | std::views::reverse) {
     if (write_follows) result.before_write.insert(clause);
     if (writing_call_follows) result.before_writing_call.insert(clause);
+    if (is_periodic) break;
     write_follows = write_follows || writes;
-    writing_call_follows = writing_call_follows || is_writing_call;
+    writing_call_follows = writing_call_follows || (is_call && writes);
   }
   return result;
 }
@@ -1423,6 +1425,9 @@ class ProjectionFinder final : public HierarchicalLogicalOperatorVisitor {
     if (!projection_) projection_ = &op;
     return true;
   }
+
+  /// A buffering Accumulate drains everything below it before the first row, so no later write is seen there.
+  bool PreVisit(Accumulate &op) override { return op.stream_on_snapshot_; }
 
   bool PreVisit(RollUpApply & /*unused*/) override { return FoundBranch(); }
 
