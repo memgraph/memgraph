@@ -563,6 +563,25 @@ Feature: With
             | 6 |
             | 6 |
 
+    Scenario: A WHEN predicate of a CALL body reads the graph before a later SET
+        Given an empty graph
+        And having executed:
+            """
+            UNWIND range(1, 3) AS i CREATE (:N {i: i, x: i})
+            """
+        When executing query:
+            """
+            MATCH (n:N) WITH n, n.i AS i
+            CALL (n) { WHEN n.x < 10 THEN RETURN 'before' AS c ELSE RETURN 'after' AS c }
+            MATCH (z:N) SET z.x = 100
+            RETURN DISTINCT i, c
+            """
+        Then the result should be:
+            | i | c        |
+            | 1 | 'before' |
+            | 2 | 'before' |
+            | 3 | 'before' |
+
     Scenario: A projection keeps its value past a writing CALL whose body has a WITH
         Given an empty graph
         And having executed:

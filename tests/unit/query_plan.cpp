@@ -1136,6 +1136,68 @@ TEST_F(TestPlanner, GraphFreeItemsGetNoBarrier) {
       << "a function of a query module, which can read the graph";
 }
 
+TEST_F(TestPlanner, BarrierDependsOnWhatAProjectionReads) {
+  FakeDbAccessor dba;
+  auto prop = dba.Property("prop");
+  auto const barriers = [&](memgraph::query::CypherQuery *query) {
+    auto symbol_table = memgraph::query::MakeSymbolTable(query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
+    return CountAccumulates(&planner.plan());
+  };
+  auto const create = [&] { return CREATE(PATTERN(NODE("z"))); };
+  auto const load = [&] { return LOAD_CSV(LITERAL("temp"), "row"); };
+  auto const row_prop = [&] { return PROPERTY_LOOKUP(dba, "row", prop); };
+  auto const row = std::vector<std::string>{"row"};
+
+  EXPECT_EQ(barriers(QUERY(SINGLE_QUERY(
+                load(), WITH(LIST_COMPREHENSION(IDENT("t"), row_prop(), nullptr, IDENT("t")), AS("c")), create()))),
+            0)
+      << "a list comprehension over a file row";
+  EXPECT_EQ(
+      barriers(QUERY(SINGLE_QUERY(
+          load(), WITH(REDUCE("a", LITERAL(0), "t", row_prop(), ADD(IDENT("a"), IDENT("t"))), AS("c")), create()))),
+      0)
+      << "a reduce over a file row";
+  EXPECT_EQ(barriers(QUERY(SINGLE_QUERY(
+                load(),
+                CALL_SUBQUERY_SCOPED(
+                    SINGLE_QUERY(UNWIND(row_prop(), AS("t")), RETURN(COLLECT_LIST(IDENT("t"), false), AS("c"))), row),
+                create()))),
+            0)
+      << "an aggregate of a CALL body over a file row";
+  EXPECT_EQ(barriers(QUERY(SINGLE_QUERY(load(),
+                                        CALL_SUBQUERY_SCOPED(SINGLE_QUERY(RETURN(row_prop(), AS("c"))), row),
+                                        WITH(ADD(IDENT("c"), LITERAL(1)), AS("d")),
+                                        create()))),
+            0)
+      << "a graph-free column of a CALL body";
+  EXPECT_EQ(
+      barriers(QUERY(SINGLE_QUERY(
+          load(), CALL_SUBQUERY_SCOPED(SINGLE_QUERY(WITH(row_prop(), AS("c")), CREATE(PATTERN(NODE("z")))), row)))),
+      0)
+      << "an import that a CALL body projects before its own write";
+
+  auto *with_where = WITH(NEXPR("n", IDENT("n")), NEXPR("j", ADD(LITERAL(1), LITERAL(1))));
+  with_where->where_ = WHERE(PROPERTY_LOOKUP(dba, "n", prop));
+  EXPECT_EQ(barriers(QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), with_where, create()))), 1)
+      << "a WHERE that reads the graph";
+  EXPECT_EQ(barriers(QUERY(SINGLE_QUERY(UNWIND(LIST(LITERAL(1)), AS("i")),
+                                        CALL_SUBQUERY_SCOPED(SINGLE_QUERY(MATCH(PATTERN(NODE("m"))),
+                                                                          RETURN(ADD(IDENT("i"), LITERAL(1)), AS("c"))),
+                                                             std::vector<std::string>{"i"}),
+                                        create()))),
+            1)
+      << "a CALL body whose rows a MATCH selects";
+  EXPECT_EQ(
+      barriers(QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))),
+                                  CALL_SUBQUERY_SCOPED(SINGLE_QUERY(LOAD_CSV(PROPERTY_LOOKUP(dba, "n", prop), "row"),
+                                                                    RETURN(row_prop(), AS("c"))),
+                                                       std::vector<std::string>{"n"}),
+                                  create()))),
+      1)
+      << "a CALL body whose file name comes from the graph";
+}
+
 TEST_F(TestPlanner, MatchReturnSkipLimit) {
   // Test MATCH (n) RETURN n SKIP 2 LIMIT 1
   FakeDbAccessor dba;
