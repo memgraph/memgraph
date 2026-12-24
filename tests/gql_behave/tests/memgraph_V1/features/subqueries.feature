@@ -1486,3 +1486,17 @@ Feature: Subqueries
             | 2 | 1 |
             | 1 | 2 |
             | 2 | 2 |
+
+    Scenario: A scoped CALL body with two patterns reads the import in both
+        Given an empty graph
+        And having executed:
+            """
+            CREATE (:Q {id: 1})-[:R]->(:Z {v: 1}), (:Q {id: 2}), (:Q {id: 3})-[:R]->(:Z {v: 2})
+            """
+        When executing query:
+            """
+            MATCH (q:Q) CALL (q) { MATCH (k:Z {v: q.id}) MATCH (q)-[:R]->() RETURN k.v AS v } RETURN q.id AS id, v
+            """
+        Then the result should be:
+            | id | v |
+            | 1  | 1 |

@@ -1169,13 +1169,17 @@ void AddMatching(const std::vector<Pattern *> &patterns, Where *where, SymbolTab
 }
 
 namespace {
-/// Attaches to each filter the subqueries and pattern comprehensions its expression holds.
+/// Attaches to each filter the subqueries and pattern comprehensions its expression holds. The filter waits for all
+/// that a comprehension reads from outside, which `UsedSymbolsCollector` does not report.
 void CollectSubqueryMatchings(Filters &filters, SymbolTable &symbol_table, AstStorage &storage) {
   for (auto &filter : filters) {
     SubqueryMatchingCollector collector(symbol_table, storage);
     filter.expression->Accept(collector);
     filter.subquery_matchings = collector.getSubqueryMatchings();
     filter.pattern_comprehension_matchings = collector.getPatternComprehensionMatchings();
+    for (const auto &comprehension : filter.pattern_comprehension_matchings) {
+      filter.used_symbols.insert(comprehension.outer_read_symbols.begin(), comprehension.outer_read_symbols.end());
+    }
   }
 }
 
@@ -1210,12 +1214,7 @@ bool SubqueryMatchingCollector::PreVisit(PatternComprehension &op) {
   }
 
   // Process nested pattern comprehensions in filters
-  for (auto &filter : matching.filters) {
-    SubqueryMatchingCollector nested_collector(symbol_table_, storage_);
-    filter.expression->Accept(nested_collector);
-    filter.subquery_matchings = nested_collector.getSubqueryMatchings();
-    filter.pattern_comprehension_matchings = nested_collector.getPatternComprehensionMatchings();
-  }
+  CollectSubqueryMatchings(matching.filters, symbol_table_, storage_);
 
   // Process nested pattern comprehensions in result expression
   SubqueryMatchingCollector result_collector(symbol_table_, storage_);
@@ -1252,10 +1251,10 @@ bool SubqueryMatchingCollector::PreVisit(PatternComprehension &op) {
   }
 
   // `UsedSymbolsCollector` visits only a nested comprehension's pattern, missing what its filter reads. A nested
-  // matching's `external_symbols` comes from this same block, so it is already complete.
+  // matching's `outer_read_symbols` comes from this same block, so it is already complete.
   auto collect_nested_external = [&used_symbols](const PatternComprehensionMatchings &nested) {
     for (const auto &nested_pc : nested) {
-      used_symbols.insert(nested_pc.external_symbols.begin(), nested_pc.external_symbols.end());
+      used_symbols.insert(nested_pc.outer_read_symbols.begin(), nested_pc.outer_read_symbols.end());
     }
   };
   collect_nested_external(matching.nested_pattern_comprehensions);
@@ -1264,16 +1263,16 @@ bool SubqueryMatchingCollector::PreVisit(PatternComprehension &op) {
   }
 
   // Collect symbols bound by nested pattern comprehensions.
-  // These should NOT be treated as external symbols - they are bound within their respective nested PCs.
+  // These should NOT be treated as outer symbols - they are bound within their respective nested PCs.
   std::unordered_set<Symbol> nested_pc_symbols;
   for (const auto &nested_pc : matching.nested_pattern_comprehensions) {
     nested_pc_symbols.insert(nested_pc.expansion_symbols.begin(), nested_pc.expansion_symbols.end());
   }
 
-  // External symbols = used symbols - expansion symbols - nested PC symbols
+  // Outer read symbols = used symbols - expansion symbols - nested PC symbols
   for (const auto &sym : used_symbols) {
     if (!matching.expansion_symbols.contains(sym) && !nested_pc_symbols.contains(sym)) {
-      matching.external_symbols.insert(sym);
+      matching.outer_read_symbols.insert(sym);
     }
   }
 
@@ -1286,6 +1285,7 @@ bool SubqueryMatchingCollector::PreVisit(SubqueryExpression &op) {
   SubqueryMatching subquery_matching;
   subquery_matching.symbol = std::make_optional<Symbol>(symbol_table_.at(op));
   subquery_matching.fold = op.fold_;
+  subquery_matching.outer_read_symbols = op.outer_read_symbols_;
 
   if (op.HasPattern()) {
     std::vector<Pattern *> patterns;

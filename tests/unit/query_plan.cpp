@@ -4549,7 +4549,7 @@ TEST_F(TestPlanner, CorrelatedPatternComprehensionInWithWhereAfterWriteClause) {
 TEST_F(TestPlanner, CorrelatedPatternComprehensionInWithWhereAfterForeach) {
   // Test MATCH (n) FOREACH (i IN [1] | SET n.prop = 1) WITH n WHERE [(n)--(m) | 1] = [] RETURN n
   // FOREACH drains onto its own body chain, and it must apply the same dependency check as the main clause loop. Its
-  // own copy tested only `external_symbols`, which is empty here - the comprehension's sole free reference is its
+  // own copy tested only `outer_read_symbols`, which is empty here - the comprehension's sole free reference is its
   // pattern's start node - so it drained on entry to the FOREACH and was planned uncorrelated inside the body.
   FakeDbAccessor dba;
   auto prop = dba.Property("prop");
@@ -7204,6 +7204,83 @@ TEST_F(TestPlanner, ExistsSubqueryWithMatchWhereOnVertexPropety) {
   DeleteListContent(&filter_tree);
 }
 
+// A list expression's element is bound when the branch runs: the closure runs once per element, after the
+// evaluator writes it. The branch neither scans it nor drops a filter on it.
+TEST_F(TestPlanner, ExistsSubqueryReadsListElement) {
+  FakeDbAccessor dba;
+  auto label = dba.Label("Q");
+  auto id = PROPERTY_PAIR(dba, "id");
+  auto node_with_id = [&](const std::string &name,
+                          const std::string &value,
+                          std::optional<std::string>
+                              label_name,
+                          bool user_declared) {
+    auto *node = NODE(name, label_name, user_declared);
+    std::get<0>(node->properties_)[storage.GetPropertyIx(id.first)] = IDENT(value);
+    return node;
+  };
+  // A predicate that reads no outer symbol is filtered below the ScanAll.
+  auto plan_filter_tree =
+      [&](memgraph::query::Expression *list_predicate, std::list<BaseOpChecker *> filter_tree, bool reads_n) {
+        auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), WHERE(list_predicate), RETURN("n")));
+        auto symbol_table = memgraph::query::MakeSymbolTable(query);
+        auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
+        auto filter = ExpectFilter(std::vector<std::list<BaseOpChecker *>>{filter_tree});
+        if (reads_n) {
+          CheckPlan(planner.plan(), symbol_table, ExpectScanAll(), filter, ExpectProduce());
+        } else {
+          CheckPlan(planner.plan(), symbol_table, filter, ExpectScanAll(), ExpectProduce());
+        }
+        DeleteListContent(&filter_tree);
+      };
+
+  {
+    // MATCH (n) WHERE all(x IN n.ns WHERE EXISTS { (x)--() }) RETURN n
+    // The element is the anchor: expanded from, not scanned.
+    auto *subquery = EXISTS(PATTERN(
+        NODE("x"), EDGE("r", memgraph::query::EdgeAtom::Direction::BOTH, {}, false), NODE("m", std::nullopt, false)));
+    plan_filter_tree(ALL("x", PROPERTY_LOOKUP(dba, "n", dba.Property("ns")), WHERE(subquery)),
+                     {new ExpectExpand(), new ExpectEvaluatePatternFilter()},
+                     true);
+  }
+  {
+    // MATCH (n) WHERE all(x IN [1] WHERE EXISTS { (n {id: x})--() }) RETURN n
+    // The property map reads the element, so its filter is placed in the branch.
+    auto *subquery = EXISTS(PATTERN(node_with_id("n", "x", std::nullopt, true),
+                                    EDGE("r", memgraph::query::EdgeAtom::Direction::BOTH, {}, false),
+                                    NODE("m", std::nullopt, false)));
+    plan_filter_tree(ALL("x", LIST(LITERAL(1)), WHERE(subquery)),
+                     {new ExpectExpand(), new ExpectFilter(), new ExpectEvaluatePatternFilter()},
+                     true);
+  }
+  {
+    // MATCH (n) WHERE all(x IN [1] WHERE EXISTS { MATCH (n {id: x})--() }) RETURN n
+    // The subquery form: its body is seeded with the element too.
+    auto *subquery = EXISTS_SUBQUERY(
+        QUERY(SINGLE_QUERY(MATCH(PATTERN(node_with_id("n", "x", std::nullopt, true),
+                                         EDGE("r", memgraph::query::EdgeAtom::Direction::BOTH, {}, false),
+                                         NODE("m", std::nullopt, false))))));
+    plan_filter_tree(ALL("x", LIST(LITERAL(1)), WHERE(subquery)),
+                     {new ExpectFilter(), new ExpectExpand(), new ExpectEvaluatePatternFilter()},
+                     true);
+  }
+  {
+    // MATCH (n) WHERE all(x IN [1] WHERE EXISTS { (:Q {id: x})--() }) RETURN n
+    // With :Q(id) indexed, the branch seeks on the element.
+    dba.SetIndexCount(label, 1);
+    dba.SetIndexCount(label, id.second, 1);
+    auto *subquery = EXISTS(PATTERN(node_with_id("m", "x", "Q", false),
+                                    EDGE("r", memgraph::query::EdgeAtom::Direction::BOTH, {}, false),
+                                    NODE("k", std::nullopt, false)));
+    plan_filter_tree(ALL("x", LIST(LITERAL(1)), WHERE(subquery)),
+                     {new ExpectScanAllByLabelProperties(
+                          label, std::vector{ms::PropertyPath{id.second}}, {ExpressionRange::Equal(IDENT("x"))}),
+                      new ExpectExpand(),
+                      new ExpectEvaluatePatternFilter()},
+                     false);
+  }
+}
+
 TEST_F(TestPlanner, ExistsSubqueryNested) {
   FakeDbAccessor dba;
 
@@ -8890,8 +8967,8 @@ TEST_F(TestPlanner, PatternComprehensionOverYieldedSymbolInPatternPropertyStaysA
   // Same defect as the test above, reached from the comprehension's own pattern instead of its WHERE. The two symbol
   // sets the splice decision reads are built from the comprehension's filter and result expression, so a correlation
   // living in a node property map, an edge property map or a variable-length bound was invisible: the RollUpApply went
-  // below the CallProcedure and read an unwritten `field`, silently matching nothing. `external_symbols` now takes the
-  // pattern's filters in as well.
+  // below the CallProcedure and read an unwritten `field`, silently matching nothing. `outer_read_symbols` now takes
+  // the pattern's filters in as well.
   FakeDbAccessor dba;
 
   auto *inner_node = NODE("a");
@@ -8919,7 +8996,7 @@ TEST_F(TestPlanner, PatternComprehensionOverYieldedSymbolInNestedComprehensionSt
   // The third position: the correlation is in a *nested* comprehension's WHERE. The symbol collector stops at a nested
   // comprehension's pattern and never walks its filter or result expression, so `field` never surfaced on the outer
   // matching and the whole outer+nested pair was spliced below the CallProcedure. The outer matching now unions in each
-  // nested matching's own `external_symbols`, which that same computation has already made complete.
+  // nested matching's own `outer_read_symbols`, which that same computation has already made complete.
   FakeDbAccessor dba;
   auto prop = dba.Property("prop");
 

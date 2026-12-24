@@ -49,7 +49,7 @@ class SubqueryExpression : public memgraph::query::Expression {
   /// Symbol table position of the symbol this Aggregation is mapped to.
   int32_t symbol_pos_{-1};
   /// Symbols the body reads but does not declare. Set by @c SymbolGenerator.
-  std::unordered_set<Symbol> external_symbols_;
+  std::unordered_set<Symbol> outer_read_symbols_;
 
   /// The construct a fold is written as, so a diagnostic names the spelling the user reached for. A switch, so a
   /// third fold fails to compile rather than reporting itself as an EXISTS.
@@ -77,7 +77,7 @@ class SubqueryExpression : public memgraph::query::Expression {
       object->content_ = std::monostate{};
     }
     object->symbol_pos_ = symbol_pos_;
-    object->external_symbols_ = external_symbols_;
+    object->outer_read_symbols_ = outer_read_symbols_;
     return object;
   }
 

@@ -116,7 +116,7 @@ struct PlanningContext {
   std::unordered_set<Symbol> bound_symbols{};
   /// @brief Symbols imported by an enclosing `CALL (v1, v2, ...) { ... }` / `CALL (*) { ... }`.
   /// These outlive a WITH inside the body, so a later pattern must not re-scan them. `GenWith`
-  /// re-adds them on the non-EXISTS path; the EXISTS branch already keeps every re-scannable type.
+  /// re-adds them outside a subquery expression's body, which keeps all its outer symbols.
   std::unordered_set<Symbol> scoped_call_imports{};
   bool in_subquery_body{false};
 };
@@ -252,7 +252,8 @@ std::unique_ptr<LogicalOperator> GenWith(With &with, std::unique_ptr<LogicalOper
                                          SymbolTable &symbol_table, bool is_write,
                                          std::unordered_set<Symbol> &bound_symbols, AstStorage &storage,
                                          SubqueryContext &subquery_ctx, Expression *commit_frequency,
-                                         bool in_subquery_body, const std::unordered_set<Symbol> &scoped_call_imports);
+                                         bool in_subquery_body, const std::unordered_set<Symbol> &outer_bound_symbols,
+                                         const std::unordered_set<Symbol> &scoped_call_imports);
 
 std::unique_ptr<LogicalOperator> GenUnion(const CypherUnion &cypher_union, std::shared_ptr<LogicalOperator> left_op,
                                           std::shared_ptr<LogicalOperator> right_op, SymbolTable &symbol_table);
@@ -349,9 +350,9 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
     bool const is_root_query = !query_parts.is_subquery;
 
     // in CALL with scoped variables, we immediately have some bound variables to work with
-    auto const initial_bound_symbols = context.bound_symbols;
+    auto const outer_bound_symbols = context.bound_symbols;
     for (const auto &query_part : query_parts.query_parts) {
-      context.bound_symbols = initial_bound_symbols;
+      context.bound_symbols = outer_bound_symbols;
       std::unique_ptr<LogicalOperator> input_op;
       // A subquery expression's body works on the row its caller is on, so the part starts by naming what the
       // caller has bound. An expansion decides what the rest of the pattern may correlate to from the symbols
@@ -359,8 +360,7 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
       // to no expansion group. Seeding here also means no part of a body can plan to nothing, which is what
       // lets its plan be dereferenced unguarded.
       if (context.in_subquery_body) {
-        input_op =
-            std::make_unique<Once>(std::vector<Symbol>(initial_bound_symbols.begin(), initial_bound_symbols.end()));
+        input_op = std::make_unique<Once>(std::vector<Symbol>(outer_bound_symbols.begin(), outer_bound_symbols.end()));
       }
 
       // Whether this UNION part wrote since its last WITH.
@@ -525,6 +525,7 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
                                      subquery_ctx,
                                      nullptr,
                                      context.in_subquery_body,
+                                     outer_bound_symbols,
                                      context.scoped_call_imports);
             // WITH clause advances the command, so reset the flag.
             wrote_since_with = false;
@@ -669,7 +670,7 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
       }
 
       if (query_part.conditional) {
-        input_op = PlanConditional(std::move(input_op), *query_part.conditional, initial_bound_symbols);
+        input_op = PlanConditional(std::move(input_op), *query_part.conditional, outer_bound_symbols);
       }
 
       // An EXISTS branch must keep emitting its rows for the fold to read, so it never gets the EmptyResult wrapper.
@@ -748,12 +749,12 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
                                                             storage::View view) {
     view = impl::PatternComprehensionView(matching, view, bound_symbols, query_part_symbols_.write_bound);
     std::unique_ptr<LogicalOperator> new_input;
-    // Create a copy of bound_symbols and add external symbols from the pattern comprehension.
-    // External symbols are references to variables from outer scope (e.g., FOREACH variable `x`
+    // Create a copy of bound_symbols and add the outer symbols the pattern comprehension reads.
+    // Outer symbols are references to variables from outer scope (e.g., FOREACH variable `x`
     // in `[(a)-[r]->(b) WHERE a.id = x | b]`). These must be in bound_symbols for filter extraction
     // to work correctly.
     auto pc_bound_symbols = bound_symbols;
-    pc_bound_symbols.insert(matching.external_symbols.begin(), matching.external_symbols.end());
+    pc_bound_symbols.insert(matching.outer_read_symbols.begin(), matching.outer_read_symbols.end());
 
     MatchContext match_ctx{matching, symbol_table, pc_bound_symbols, view};
     new_input = PlanMatching(match_ctx, std::move(new_input));
@@ -1295,7 +1296,8 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
       impl::ThrowPlannerBug("Expected to create expansions for every expansion group.");
     }
 
-    return last_op;
+    // Without a second branch no Cartesian is made, so a filter on an outer symbol can still be waiting.
+    return GenFilters(std::move(last_op), bound_symbols, filters, storage, symbol_table);
   }
 
   std::unique_ptr<LogicalOperator> HandleExpansionsWithoutCartesian(
@@ -1655,8 +1657,9 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
     auto ready = [&](const Symbol &sym) {
       return !symbols_bound_by_query_part.contains(sym) || bound_symbols.contains(sym);
     };
-    // external_symbols is everything the comprehension reads from outside itself; expansion_symbols its pattern's own.
-    return std::ranges::all_of(pc.external_symbols, ready) && std::ranges::all_of(pc.expansion_symbols, ready);
+    // outer_read_symbols is everything the comprehension reads from outside itself; expansion_symbols its pattern's
+    // own.
+    return std::ranges::all_of(pc.outer_read_symbols, ready) && std::ranges::all_of(pc.expansion_symbols, ready);
   }
 
   /// The one *early* place a pending comprehension becomes a `RollUpApply`. It must be spliced onto the chain that
@@ -1832,16 +1835,17 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
   }
 
   /// The EXISTS branch, without either fold's tail. Both forms are rooted at an `Once` naming the caller's bound
-  /// symbols, so the branch correlates through the shared frame: the pattern form builds one here, and the subquery
-  /// form gets one from `Plan`, which seeds each query part of a body with it.
+  /// symbols and any list element the body reads, so the branch correlates through the shared frame: the pattern
+  /// form builds one here, and the subquery form gets one from `Plan`, which seeds each query part of a body with it.
   std::unique_ptr<LogicalOperator> MakeSubqueryBranch(const SubqueryMatching &matching, const SymbolTable &symbol_table,
                                                       AstStorage &storage,
                                                       const std::unordered_set<Symbol> &bound_symbols,
                                                       bool write_occurred) {
+    // A copy: bound_symbols may alias context_->bound_symbols, which the subquery form moves out below.
+    // A list element is read but not in bound_symbols: the evaluator writes it before each run of the branch.
+    auto branch_bound_symbols = bound_symbols;
+    branch_bound_symbols.insert(matching.outer_read_symbols.begin(), matching.outer_read_symbols.end());
     if (matching.type == SubqueryKind::kSubquery) {
-      // Copy first: bound_symbols may alias context_->bound_symbols, and moving out of it would empty the very set
-      // the branch has to correlate against.
-      auto branch_bound_symbols = bound_symbols;
       // in_subquery_body selects the rules a body plans under: it is seeded with these symbols, it keeps
       // emitting rows for the fold to read, it carries outer-scope symbols across a WITH, and it may not write.
       auto const restore = utils::OnScopeExit{[this,
@@ -1860,11 +1864,10 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
       return Plan(*matching.subquery);
     }
 
-    std::vector<Symbol> once_symbols(bound_symbols.begin(), bound_symbols.end());
+    std::vector<Symbol> once_symbols(branch_bound_symbols.begin(), branch_bound_symbols.end());
     std::unique_ptr<LogicalOperator> last_op = std::make_unique<Once>(once_symbols);
 
     std::vector<Symbol> new_symbols;
-    std::unordered_set<Symbol> expand_symbols(bound_symbols.begin(), bound_symbols.end());
 
     auto filters = matching.filters;
 
@@ -1874,7 +1877,7 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
                             matching,
                             symbol_table,
                             storage,
-                            expand_symbols,
+                            branch_bound_symbols,
                             new_symbols,
                             named_paths,
                             filters,

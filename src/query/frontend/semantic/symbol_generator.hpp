@@ -225,12 +225,16 @@ class SymbolGenerator : public HierarchicalTreeVisitor {
   // computes a value nothing here can say the type of.
   auto TypeProjectedBy(NamedExpression const &named_expr) const -> Symbol::Type;
 
-  // Record a reference in every open body, not just the innermost.
+  // Record a reference in every open body, not just the innermost. Refuses a list element read inside a comprehension
+  // that opened after it, unless a subquery body opened between them.
   void RecordSubqueryReference(const Symbol &symbol);
 
   void VisitReturnBody(ReturnBody &body, Where *where = nullptr);
 
-  void VisitWithIdentifiers(std::vector<Expression *>, const std::vector<Identifier *> &);
+  /// Which construct binds the identifiers. Only kListExpression symbols enter @c list_element_symbols_in_scope_.
+  enum class Binder : uint8_t { kListExpression, kEdgeLambda };
+
+  void VisitWithIdentifiers(std::vector<Expression *>, const std::vector<Identifier *> &, Binder binder);
   // A pattern declares `ident`: report a user-declared one to every enclosing MATCH whose label leaf holds it, clear
   // its `user_declared_` if `mark_undeclared` (a filter then does not wait for it), and create its symbol.
   Symbol DeclareInPattern(Identifier &ident, Symbol::Type type, bool shadows_outer_name, bool mark_undeclared);
@@ -253,6 +257,10 @@ class SymbolGenerator : public HierarchicalTreeVisitor {
   // Open subquery bodies, outermost first. External means created before the body, not visible outside it:
   // `CALL (v) {}` imports `v` without creating a symbol, so `v` keeps its outer position.
   std::vector<OpenSubquery> open_subqueries_;
+  // Symbols a list expression binds once per element, while its body is visited.
+  std::unordered_set<Symbol> list_element_symbols_in_scope_;
+  // The first symbol position of each open pattern comprehension, outermost first, so nondecreasing.
+  std::vector<int32_t> open_comprehension_first_positions_;
 };
 
 class PropertyLookupBaseIdentifierVisitor : public ExpressionVisitor<void> {

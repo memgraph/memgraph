@@ -40,7 +40,7 @@ bool IsConstantLiteral(const Expression *expression) {
 
 /// Like UsedSymbolsCollector, but walks a subquery body and a comprehension's filter and result in full. Feeds the
 /// symbols-read-above lists of operators that replay rows below a branch (Accumulate, OrderBy).
-/// A superset of @c SubqueryExpression::external_symbols_ on purpose: a missing symbol loses a value, an extra one
+/// A superset of @c SubqueryExpression::outer_read_symbols_ on purpose: a missing symbol loses a value, an extra one
 /// only copies a Null.
 class SubqueryReadSymbolsCollector : public UsedSymbolsCollector {
  public:
@@ -1262,9 +1262,9 @@ std::unordered_set<Symbol> GetSubqueryBoundSymbols(const std::vector<SingleQuery
                                  .pending_subqueries = empty_pending_subqueries,
                                  .planner = nullptr,
                                  .write_occurred = false};
-    // No planning context here, hence no scoped `CALL` imports either.
-    auto input_op =
-        impl::GenWith(*with, nullptr, symbol_table, false, bound_symbols, storage, subquery_ctx, nullptr, false, {});
+    // No planning context here, hence no outer symbols and no scoped `CALL` imports either.
+    auto input_op = impl::GenWith(
+        *with, nullptr, symbol_table, false, bound_symbols, storage, subquery_ctx, nullptr, false, {}, {});
     return bound_symbols;
   }
 
@@ -1314,7 +1314,8 @@ std::unique_ptr<LogicalOperator> GenWith(With &with, std::unique_ptr<LogicalOper
                                          SymbolTable &symbol_table, bool is_write,
                                          std::unordered_set<Symbol> &bound_symbols, AstStorage &storage,
                                          SubqueryContext &subquery_ctx, Expression *commit_frequency,
-                                         bool in_subquery_body, const std::unordered_set<Symbol> &scoped_call_imports) {
+                                         bool in_subquery_body, const std::unordered_set<Symbol> &outer_bound_symbols,
+                                         const std::unordered_set<Symbol> &scoped_call_imports) {
   // WITH clause is Accumulate/Aggregate (advance_command) + Produce and
   // optional Filter. In case of update and aggregation, we want to accumulate
   // first, so that when aggregating, we get the latest results. Similar to
@@ -1331,19 +1332,11 @@ std::unique_ptr<LogicalOperator> GenWith(With &with, std::unique_ptr<LogicalOper
   const ReturnBodyContext body(with.body_, symbol_table, bound_symbols, storage, &subquery_ctx, with.where_);
   auto last_op = GenReturnBody(std::move(input_op), advance_command, body, accumulate, commit_frequency);
 
-  // In EXISTS subqueries, we need to preserve outer scope variables
   if (in_subquery_body) {
-    // Keep only the output symbols from WITH and the outer scope variables
-    std::unordered_set<Symbol> new_bound_symbols;
-    for (const auto &symbol : body.output_symbols()) {
-      new_bound_symbols.insert(symbol);
-    }
-    // Preserve outer scope variables that were bound before this WITH
-    std::ranges::copy_if(bound_symbols,
-                         std::inserter(new_bound_symbols, new_bound_symbols.end()),
-                         [](const Symbol &symbol) { return symbol.BindsOneRecord(); });
-
-    bound_symbols = std::move(new_bound_symbols);
+    // A WITH ends the body's own names, never an outer one.
+    bound_symbols = outer_bound_symbols;
+    auto const &outputs = body.output_symbols();
+    bound_symbols.insert(outputs.begin(), outputs.end());
   } else {
     // For regular queries, reset bound symbols to only those in WITH
     bound_symbols.clear();
