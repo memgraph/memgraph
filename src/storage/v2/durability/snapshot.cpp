@@ -164,11 +164,11 @@ constexpr auto kEnd = std::numeric_limits<int64_t>::max();
 
 // Result of a partial snapshot creation
 struct SnapshotPartialRes {
-  std::vector<BatchInfo> batch_info;      // Batch information in the current part
-  UsedIds used_ids;                       // Used ids in the current part
-  uint64_t count{0};                      // Number of handled elements
-  std::filesystem::path snapshot_path;    // File location
-  size_t snapshot_size{0};                // Size of the file
+  std::vector<BatchInfo> batch_info;    // Batch information in the current part
+  UsedIds used_ids;                     // Used ids in the current part
+  uint64_t count{0};                    // Number of handled elements
+  std::filesystem::path snapshot_path;  // File location
+  size_t snapshot_size{0};              // Size of the file
 };
 
 class SafeTaskQueue {
