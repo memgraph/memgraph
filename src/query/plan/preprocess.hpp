@@ -780,9 +780,6 @@ struct QueryParts {
   bool is_subquery = false;
   /// Whether any part writes, nested CALL bodies included.
   bool writes = false;
-  /// Whether a WITH or RETURN of any part, nested CALL bodies included, projects an item `ProjectionNeedsBarrier`
-  /// names.
-  bool projects_non_bare = false;
 };
 
 /// A conditional leg: its branches in order, each with the predicate that selects it.
@@ -805,9 +802,29 @@ struct ConditionalQueryParts {
 /// AST nodes.
 QueryParts CollectQueryParts(SymbolTable &, AstStorage &, CypherQuery *, bool is_subquery);
 
-/// Whether @p body projects an item that reads the graph when the row is produced: anything but an identifier, a
-/// literal, a parameter or an aggregate (read from the rows `Aggregate` buffered). A later write can change it.
-bool ProjectionNeedsBarrier(const ReturnBody &body);
+/// The symbols of one UNION leg that cannot hold a node, an edge or a path, so that no write changes what is read
+/// from them. A symbol of unknown origin is not one: a CALL column, a YIELD or a matched entity.
+class GraphFreeSymbols {
+ public:
+  explicit GraphFreeSymbols(const SymbolTable &symbol_table) : symbol_table_(&symbol_table) {}
+
+  /// Adds the file row, UNWIND variable or WITH alias that @p clause binds, if it is graph-free.
+  void AddBoundBy(const Clause &clause);
+
+  bool IsGraphFree(Expression &expression) const;
+
+ private:
+  const SymbolTable *symbol_table_;
+  std::unordered_set<Symbol> symbols_;
+};
+
+/// Whether @p body projects an item that a later write can change: one that is not graph-free, a plain identifier or
+/// an aggregate, which `Aggregate` computes from all its rows before the first write.
+bool ProjectionNeedsBarrier(const ReturnBody &body, const GraphFreeSymbols &graph_free);
+
+/// The same for any WITH or RETURN of a CALL body, nested bodies included. An aggregate counts here, because the body
+/// aggregates again for each outer row.
+bool CallBodyNeedsBarrier(const QueryParts &body, const GraphFreeSymbols &graph_free_outside);
 
 /**
  * @brief Split expression on AND operators; useful for splitting single filters

@@ -257,10 +257,9 @@ std::unique_ptr<LogicalOperator> GenWith(With &with, std::unique_ptr<LogicalOper
 
 /// The clauses of one UNION leg, by what follows them.
 struct ClausesBeforeWrites {
-  /// A writing clause or a writing CALL body follows. A `CALL {} IN TRANSACTIONS` body does not count, as nothing is
-  /// buffered around a periodic commit (nor before one).
+  /// A writing clause or a writing CALL body follows, and no `CALL {} IN TRANSACTIONS`: rows stream into that one.
   std::unordered_set<const Clause *> before_write;
-  /// A writing CALL body follows, `IN TRANSACTIONS` included: it may advance the command for each outer row.
+  /// A writing CALL body follows: it may advance the command for each outer row.
   std::unordered_set<const Clause *> before_writing_call;
 };
 
@@ -390,6 +389,7 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
       // A projection these precede is materialised before the write, so the write cannot change what it reads.
       auto const [before_write, before_writing_call] =
           under_periodic_commit_ ? impl::ClausesBeforeWrites{} : impl::FindClausesBeforeWrites(query_part);
+      GraphFreeSymbols graph_free{*context.symbol_table};
       for (const auto &single_query_part : query_part.single_query_parts) {
         // Installed before HandleMatching, which plans MATCH-clause comprehensions through the same member.
         auto const restore_symbols = utils::OnScopeExit{
@@ -553,7 +553,7 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
                                      context.scoped_call_imports);
             // The Accumulate below the projection advanced the command.
             if (wrote_since_with) write_pending = false;
-            if (before_write.contains(clause) && ProjectionNeedsBarrier(with->body_)) {
+            if (before_write.contains(clause) && ProjectionNeedsBarrier(with->body_, graph_free)) {
               // A CALL body runs again after its own write, so only a root query can rely on View::OLD.
               bool const old_hides_later_writes =
                   is_root_query && !write_pending && !before_writing_call.contains(clause);
@@ -700,7 +700,8 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
             }
             // Above the Apply, so the barrier also covers a body correlated to the outer row.
             bool const periodic_call = call_sub->cypher_query_->pre_query_directives_.commit_frequency_ != nullptr;
-            bool const barrier = !periodic_call && before_write.contains(clause) && subquery->projects_non_bare;
+            bool const barrier =
+                !periodic_call && before_write.contains(clause) && CallBodyNeedsBarrier(*subquery, graph_free);
             if ((subquery->writes && !has_periodic_commit) || barrier) {
               input_op = std::make_unique<Accumulate>(std::move(input_op),
                                                       input_op->ModifiedSymbols(*context.symbol_table),
@@ -710,6 +711,7 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
             throw utils::NotYetImplemented("clause '{}' conversion to operator(s)", clause->GetTypeInfo().name);
           }
           if (IsWritingClause(*clause)) write_pending = true;
+          graph_free.AddBoundBy(*clause);
         }
       }
 
