@@ -1252,10 +1252,10 @@ bool SubqueryMatchingCollector::PreVisit(PatternComprehension &op) {
   }
 
   // `UsedSymbolsCollector` visits only a nested comprehension's pattern, missing what its filter reads. A nested
-  // matching's `external_symbols` comes from this same block, so it is already complete.
+  // matching's `outer_read_symbols` comes from this same block, so it is already complete.
   auto collect_nested_external = [&used_symbols](const PatternComprehensionMatchings &nested) {
     for (const auto &nested_pc : nested) {
-      used_symbols.insert(nested_pc.external_symbols.begin(), nested_pc.external_symbols.end());
+      used_symbols.insert(nested_pc.outer_read_symbols.begin(), nested_pc.outer_read_symbols.end());
     }
   };
   collect_nested_external(matching.nested_pattern_comprehensions);
@@ -1264,16 +1264,16 @@ bool SubqueryMatchingCollector::PreVisit(PatternComprehension &op) {
   }
 
   // Collect symbols bound by nested pattern comprehensions.
-  // These should NOT be treated as external symbols - they are bound within their respective nested PCs.
+  // These should NOT be treated as outer symbols - they are bound within their respective nested PCs.
   std::unordered_set<Symbol> nested_pc_symbols;
   for (const auto &nested_pc : matching.nested_pattern_comprehensions) {
     nested_pc_symbols.insert(nested_pc.expansion_symbols.begin(), nested_pc.expansion_symbols.end());
   }
 
-  // External symbols = used symbols - expansion symbols - nested PC symbols
+  // Outer read symbols = used symbols - expansion symbols - nested PC symbols
   for (const auto &sym : used_symbols) {
     if (!matching.expansion_symbols.contains(sym) && !nested_pc_symbols.contains(sym)) {
-      matching.external_symbols.insert(sym);
+      matching.outer_read_symbols.insert(sym);
     }
   }
 

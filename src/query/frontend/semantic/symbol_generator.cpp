@@ -911,10 +911,10 @@ bool SymbolGenerator::PreVisit(SubqueryExpression &subquery) {
 bool SymbolGenerator::PostVisit(SubqueryExpression &subquery) {
   const auto &body = open_subqueries_.back();
   // A simple `CASE` visits its test once per WHEN arm. Keep the last visit's set: its symbols are the ones in the AST.
-  subquery.external_symbols_.clear();
+  subquery.outer_read_symbols_.clear();
   for (const auto &symbol : body.referenced) {
     if (symbol.position() < body.first_own_position) {
-      subquery.external_symbols_.insert(symbol);
+      subquery.outer_read_symbols_.insert(symbol);
     }
   }
   open_subqueries_.pop_back();

@@ -48,6 +48,17 @@ class TestSymbolGenerator : public ::testing::Test {
   void TearDown() override {}
 };
 
+namespace {
+/// The names of @p symbols, sorted, so an assertion does not depend on hash order.
+std::vector<std::string> SymbolNames(const std::unordered_set<Symbol> &symbols) {
+  std::vector<std::string> out;
+  out.reserve(symbols.size());
+  std::ranges::transform(symbols, std::back_inserter(out), [](const auto &symbol) { return symbol.name(); });
+  std::ranges::sort(out);
+  return out;
+}
+}  // namespace
+
 TEST_F(TestSymbolGenerator, MatchNodeReturn) {
   // MATCH (node_atom_1) RETURN node_atom_1
   auto query_ast = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("node_atom_1"))), RETURN("node_atom_1")));
@@ -1553,16 +1564,9 @@ TEST_F(TestSymbolGenerator, ConditionalCallLeavesUnreturnedImportsOut) {
   EXPECT_EQ(conditional->output_symbols_[0].name(), "x");
 }
 
-// `external_symbols_` must be exactly what the body reads from outside. Too few places the conjunct too low; too many
+// `outer_read_symbols_` must be exactly what the body reads from outside. Too few places the conjunct too low; too many
 // makes it unplantable. Asserted directly, because a scenario sees only the planner symptom.
 TEST_F(TestSymbolGenerator, SubqueryExternalSymbols) {
-  auto names = [](const std::unordered_set<Symbol> &symbols) {
-    std::vector<std::string> out;
-    out.reserve(symbols.size());
-    std::ranges::transform(symbols, std::back_inserter(out), [](const auto &symbol) { return symbol.name(); });
-    std::ranges::sort(out);
-    return out;
-  };
   using Names = std::vector<std::string>;
 
   auto check_shapes = [&](auto make_subquery) {
@@ -1571,7 +1575,7 @@ TEST_F(TestSymbolGenerator, SubqueryExternalSymbols) {
       // Correlated only through the body's WHERE.
       auto *subquery = make_subquery(QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("x"))), WHERE(EQ(IDENT("x"), IDENT("a"))))));
       MakeSymbolTable(QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("a"))), WHERE(subquery), RETURN("a"))));
-      EXPECT_EQ(names(subquery->external_symbols_), Names{"a"});
+      EXPECT_EQ(SymbolNames(subquery->outer_read_symbols_), Names{"a"});
     }
     {
       // MATCH (a) WHERE EXISTS { WITH a AS q MATCH (q)-[r]->(m) RETURN m } RETURN a
@@ -1579,7 +1583,7 @@ TEST_F(TestSymbolGenerator, SubqueryExternalSymbols) {
       auto *subquery = make_subquery(QUERY(
           SINGLE_QUERY(WITH(NEXPR("q", IDENT("a"))), MATCH(PATTERN(NODE("q"), EDGE("r"), NODE("m"))), RETURN("m"))));
       MakeSymbolTable(QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("a"))), WHERE(subquery), RETURN("a"))));
-      EXPECT_EQ(names(subquery->external_symbols_), Names{"a"});
+      EXPECT_EQ(SymbolNames(subquery->outer_read_symbols_), Names{"a"});
     }
     {
       // MATCH (a) WHERE EXISTS { MATCH (p)-[r]->(f) MATCH (f)-[r2]->(g) } RETURN a
@@ -1587,7 +1591,7 @@ TEST_F(TestSymbolGenerator, SubqueryExternalSymbols) {
       auto *subquery = make_subquery(QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("p"), EDGE("r"), NODE("f"))),
                                                         MATCH(PATTERN(NODE("f"), EDGE("r2"), NODE("g"))))));
       MakeSymbolTable(QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("a"))), WHERE(subquery), RETURN("a"))));
-      EXPECT_EQ(names(subquery->external_symbols_), Names{});
+      EXPECT_EQ(SymbolNames(subquery->outer_read_symbols_), Names{});
     }
     {
       // MATCH (a) WHERE EXISTS { MATCH (b) WHERE EXISTS { MATCH (c) WHERE c = b } } RETURN a
@@ -1595,8 +1599,8 @@ TEST_F(TestSymbolGenerator, SubqueryExternalSymbols) {
       auto *inner = make_subquery(QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("c"))), WHERE(EQ(IDENT("c"), IDENT("b"))))));
       auto *outer = make_subquery(QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("b"))), WHERE(inner))));
       MakeSymbolTable(QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("a"))), WHERE(outer), RETURN("a"))));
-      EXPECT_EQ(names(inner->external_symbols_), Names{"b"});
-      EXPECT_EQ(names(outer->external_symbols_), Names{});
+      EXPECT_EQ(SymbolNames(inner->outer_read_symbols_), Names{"b"});
+      EXPECT_EQ(SymbolNames(outer->outer_read_symbols_), Names{});
     }
     {
       // MATCH (a) WHERE EXISTS { MATCH (x) RETURN x UNION MATCH (y) WHERE y = a RETURN y } RETURN a
@@ -1606,14 +1610,14 @@ TEST_F(TestSymbolGenerator, SubqueryExternalSymbols) {
                 UNION(SINGLE_QUERY(
                     MATCH(PATTERN(NODE("y"))), WHERE(EQ(IDENT("y"), IDENT("a"))), RETURN(IDENT("y"), AS("r"))))));
       MakeSymbolTable(QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("a"))), WHERE(subquery), RETURN("a"))));
-      EXPECT_EQ(names(subquery->external_symbols_), Names{"a"});
+      EXPECT_EQ(SymbolNames(subquery->outer_read_symbols_), Names{"a"});
     }
   };
 
   check_shapes([this](auto *subquery) { return EXISTS_SUBQUERY(subquery); });
 }
 
-// The collector takes a subquery's `external_symbols_`, including for a subquery in a comprehension's filter.
+// The collector takes a subquery's `outer_read_symbols_`, including for a subquery in a comprehension's filter.
 TEST_F(TestSymbolGenerator, UsedSymbolsCollectorTakesSubqueryExternals) {
   using Names = std::vector<std::string>;
   auto collect = [](const SymbolTable &symbol_table, Expression *expression) {

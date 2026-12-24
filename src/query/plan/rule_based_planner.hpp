@@ -349,9 +349,9 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
     bool const is_root_query = !query_parts.is_subquery;
 
     // in CALL with scoped variables, we immediately have some bound variables to work with
-    auto const initial_bound_symbols = context.bound_symbols;
+    auto const outer_bound_symbols = context.bound_symbols;
     for (const auto &query_part : query_parts.query_parts) {
-      context.bound_symbols = initial_bound_symbols;
+      context.bound_symbols = outer_bound_symbols;
       std::unique_ptr<LogicalOperator> input_op;
       // A subquery expression's body works on the row its caller is on, so the part starts by naming what the
       // caller has bound. An expansion decides what the rest of the pattern may correlate to from the symbols
@@ -359,8 +359,7 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
       // to no expansion group. Seeding here also means no part of a body can plan to nothing, which is what
       // lets its plan be dereferenced unguarded.
       if (context.in_subquery_body) {
-        input_op =
-            std::make_unique<Once>(std::vector<Symbol>(initial_bound_symbols.begin(), initial_bound_symbols.end()));
+        input_op = std::make_unique<Once>(std::vector<Symbol>(outer_bound_symbols.begin(), outer_bound_symbols.end()));
       }
 
       // Whether this UNION part wrote since its last WITH.
@@ -669,7 +668,7 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
       }
 
       if (query_part.conditional) {
-        input_op = PlanConditional(std::move(input_op), *query_part.conditional, initial_bound_symbols);
+        input_op = PlanConditional(std::move(input_op), *query_part.conditional, outer_bound_symbols);
       }
 
       // An EXISTS branch must keep emitting its rows for the fold to read, so it never gets the EmptyResult wrapper.
@@ -748,12 +747,12 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
                                                             storage::View view) {
     view = impl::PatternComprehensionView(matching, view, bound_symbols, query_part_symbols_.write_bound);
     std::unique_ptr<LogicalOperator> new_input;
-    // Create a copy of bound_symbols and add external symbols from the pattern comprehension.
-    // External symbols are references to variables from outer scope (e.g., FOREACH variable `x`
+    // Create a copy of bound_symbols and add the outer symbols the pattern comprehension reads.
+    // Outer symbols are references to variables from outer scope (e.g., FOREACH variable `x`
     // in `[(a)-[r]->(b) WHERE a.id = x | b]`). These must be in bound_symbols for filter extraction
     // to work correctly.
     auto pc_bound_symbols = bound_symbols;
-    pc_bound_symbols.insert(matching.external_symbols.begin(), matching.external_symbols.end());
+    pc_bound_symbols.insert(matching.outer_read_symbols.begin(), matching.outer_read_symbols.end());
 
     MatchContext match_ctx{matching, symbol_table, pc_bound_symbols, view};
     new_input = PlanMatching(match_ctx, std::move(new_input));
@@ -1655,8 +1654,9 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
     auto ready = [&](const Symbol &sym) {
       return !symbols_bound_by_query_part.contains(sym) || bound_symbols.contains(sym);
     };
-    // external_symbols is everything the comprehension reads from outside itself; expansion_symbols its pattern's own.
-    return std::ranges::all_of(pc.external_symbols, ready) && std::ranges::all_of(pc.expansion_symbols, ready);
+    // outer_read_symbols is everything the comprehension reads from outside itself; expansion_symbols its pattern's
+    // own.
+    return std::ranges::all_of(pc.outer_read_symbols, ready) && std::ranges::all_of(pc.expansion_symbols, ready);
   }
 
   /// The one *early* place a pending comprehension becomes a `RollUpApply`. It must be spliced onto the chain that

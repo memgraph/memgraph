@@ -104,7 +104,7 @@ class UsedSymbolsCollector : public HierarchicalTreeVisitor {
 
   bool PreVisit(SubqueryExpression &subquery) override {
     // Take the set @c SymbolGenerator computed; the body is not walked.
-    for (const auto &symbol : subquery.external_symbols_) {
+    for (const auto &symbol : subquery.outer_read_symbols_) {
       // Skip one an enclosing comprehension binds.
       if (!comprehension_bound_.contains(symbol)) {
         symbols_.insert(symbol);
@@ -692,10 +692,10 @@ struct PatternComprehensionMatching : Matching {
   Clause *origin_clause = nullptr;
   /// Nested pattern comprehensions found in the result expression
   PatternComprehensionMatchings nested_pattern_comprehensions;
-  /// External symbols that this pattern comprehension depends on.
+  /// Outer symbols that this pattern comprehension reads.
   /// These must be bound before the comprehension can be planned.
   /// (Symbols with user_declared=true from expansion_symbols and filters)
-  std::unordered_set<Symbol> external_symbols;
+  std::unordered_set<Symbol> outer_read_symbols;
 };
 
 /// @brief Represents a read (+ write) part of a query. Each clause goes to one list, in written order: `MATCH` to

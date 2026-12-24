@@ -40,7 +40,7 @@ bool IsConstantLiteral(const Expression *expression) {
 
 /// Like UsedSymbolsCollector, but walks a subquery body and a comprehension's filter and result in full. Feeds the
 /// symbols-read-above lists of operators that replay rows below a branch (Accumulate, OrderBy).
-/// A superset of @c SubqueryExpression::external_symbols_ on purpose: a missing symbol loses a value, an extra one
+/// A superset of @c SubqueryExpression::outer_read_symbols_ on purpose: a missing symbol loses a value, an extra one
 /// only copies a Null.
 class SubqueryReadSymbolsCollector : public UsedSymbolsCollector {
  public:
