@@ -81,8 +81,9 @@ QUERIES: dict[str, str] = {
     "label_probe_unpaired_info": "MATCH (n:Probe) RETURN count(n)",
     "expand_1hop_friend": "MATCH (n:User)-[:Friend]->(m) RETURN count(m)",
     "expand_1hop_any": "MATCH (n:User)-->(m) RETURN count(m)",
-    "expand_2hop_from_100": "UNWIND range(1, 100) AS i MATCH (n:User {id: i})-[:Friend]->()-[:Friend]->(m) "
-    "RETURN count(m)",
+    # WITH pins the index lookup first, so the plan is the same on every server version.
+    "expand_2hop_from_100": "UNWIND range(1, 100) AS i MATCH (n:User {id: i}) WITH n "
+    "MATCH (n)-[:Friend]->()-[:Friend]->(m) RETURN count(m)",
     "bfs_x20": "UNWIND range(1, 20) AS i MATCH (a:User {id: i}), (z:User {id: i + 5000}) "
     "MATCH p = (a)-[:Friend *BFS ..6]->(z) RETURN count(p)",
     "order_by_limit": "MATCH (n:User) RETURN n.id ORDER BY n.id DESC LIMIT 10",
