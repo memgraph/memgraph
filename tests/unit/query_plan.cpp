@@ -1196,6 +1196,12 @@ TEST_F(TestPlanner, BarrierDependsOnWhatAProjectionReads) {
                                         create()))),
             1)
       << "a CALL body whose rows a MATCH selects";
+  EXPECT_EQ(
+      barriers(QUERY(SINGLE_QUERY(CALL_SUBQUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("m"))), RETURN(LITERAL(1), AS("c")))),
+                                  WITH(ADD(IDENT("c"), LITERAL(1)), AS("d")),
+                                  create()))),
+      1)
+      << "a constant column of a CALL body that reads the graph";
 }
 
 TEST_F(TestPlanner, MatchReturnSkipLimit) {

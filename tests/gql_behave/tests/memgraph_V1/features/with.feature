@@ -582,6 +582,25 @@ Feature: With
             | 2 | 'before' |
             | 3 | 'before' |
 
+    Scenario: A constant column of an OPTIONAL CALL keeps its value past a later writing CALL
+        Given an empty graph
+        And having executed:
+            """
+            UNWIND range(1, 3) AS i CREATE (:N {i: i, x: i})
+            """
+        When executing query:
+            """
+            MATCH (n:N) OPTIONAL CALL (n) { WITH n WHERE n.x < 10 RETURN 1 AS o }
+            WITH n, coalesce(o, 0) AS c
+            CALL { MATCH (z:N) SET z.x = 100 WITH count(z) AS k RETURN k }
+            RETURN n.i AS i, c
+            """
+        Then the result should be:
+            | i | c |
+            | 1 | 1 |
+            | 2 | 1 |
+            | 3 | 1 |
+
     Scenario: A projection keeps its value past a writing CALL whose body has a WITH
         Given an empty graph
         And having executed:
