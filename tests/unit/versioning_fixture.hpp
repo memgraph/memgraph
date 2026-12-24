@@ -9,8 +9,8 @@
 // by the Apache License, Version 2.0, included in the file
 // licenses/APL.txt.
 
-// Interpreter-level fixture for Graph Versioning: an in-process Database driven through Interpreter::Prepare/Pull, with
-// sessions attached to branches through the C++ API (the branch statements are not in the grammar yet).
+// Interpreter-level fixture for Graph Versioning: an in-process Database driven through Interpreter::Prepare/Pull.
+// Attach/Fork put a session on a branch through the C++ API, bypassing the gate that USE BRANCH checks.
 #pragma once
 
 #include <errno.h>  // program_invocation_short_name
@@ -22,6 +22,8 @@
 #include <expected>
 #include <filesystem>
 #include <memory>
+#include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -35,6 +37,7 @@
 #include "license/license.hpp"
 #include "query/interpreter.hpp"
 #include "query/interpreter_context.hpp"
+#include "query/query_user.hpp"
 #include "replication/state.hpp"
 #include "storage/v2/config.hpp"
 #include "storage/v2/inmemory/storage.hpp"
@@ -42,6 +45,7 @@
 #include "utils/logging.hpp"
 #include "utils/synchronized.hpp"
 #include "versioning/branch_engine.hpp"
+#include "versioning/gate.hpp"
 #include "versioning/version_store.hpp"
 
 namespace memgraph::tests::versioning_fixture {
@@ -49,6 +53,10 @@ namespace memgraph::tests::versioning_fixture {
 constexpr auto kNoHandler = nullptr;
 
 using Rows = std::vector<std::vector<int64_t>>;
+
+inline std::string GateMessage(memgraph::versioning::GateError err) {
+  return std::string{memgraph::versioning::GateErrorMessage(err)};
+}
 
 inline Rows IntRows(InterpreterFaker &session, const std::string &query) {
   auto stream = session.Interpret(query);
@@ -101,6 +109,37 @@ inline bool PlanHasOperator(std::string_view plan, std::string_view op) {
   }
   return false;
 }
+
+// Authorizes every privilege except `denied_`, but only on the databases it was built with, and records what each
+// database was asked for.
+struct ScopedDatabaseUser final : memgraph::query::QueryUserOrRole {
+  using Asked = std::vector<std::pair<std::string, std::vector<memgraph::query::AuthQuery::Privilege>>>;
+
+  explicit ScopedDatabaseUser(std::set<std::string, std::less<>> dbs)
+      : memgraph::query::QueryUserOrRole{"scoped", {}}, dbs_{std::move(dbs)} {}
+
+  bool IsAuthorized(const std::vector<memgraph::query::AuthQuery::Privilege> &privileges,
+                    std::optional<std::string_view> db_name, memgraph::query::UserPolicy * /*policy*/) const override {
+    if (db_name) asked_->emplace_back(std::string{*db_name}, privileges);
+    if (db_name && !dbs_.contains(*db_name)) return false;
+    return std::ranges::none_of(privileges, [this](auto privilege) { return denied_.contains(privilege); });
+  }
+
+  std::shared_ptr<QueryUserOrRole> clone() const override { return std::make_shared<ScopedDatabaseUser>(*this); }
+
+  std::vector<std::string> GetRolenames(std::optional<std::string> /*db_name*/) const override { return {}; }
+
+  bool CanImpersonate(const std::string & /*target*/, memgraph::query::UserPolicy * /*policy*/,
+                      std::optional<std::string_view> /*db_name*/) const override {
+    return false;
+  }
+
+  std::string GetDefaultDB() const override { return "memgraph"; }
+
+  std::set<std::string, std::less<>> dbs_;
+  std::set<memgraph::query::AuthQuery::Privilege> denied_;
+  std::shared_ptr<Asked> asked_ = std::make_shared<Asked>();
+};
 
 }  // namespace memgraph::tests::versioning_fixture
 
@@ -176,7 +215,10 @@ class VersioningFixture : public ::testing::Test {
     if ((*branch)->core() == nullptr) {
       auto *main = static_cast<memgraph::storage::InMemoryStorage *>(db->storage());
       const auto &info = (*branch)->info();
-      auto core = memgraph::versioning::BranchCore::Build(*main, info.fork, (*branch)->fork_ts(), info.id);
+      auto guard =
+          memgraph::storage::AcquireGuardOrThrow(main, memgraph::storage::StorageAccessType::READ, std::nullopt);
+      auto core = memgraph::versioning::BranchCore::Build(
+          *main, info.fork, (*branch)->fork_ts(), info.id, memgraph::storage::LentHold{guard});
       ASSERT_TRUE(core) << core.error().message;
       (*branch)->AttachCore(std::move(*core));
     }

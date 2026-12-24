@@ -11,6 +11,9 @@
 #pragma once
 
 #include <utility>
+#ifdef MG_ENTERPRISE
+#include <fmt/ranges.h>
+#endif
 
 #include "auth/auth.hpp"
 #include "auth/profiles/user_profiles.hpp"
@@ -299,6 +302,14 @@ struct ReplicationHandler : public query::ReplicationQueryHandler {
           "Cannot register replica {} while database \"{}\" is in analytical mode.", config.name, *analytical_db);
       return std::unexpected{RegisterReplicaError::ANALYTICAL_MODE};
     }
+
+#ifdef MG_ENTERPRISE
+    // Branches are not supported with replication in v1. Checked under the repl_state lock, like the demotion.
+    if (auto const holders = dbms_handler_.DatabasesWithBranches(); !holders.empty()) {
+      spdlog::error("Cannot register replica {} while branches exist in: {}.", config.name, fmt::join(holders, ", "));
+      return std::unexpected{RegisterReplicaError::BRANCHES_EXIST};
+    }
+#endif
 
     auto maybe_client = locked_repl_state->RegisterReplica(config);
     if (!maybe_client) {

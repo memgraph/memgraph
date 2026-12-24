@@ -530,8 +530,6 @@ class DbAccessor final {
   // Non-null iff this belongs to a branch's transaction, where `accessor_` is the branch-storage accessor.
   versioning::BranchContext *branch_ctx_{nullptr};
 
-  bool OnBranch() const { return branch_ctx_ != nullptr; }
-
   using NameView = decltype(std::declval<const storage::Storage &>().name_view());
 
   // The owning database's name, which RENAME DATABASE keeps live on main; the branch storage's own name only labels
@@ -546,6 +544,10 @@ class DbAccessor final {
   std::optional<EdgeAccessor> BranchFindEdge(storage::Gid edge_gid, storage::Gid from_vertex_gid, storage::View view);
 #endif
 
+  // On a branch, schema listings are main's (the branch storage has no TTL or descriptions): MVCC index kinds as of the
+  // fork; text, point and vector indexes, TTL and descriptions as main has them now. A branch has no constraints.
+  storage::Storage::Accessor &SchemaAccessor() const;
+
  public:
   explicit DbAccessor(storage::Storage::Accessor *accessor)
       : accessor_(accessor)
@@ -558,6 +560,10 @@ class DbAccessor final {
 
 #ifdef MG_ENTERPRISE
   versioning::BranchContext *branch_context() const { return branch_ctx_; }
+
+  bool OnBranch() const { return branch_ctx_ != nullptr; }
+#else
+  constexpr bool OnBranch() const { return false; }
 #endif
 
   void EnableDeltaChainCache() { accessor_->GetTransaction()->EnableDeltaChainCache(); }
@@ -1118,7 +1124,7 @@ class DbAccessor final {
     return accessor_->ApproximateEdgeCount(property, lower, upper);
   }
 
-  storage::IndicesInfo ListAllIndices() const { return accessor_->ListAllIndices(); }
+  storage::IndicesInfo ListAllIndices() const { return SchemaAccessor().ListAllIndices(); }
 
   storage::ConstraintsInfo ListAllConstraints() const { return accessor_->ListAllConstraints(); }
 
@@ -1300,7 +1306,7 @@ class DbAccessor final {
   bool DeleteLabelDescription(std::span<std::string const> labels) { return accessor_->DeleteLabelDescription(labels); }
 
   std::optional<std::string> GetLabelDescription(std::span<std::string const> labels) const {
-    return accessor_->GetLabelDescription(labels);
+    return SchemaAccessor().GetLabelDescription(labels);
   }
 
   void SetEdgeTypeDescription(std::string_view name, std::string_view desc) {
@@ -1310,7 +1316,7 @@ class DbAccessor final {
   bool DeleteEdgeTypeDescription(std::string_view name) { return accessor_->DeleteEdgeTypeDescription(name); }
 
   std::optional<std::string> GetEdgeTypeDescription(std::string_view name) const {
-    return accessor_->GetEdgeTypeDescription(name);
+    return SchemaAccessor().GetEdgeTypeDescription(name);
   }
 
   void SetLabelPropertyDescription(std::span<std::string const> label_qualifier, std::string_view prop_name,
@@ -1324,7 +1330,7 @@ class DbAccessor final {
 
   std::optional<std::string> GetLabelPropertyDescription(std::span<std::string const> label_qualifier,
                                                          std::string_view prop_name) const {
-    return accessor_->GetLabelPropertyDescription(label_qualifier, prop_name);
+    return SchemaAccessor().GetLabelPropertyDescription(label_qualifier, prop_name);
   }
 
   void SetEdgeTypePropertyDescription(std::string_view edge_type_name, std::string_view prop_name,
@@ -1338,7 +1344,7 @@ class DbAccessor final {
 
   std::optional<std::string> GetEdgeTypePropertyDescription(std::string_view edge_type_name,
                                                             std::string_view prop_name) const {
-    return accessor_->GetEdgeTypePropertyDescription(edge_type_name, prop_name);
+    return SchemaAccessor().GetEdgeTypePropertyDescription(edge_type_name, prop_name);
   }
 
   void SetPropertyDescription(std::string_view prop_name, std::string_view desc) {
@@ -1348,7 +1354,7 @@ class DbAccessor final {
   bool DeletePropertyDescription(std::string_view prop_name) { return accessor_->DeletePropertyDescription(prop_name); }
 
   std::optional<std::string> GetPropertyDescription(std::string_view prop_name) const {
-    return accessor_->GetPropertyDescription(prop_name);
+    return SchemaAccessor().GetPropertyDescription(prop_name);
   }
 
   void SetPropertyValueDescription(std::string_view prop_name, storage::ExternalPropertyValue const &value,
@@ -1362,7 +1368,7 @@ class DbAccessor final {
 
   std::optional<std::string> GetPropertyValueDescription(std::string_view prop_name,
                                                          storage::ExternalPropertyValue const &value) const {
-    return accessor_->GetPropertyValueDescription(prop_name, value);
+    return SchemaAccessor().GetPropertyValueDescription(prop_name, value);
   }
 
   void SetEdgeTypePatternDescription(std::span<std::string const> from_labels, std::string_view edge_type_name,
@@ -1378,7 +1384,7 @@ class DbAccessor final {
   std::optional<std::string> GetEdgeTypePatternDescription(std::span<std::string const> from_labels,
                                                            std::string_view edge_type_name,
                                                            std::span<std::string const> to_labels) const {
-    return accessor_->GetEdgeTypePatternDescription(from_labels, edge_type_name, to_labels);
+    return SchemaAccessor().GetEdgeTypePatternDescription(from_labels, edge_type_name, to_labels);
   }
 
   void SetEdgeTypePatternPropertyDescription(std::span<std::string const> from_labels, std::string_view edge_type_name,
@@ -1397,16 +1403,16 @@ class DbAccessor final {
                                                                    std::string_view edge_type_name,
                                                                    std::span<std::string const> to_labels,
                                                                    std::string_view prop_name) const {
-    return accessor_->GetEdgeTypePatternPropertyDescription(from_labels, edge_type_name, to_labels, prop_name);
+    return SchemaAccessor().GetEdgeTypePatternPropertyDescription(from_labels, edge_type_name, to_labels, prop_name);
   }
 
   void SetDatabaseDescription(std::string_view desc) { accessor_->SetDatabaseDescription(desc); }
 
   bool DeleteDatabaseDescription() { return accessor_->DeleteDatabaseDescription(); }
 
-  std::optional<std::string> GetDatabaseDescription() const { return accessor_->GetDatabaseDescription(); }
+  std::optional<std::string> GetDatabaseDescription() const { return SchemaAccessor().GetDatabaseDescription(); }
 
-  std::vector<storage::DescriptionEntry> GetAllDescriptions() const { return accessor_->GetAllDescriptions(); }
+  std::vector<storage::DescriptionEntry> GetAllDescriptions() const { return SchemaAccessor().GetAllDescriptions(); }
 
   auto GetStorageAccessor() const -> storage::Storage::Accessor * { return accessor_; }
 
@@ -1422,7 +1428,7 @@ class DbAccessor final {
 
   void StopTtl() { accessor_->StopTtl(); }
 
-  storage::ttl::TtlInfo GetTtlConfig() const { return accessor_->GetTtlConfig(); }
+  storage::ttl::TtlInfo GetTtlConfig() const { return SchemaAccessor().GetTtlConfig(); }
 #endif
 };
 

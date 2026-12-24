@@ -39,11 +39,20 @@ namespace memgraph::versioning {
 class BranchCore;
 class BranchContext;
 
-// Builds a new branch's core from its fork point and runtime pin; the message of a failure is shown to the user.
+// Builds a new branch's core from its info (id and fork point) and runtime pin; the message of a failure is shown to
+// the user.
 using CoreFactory =
-    std::function<std::expected<std::unique_ptr<BranchCore>, std::string>(const ForkPoint &fork, uint64_t fork_ts)>;
+    std::function<std::expected<std::unique_ptr<BranchCore>, std::string>(const BranchInfo &info, uint64_t fork_ts)>;
 
 enum class DropResult : uint8_t { kDropped, kNotFound };
+
+// What DropBranch did; `id` is the dropped branch's, since the name can be re-created under a new id at once.
+struct Dropped {
+  DropResult result;
+  uint64_t id{0};
+
+  friend bool operator==(Dropped const &dropped, DropResult result) { return dropped.result == result; }
+};
 
 // A registered branch and the resources it owns: fork pin, directory and core. Shared by the VersionStore and every
 // holder (Checkout); the last owner destroys it, tearing down the core, releasing the pin and, if the branch was
@@ -73,12 +82,16 @@ class Branch : public std::enable_shared_from_this<Branch> {
   // pin but keeps its retention and ledger entry, and cannot be used; DROP BRANCH removes it.
   const std::optional<std::string> &unavailable_reason() const { return unavailable_reason_; }
 
-  // True once DropBranch removed the branch from the store; holders keep working on it.
+  // True once DropBranch removed the branch from the store and released its fork pin. Holders' open transactions keep
+  // working; a new Access is refused.
   bool dropped() const { return dropped_.load(std::memory_order_acquire); }
 
   // Null iff the branch has no core: unavailable, or created without a CoreFactory. Immutable once the branch is
   // published (CreateBranch; SetCore at startup, before sessions), so readers need no lock.
   BranchCore *core() const { return core_.get(); }
+
+  // The branch storage's unreleased deltas; 0 without a core.
+  uint64_t UnreleasedDeltas() const;
 
   // The branch's directory; its WAL is in BranchWalDirectory(directory()).
   const std::filesystem::path &directory() const { return directory_; }
@@ -90,7 +103,8 @@ class Branch : public std::enable_shared_from_this<Branch> {
   // BranchContext. Opens main at fork_ts() first, then the branch storage's accessor of `type` (lock order: main READ
   // -> branch storage); `isolation` defaults to main's current level. `timeout` is one deadline for both waits.
   // Requires a core and shared ownership of the branch.
-  // @throw storage::InvalidOperationException if fork_ts is no longer pinned, or the access type's timeout exception.
+  // @throw storage::InvalidOperationException if the branch was dropped or fork_ts is no longer pinned, or the access
+  // type's timeout exception.
   std::unique_ptr<BranchContext> Access(storage::StorageAccessType type,
                                         std::optional<storage::IsolationLevel> isolation = std::nullopt,
                                         std::optional<std::chrono::milliseconds> timeout = std::nullopt);
@@ -105,7 +119,7 @@ class Branch : public std::enable_shared_from_this<Branch> {
   // Startup only, before the branch is shared. Releases the fork pin.
   void SetUnavailable(std::string reason);
 
-  // Releases the fork pin once; a throw is logged.
+  // Releases the fork pin once (DropBranch, or the destructor if never dropped); a throw is logged.
   void ReleasePin_();
 
   std::string name_;
@@ -113,7 +127,10 @@ class Branch : public std::enable_shared_from_this<Branch> {
   std::optional<std::string> unavailable_reason_;
   std::filesystem::path directory_;
   std::function<void(uint64_t)> release_pin_;
+  // The pin's timestamp; immutable once the branch is shared (cleared only by SetUnavailable at startup).
   std::optional<uint64_t> fork_pin_;
+  // Whether the pin is still registered in main; cleared by the first ReleasePin_ (DropBranch or destruction).
+  std::atomic<bool> pin_held_{false};
   // Set by DropBranch under the store's exclusive lock; read by the destructor and by holders checking they are on a
   // dropped branch.
   std::atomic<bool> dropped_{false};
@@ -132,6 +149,8 @@ class VersionStore {
     BranchInfo info;
     uint64_t fork_ts;
     std::optional<std::string> unavailable_reason;
+    // See Branch::UnreleasedDeltas.
+    uint64_t unreleased_deltas;
   };
 
   // A branch loaded from the ledger with the pin registered for it on the rebuilt history (nullopt: none).
@@ -176,10 +195,10 @@ class VersionStore {
   // visible without its core; it must not call back into the store. Empty: the branch has no core.
   std::expected<BranchInfo, std::string> CreateBranch(std::string name, CoreFactory build_core = {});
 
-  // Drops `name` at once, whoever holds it. Holders keep working on the dropped branch; the pin and directory go with
-  // the last holder. A ledger write failure drops nothing; a crash before directory removal leaves it behind, its id
-  // never reused.
-  std::expected<DropResult, std::string> DropBranch(std::string_view name);
+  // Drops `name` at once, whoever holds it, and releases its fork pin. Transactions already open on it keep working
+  // (each holds its own pin reference); the directory goes with the last holder. A ledger write failure drops nothing;
+  // a crash before directory removal leaves it behind, its id never reused.
+  std::expected<Dropped, std::string> DropBranch(std::string_view name);
 
   std::optional<Listing> Get(std::string_view name) const;
 

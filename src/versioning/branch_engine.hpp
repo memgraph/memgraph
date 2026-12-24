@@ -30,6 +30,7 @@
 #include <vector>
 
 #include "memory/db_arena_fwd.hpp"
+#include "metrics/metric_handles.hpp"
 #include "storage/v2/edge_accessor.hpp"
 #include "storage/v2/edge_direction.hpp"
 #include "storage/v2/expanded_edges.hpp"
@@ -83,9 +84,11 @@ class BranchCore {
   // WAL) with `fork`'s gid floors and main's enum definitions. It has properties_on_edges and heavy edges whatever
   // main's config says, so code that interprets an EdgeRef read from main must consult MAIN's config
   // (`main().config_`). `fork_ts` is the branch's runtime fork pin (Branch::fork_ts()).
+  // `main_hold` is a main_lock_ READ hold the caller owns: Build reads under it instead of taking a second one, which
+  // would queue behind a waiting UNIQUE the caller's own hold blocks. It is back with the caller on return.
   static std::expected<std::unique_ptr<BranchCore>, BuildError> Build(storage::InMemoryStorage &main,
                                                                       const ForkPoint &fork, uint64_t fork_ts,
-                                                                      uint64_t branch_id);
+                                                                      uint64_t branch_id, storage::LentHold main_hold);
 
   BranchCore(const BranchCore &) = delete;
   BranchCore &operator=(const BranchCore &) = delete;
@@ -96,6 +99,11 @@ class BranchCore {
   storage::InMemoryStorage &branch_storage() { return *branch_storage_; }
 
   storage::InMemoryStorage &main() { return *main_; }
+
+  // Deltas the branch storage holds that no GC has freed yet; apart from main's gauge.
+  uint64_t UnreleasedDeltas() const noexcept {
+    return static_cast<uint64_t>(metrics::GaugeHandle{delta_gauge_.get()}.Value());
+  }
 
   // Per-kind change filters (branch_change_filter.hpp); lock-free, safe for concurrent sessions. The first Record
   // of a kind allocates its words and can throw std::bad_alloc, before the caller writes anything.
@@ -144,7 +152,7 @@ class BranchCore {
  private:
   friend class Branch;
 
-  BranchCore(storage::InMemoryStorage *main, const ForkPoint &fork,
+  BranchCore(storage::InMemoryStorage *main, const ForkPoint &fork, std::unique_ptr<prometheus::Gauge> delta_gauge,
              std::unique_ptr<storage::InMemoryStorage> branch_storage);
 
   // Branch::Access (the public entry point) documents the contract. `branch` owns this core and is kept alive for the
@@ -163,6 +171,8 @@ class BranchCore {
   IndexKeyParts key_parts_;
   std::vector<storage::PropertyId> indexed_properties_;
   std::vector<storage::PropertyId> indexed_edge_properties_;
+  // The branch storage's unreleased-delta gauge, unregistered; declared before the storage so it outlives it.
+  std::unique_ptr<prometheus::Gauge> delta_gauge_;
   std::unique_ptr<storage::InMemoryStorage> branch_storage_;
   ObjectCounts fork_counts_;
 
@@ -367,6 +377,10 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   std::optional<storage::EdgeAccessor> FindCreatedEdge(storage::Gid edge_gid, storage::Gid from_gid,
                                                        storage::View view);
 
+  // The base vertices whose overlay is committed-deleted as of this accessor's start; the counts below do not subtract
+  // them.
+  uint64_t DeletedBaseVertexCount();
+
   // Unkeyed: the branch's whole count (BranchCore::ApproximateCounts). Keyed: main at the fork plus the branch
   // storage's own, so base objects the branch deleted or re-keyed still count; the whole count if either lacks the
   // index. A bounded scan's estimate adds the two the same way. Index stats are main's.
@@ -470,7 +484,7 @@ class BranchContext final : private CoreLifetime, public storage::InMemoryStorag
   // Not probed for visibility: an overlay is never created or deleted by a delta.
   storage::VertexAccessor OverlayAccessor(storage::Vertex *overlay);
 
-  // Main's `base_vertex` (an overlay's, pinned for the branch's life and visible at the fork) as a base accessor on
+  // Main's `base_vertex` (an overlay's, pinned until dropped, visible at the fork) as a base accessor on
   // this transaction's historical accessor; not probed for visibility.
   storage::VertexAccessor BaseVertexAccessor(storage::Vertex *base_vertex);
 
