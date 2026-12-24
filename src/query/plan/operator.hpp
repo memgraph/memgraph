@@ -1295,6 +1295,8 @@ class Produce : public memgraph::query::plan::LogicalOperator {
 
   std::shared_ptr<memgraph::query::plan::LogicalOperator> input_;
   std::vector<NamedExpression *> named_expressions_;
+  /// The view the items are read at. NEW by default: a projection returns what the command wrote.
+  storage::View view_{storage::View::NEW};
 
   std::string ToString(const DbAccessor *dba) const override;
 
@@ -1948,6 +1950,8 @@ class Accumulate : public memgraph::query::plan::LogicalOperator {
   std::shared_ptr<memgraph::query::plan::LogicalOperator> input_;
   std::vector<Symbol> symbols_;
   bool advance_command_;
+  /// Pass the rows through unbuffered when View::OLD hides this command's writes. The input reads only at OLD.
+  bool stream_on_snapshot_{false};
 
   std::unique_ptr<LogicalOperator> Clone(AstStorage *storage) const override;
 };

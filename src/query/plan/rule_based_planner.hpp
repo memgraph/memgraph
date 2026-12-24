@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "flags/run_time_configurable.hpp"
+#include "query/frontend/semantic/rw_checker.hpp"
 #include "query/plan/operator.hpp"
 #include "query/plan/preprocess.hpp"
 #include "query/plan/rewrite/general.hpp"
@@ -254,6 +255,20 @@ std::unique_ptr<LogicalOperator> GenWith(With &with, std::unique_ptr<LogicalOper
                                          SubqueryContext &subquery_ctx, Expression *commit_frequency,
                                          bool in_subquery_body, const std::unordered_set<Symbol> &scoped_call_imports);
 
+/// The clauses of one UNION leg, by what follows them.
+struct ClausesBeforeWrites {
+  /// A writing clause or a writing CALL body follows, and no `CALL {} IN TRANSACTIONS`: rows stream into that one.
+  std::unordered_set<const Clause *> before_write;
+  /// A writing CALL body follows: it may advance the command for each outer row.
+  std::unordered_set<const Clause *> before_writing_call;
+};
+
+ClausesBeforeWrites FindClausesBeforeWrites(const QueryPart &part);
+
+/// Makes the topmost projection of @p root read at OLD, which hides a later write of the same command. Changes nothing
+/// and returns false when a branch in the tree may read at NEW for each row.
+bool TryReadProjectionAtOld(LogicalOperator &root);
+
 std::unique_ptr<LogicalOperator> GenUnion(const CypherUnion &cypher_union, std::shared_ptr<LogicalOperator> left_op,
                                           std::shared_ptr<LogicalOperator> right_op, SymbolTable &symbol_table);
 
@@ -319,7 +334,7 @@ inline bool ProducesNoColumns(const LogicalOperator &op, const SymbolTable &symb
 template <class TPlanningContext>
 class RuleBasedPlanner : public SubqueryBranchPlanner {
  public:
-  explicit RuleBasedPlanner(TPlanningContext *context) : context_(context) {}
+  explicit RuleBasedPlanner(TPlanningContext *context) : context_(context), graph_free_(*context->symbol_table) {}
 
   /// Implements SubqueryBranchPlanner interface
   std::unique_ptr<LogicalOperator> Plan(const PatternComprehensionMatching &matching, storage::View view,
@@ -347,9 +362,15 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
     uint64_t procedure_id = 1;
     bool const has_periodic_commit = query_parts.commit_frequency != nullptr;
     bool const is_root_query = !query_parts.is_subquery;
+    // A barrier buffers every row, which a periodic commit exists to avoid: none under one, nested bodies included.
+    auto const restore_periodic =
+        utils::OnScopeExit{[this, saved = under_periodic_commit_] { under_periodic_commit_ = saved; }};
+    under_periodic_commit_ = under_periodic_commit_ || has_periodic_commit;
 
     // in CALL with scoped variables, we immediately have some bound variables to work with
     auto const initial_bound_symbols = context.bound_symbols;
+    // Whether View::OLD still misses a write of this command. Unlike `wrote_since_with`, it outlives a UNION part.
+    bool write_pending = false;
     for (const auto &query_part : query_parts.query_parts) {
       context.bound_symbols = initial_bound_symbols;
       std::unique_ptr<LogicalOperator> input_op;
@@ -365,6 +386,9 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
 
       // Whether this UNION part wrote since its last WITH.
       bool wrote_since_with = false;
+      // A projection these precede is materialised before the write, so the write cannot change what it reads.
+      auto const [before_write, before_writing_call] =
+          under_periodic_commit_ ? impl::ClausesBeforeWrites{} : impl::FindClausesBeforeWrites(query_part);
       for (const auto &single_query_part : query_part.single_query_parts) {
         // Installed before HandleMatching, which plans MATCH-clause comprehensions through the same member.
         auto const restore_symbols = utils::OnScopeExit{
@@ -477,6 +501,7 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
 
         for (const auto &clause : single_query_part.remaining_clauses) {
           MG_ASSERT(!utils::IsSubtype(*clause, Match::kType), "Unexpected Match in remaining clauses");
+          graph_free_.AddBoundBy(*clause);
 
           SubqueryContext subquery_ctx{.pending_comprehensions = pending_comprehensions,
                                        .pending_subqueries = pending_subqueries,
@@ -526,6 +551,20 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
                                      nullptr,
                                      context.in_subquery_body,
                                      context.scoped_call_imports);
+            // The Accumulate below the projection advanced the command.
+            if (wrote_since_with) write_pending = false;
+            if (before_write.contains(clause) && ProjectionNeedsBarrier(*with, graph_free_)) {
+              // A CALL body runs again after its own write, so only a root query can rely on View::OLD.
+              bool const old_hides_later_writes =
+                  is_root_query && !write_pending && !before_writing_call.contains(clause);
+              bool const stream = old_hides_later_writes && impl::TryReadProjectionAtOld(*input_op);
+              auto barrier = std::make_unique<Accumulate>(
+                  std::move(input_op),
+                  std::vector<Symbol>(context.bound_symbols.begin(), context.bound_symbols.end()),
+                  /*advance_command=*/false);
+              barrier->stream_on_snapshot_ = stream;
+              input_op = std::move(barrier);
+            }
             // WITH clause advances the command, so reset the flag.
             wrote_since_with = false;
           } else if (IsWriteClause(clause)) {
@@ -657,14 +696,22 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
                                       scoped_variables);
             if (subquery->writes) {
               wrote_since_with = true;
-              if (!has_periodic_commit) {
-                input_op = std::make_unique<Accumulate>(
-                    std::move(input_op), input_op->ModifiedSymbols(*context.symbol_table), is_root_query);
-              }
+              write_pending = true;
+            }
+            // Above the Apply, so the barrier also covers a body correlated to the outer row.
+            bool const periodic_call = call_sub->cypher_query_->pre_query_directives_.commit_frequency_ != nullptr;
+            auto const body = InspectCallBody(*subquery, graph_free_);
+            if (body.reads_graph) graph_free_.RemoveColumnsOf(*subquery);
+            bool const barrier = !periodic_call && before_write.contains(clause) && body.computes && body.reads_graph;
+            if ((subquery->writes && !has_periodic_commit) || barrier) {
+              input_op = std::make_unique<Accumulate>(std::move(input_op),
+                                                      input_op->ModifiedSymbols(*context.symbol_table),
+                                                      /*advance_command=*/subquery->writes && is_root_query);
             }
           } else {
             throw utils::NotYetImplemented("clause '{}' conversion to operator(s)", clause->GetTypeInfo().name);
           }
+          if (IsWritingClause(*clause)) write_pending = true;
         }
       }
 
@@ -764,12 +811,18 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
   }
 
   TPlanningContext *context_;
+
+  /// Of the whole query: each symbol is unique in it, so what one body adds is sound in every other.
+  GraphFreeSymbols graph_free_;
   /// Whether the EXISTS subquery branch currently being planned is spliced after a write in its enclosing query part.
   /// The recursive plan of a subquery body starts a fresh query part with no write history, so without this its
   /// matchings would read View::OLD and miss a write the branch is supposed to see. Every view decision inside the
   /// branch consults it, not just the body's own MATCH: a body WITH/RETURN plans its comprehensions and nested EXISTS
   /// on demand through `branch_sees_write`, and a body MATCH's WHERE reaches `MakeSubqueryFilter`.
   bool subquery_branch_after_write_{false};
+
+  /// Whether the query being planned, or one enclosing this subquery body, commits periodically.
+  bool under_periodic_commit_{false};
 
   /// What the query part being planned binds. Scoped to one query part and saved/restored around it, because a
   /// subquery re-enters `PlanQueryPart` on this same object.

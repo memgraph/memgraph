@@ -2264,6 +2264,7 @@ std::vector<Symbol> ExpandVariable::ModifiedSymbols(const SymbolTable &table) co
   auto symbols = input_->ModifiedSymbols(table);
   symbols.emplace_back(common_.node_symbol);
   symbols.emplace_back(common_.edge_symbol);
+  if (total_weight_) symbols.emplace_back(*total_weight_);
   return symbols;
 }
 
@@ -5942,6 +5943,7 @@ std::unique_ptr<LogicalOperator> Produce::Clone(AstStorage *storage) const {
   for (auto i2 = 0; i2 < named_expressions_.size(); ++i2) {
     object->named_expressions_[i2] = named_expressions_[i2] ? named_expressions_[i2]->Clone(storage) : nullptr;
   }
+  object->view_ = view_;
   return object;
 }
 
@@ -5961,9 +5963,8 @@ bool Produce::ProduceCursor::Pull(Frame &frame, ExecutionContext &context) {
   AbortCheck(context);
 
   if (input_cursor_->Pull(frame, context)) {
-    // Produce should always yield the latest results.
     ExpressionEvaluator evaluator{
-        &frame, context, kEvaluatedAt<Produce>, context.frame_change_collector, &context.number_of_hops};
+        &frame, context, EvaluatedAt(self_), context.frame_change_collector, &context.number_of_hops};
 
     for (auto *named_expr : self_.named_expressions_) {
       named_expr->Accept(evaluator);
@@ -7696,6 +7697,8 @@ class AccumulateCursor : public Cursor {
     SCOPED_PROFILE_OP("Accumulate");
 
     auto &dba = *context.db_accessor;
+    // Decided here and not in the plan: a cached plan runs in every storage mode and isolation level.
+    if (self_.stream_on_snapshot_ && dba.IsSnapshotStable()) return input_cursor_->Pull(frame, context);
     // cache all the input
     if (!pulled_all_input_) {
       while (input_cursor_->Pull(frame, context)) {
@@ -7749,6 +7752,7 @@ std::unique_ptr<LogicalOperator> Accumulate::Clone(AstStorage *storage) const {
   object->input_ = input_ ? input_->Clone(storage) : nullptr;
   object->symbols_ = symbols_;
   object->advance_command_ = advance_command_;
+  object->stream_on_snapshot_ = stream_on_snapshot_;
   return object;
 }
 
@@ -8753,10 +8757,11 @@ UniqueCursorPtr Merge::MakeCursor(utils::MemoryResource *mem, metrics::DatabaseM
 
 std::vector<Symbol> Merge::ModifiedSymbols(const SymbolTable &table) const {
   auto symbols = input_->ModifiedSymbols(table);
-  // Match and create branches should have the same symbols, so just take one
-  // of them.
-  auto my_symbols = merge_match_->OutputSymbols(table);
-  symbols.insert(symbols.end(), my_symbols.begin(), my_symbols.end());
+  // Both branches bind the same symbols, so take one of them. It starts from the bound symbols, which the input
+  // already lists.
+  for (auto const &symbol : merge_match_->ModifiedSymbols(table)) {
+    if (!std::ranges::contains(symbols, symbol)) symbols.push_back(symbol);
+  }
   return symbols;
 }
 

@@ -23,6 +23,7 @@
 #include <utility>
 
 #include "query/frontend/ast/ast.hpp"
+#include "query/frontend/semantic/rw_checker.hpp"
 #include "query/frontend/semantic/symbol_table.hpp"
 #include "query/plan/operator.hpp"
 #include "query/plan/preprocess.hpp"
@@ -1374,6 +1375,87 @@ std::unique_ptr<LogicalOperator> GenUnion(const CypherUnion &cypher_union, std::
 Symbol GetSymbol(NodeAtom *atom, const SymbolTable &symbol_table) { return symbol_table.at(*atom->identifier_); }
 
 Symbol GetSymbol(EdgeAtom *atom, const SymbolTable &symbol_table) { return symbol_table.at(*atom->identifier_); }
+
+ClausesBeforeWrites FindClausesBeforeWrites(const QueryPart &part) {
+  struct ClauseWrites {
+    const Clause *clause;
+    bool writes;
+    bool is_call;
+    bool is_periodic;
+  };
+
+  std::vector<ClauseWrites> clause_writes;
+  for (const auto &single_part : part.single_query_parts) {
+    size_t subquery_id = 0;
+    for (const auto *clause : single_part.remaining_clauses) {
+      if (const auto *call = utils::Downcast<const CallSubquery>(clause)) {
+        bool const body_writes = single_part.subqueries[subquery_id++]->writes;
+        bool const periodic = call->cypher_query_->pre_query_directives_.commit_frequency_ != nullptr;
+        clause_writes.emplace_back(clause, body_writes, /*is_call=*/true, periodic);
+      } else {
+        clause_writes.emplace_back(clause, IsWritingClause(*clause), /*is_call=*/false, /*is_periodic=*/false);
+      }
+    }
+  }
+  ClausesBeforeWrites result;
+  bool write_follows = false;
+  bool writing_call_follows = false;
+  for (const auto &[clause, writes, is_call, is_periodic] : clause_writes | std::views::reverse) {
+    if (write_follows) result.before_write.insert(clause);
+    if (writing_call_follows) result.before_writing_call.insert(clause);
+    if (is_periodic) break;
+    write_follows = write_follows || writes;
+    writing_call_follows = writing_call_follows || (is_call && writes);
+  }
+  return result;
+}
+
+namespace {
+
+/// Finds the topmost projection, and whether the tree holds a branch: its Produce or Aggregate reads at NEW.
+class ProjectionFinder final : public HierarchicalLogicalOperatorVisitor {
+ public:
+  using HierarchicalLogicalOperatorVisitor::PostVisit;
+  using HierarchicalLogicalOperatorVisitor::PreVisit;
+  using HierarchicalLogicalOperatorVisitor::Visit;
+
+  bool Visit(Once & /*unused*/) override { return true; }
+
+  bool PreVisit(Produce &op) override {
+    if (!projection_) projection_ = &op;
+    return true;
+  }
+
+  /// A buffering Accumulate drains everything below it before the first row, so no later write is seen there.
+  bool PreVisit(Accumulate &op) override { return op.stream_on_snapshot_; }
+
+  bool PreVisit(RollUpApply & /*unused*/) override { return FoundBranch(); }
+
+  bool PreVisit(EvaluatePatternFilter & /*unused*/) override { return FoundBranch(); }
+
+  bool PreVisit(Apply & /*unused*/) override { return FoundBranch(); }
+
+  bool PreVisit(PeriodicSubquery & /*unused*/) override { return FoundBranch(); }
+
+  Produce *projection_{nullptr};
+  bool has_branch_{false};
+
+ private:
+  bool FoundBranch() {
+    has_branch_ = true;
+    return false;
+  }
+};
+
+}  // namespace
+
+bool TryReadProjectionAtOld(LogicalOperator &root) {
+  ProjectionFinder finder;
+  root.Accept(finder);
+  if (finder.has_branch_ || !finder.projection_) return false;
+  finder.projection_->view_ = storage::View::OLD;
+  return true;
+}
 
 }  // namespace impl
 

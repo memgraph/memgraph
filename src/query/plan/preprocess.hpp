@@ -802,6 +802,41 @@ struct ConditionalQueryParts {
 /// AST nodes.
 QueryParts CollectQueryParts(SymbolTable &, AstStorage &, CypherQuery *, bool is_subquery);
 
+/// The symbols of a query that cannot hold a node, an edge or a path, so that no write changes what is read from them.
+/// A symbol of unknown origin is not one: a YIELD, a matched entity or a column of a UNION body.
+class GraphFreeSymbols {
+ public:
+  explicit GraphFreeSymbols(const SymbolTable &symbol_table) : symbol_table_(&symbol_table) {}
+
+  /// Adds the file row, UNWIND variable or projected alias that @p clause binds, if it is graph-free.
+  void AddBoundBy(const Clause &clause);
+
+  /// For a CALL body that reads the graph: the graph decides whether an OPTIONAL CALL nulls even a constant column.
+  void RemoveColumnsOf(const QueryParts &body);
+
+  bool IsGraphFree(Expression &expression) const;
+
+  bool IsGraphFree(Clause &clause) const;
+
+ private:
+  const SymbolTable *symbol_table_;
+  std::unordered_set<Symbol> symbols_;
+};
+
+/// Whether a later write can change what @p with projects: it computes an item, and an item or its WHERE reads the
+/// graph. A plain aggregate is exempt, as `Aggregate` reads all its rows before the first write.
+bool ProjectionNeedsBarrier(const With &with, const GraphFreeSymbols &graph_free);
+
+/// What the clauses of a CALL body do, nested bodies included. A later write can change the columns when both hold.
+struct CallBodyTraits {
+  /// An aggregate counts, unlike in a WITH, because the body aggregates again for each outer row.
+  bool computes = false;
+  bool reads_graph = false;
+};
+
+/// Call it once the body is planned, which adds the body's symbols to @p graph_free.
+CallBodyTraits InspectCallBody(const QueryParts &body, const GraphFreeSymbols &graph_free);
+
 /**
  * @brief Split expression on AND operators; useful for splitting single filters
  *

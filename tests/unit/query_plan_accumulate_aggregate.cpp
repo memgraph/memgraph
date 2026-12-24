@@ -165,6 +165,55 @@ TEST_F(QueryPlanTest, AccumulateAdvance) {
   check(true);
 }
 
+// A cached plan runs in every storage mode and isolation level, so the cursor and not the plan decides whether a
+// barrier may stream. Rows it has yet to pull see a write folded in meanwhile only when it does.
+TEST_F(QueryPlanTest, AccumulateStreamsOnlyOnASnapshot) {
+  using memgraph::storage::IsolationLevel;
+  using memgraph::storage::StorageMode;
+  auto const second_value = [&](StorageMode storage_mode, IsolationLevel isolation_level) {
+    db.reset();
+    auto memory_storage = std::make_unique<memgraph::storage::InMemoryStorage>(config);
+    memory_storage->SetStorageMode(storage_mode);
+    db = std::move(memory_storage);
+    auto storage_dba = db->Access(memgraph::storage::WRITE, isolation_level, std::nullopt);
+    memgraph::query::DbAccessor dba(storage_dba.get());
+    auto const prop = dba.NameToProperty("x");
+    std::vector<memgraph::query::VertexAccessor> vertices{dba.InsertVertex(), dba.InsertVertex()};
+    for (auto &vertex : vertices) {
+      EXPECT_TRUE(vertex.SetProperty(prop, memgraph::storage::PropertyValue(1)).has_value());
+    }
+    dba.AdvanceCommand();
+
+    SymbolTable symbol_table;
+    auto n = MakeScanAll(storage, symbol_table, "n");
+    auto *item =
+        NEXPR("c", PROPERTY_LOOKUP(dba, IDENT("n")->MapTo(n.sym_), prop))->MapTo(symbol_table.CreateSymbol("c", true));
+    auto const c = symbol_table.at(*item);
+    auto produce = MakeProduce(n.op_, item);
+    produce->view_ = memgraph::storage::View::OLD;
+    auto accumulate = std::make_shared<Accumulate>(produce, std::vector<Symbol>{c});
+    accumulate->stream_on_snapshot_ = true;
+
+    auto context = MakeContext(storage, symbol_table, &dba);
+    Frame frame(context.symbol_table.max_position());
+    auto const plan = accumulate->Clone(&storage);
+    auto cursor = plan->MakeCursor(memgraph::utils::NewDeleteResource(), TestMetricHandles());
+    EXPECT_TRUE(cursor->Pull(frame, context));
+    for (auto &vertex : vertices) {
+      EXPECT_TRUE(vertex.SetProperty(prop, memgraph::storage::PropertyValue(100)).has_value());
+    }
+    dba.AdvanceCommand();
+    EXPECT_TRUE(cursor->Pull(frame, context));
+    auto const value = frame[c].ValueInt();
+    EXPECT_FALSE(cursor->Pull(frame, context));
+    return value;
+  };
+  EXPECT_EQ(second_value(StorageMode::IN_MEMORY_TRANSACTIONAL, IsolationLevel::SNAPSHOT_ISOLATION), 100);
+  EXPECT_EQ(second_value(StorageMode::IN_MEMORY_TRANSACTIONAL, IsolationLevel::READ_COMMITTED), 1);
+  EXPECT_EQ(second_value(StorageMode::IN_MEMORY_TRANSACTIONAL, IsolationLevel::READ_UNCOMMITTED), 1);
+  EXPECT_EQ(second_value(StorageMode::IN_MEMORY_ANALYTICAL, IsolationLevel::SNAPSHOT_ISOLATION), 1);
+}
+
 /** Test fixture for all the aggregation ops in one return. */
 class QueryPlanAggregateOps : public QueryPlanTest {
  protected:
@@ -2157,6 +2206,18 @@ TEST_F(QueryPlanTest, PrefetchPropertiesKeepsItsReadOrderThroughAClone) {
   ASSERT_EQ(results[0].size(), 2);
   EXPECT_EQ(results[0][0].ValueInt(), 2);
   EXPECT_EQ(results[0][1].ValueInt(), 1);
+}
+
+TEST_F(QueryPlanTest, MergeListsEachModifiedSymbolOnce) {
+  SymbolTable symbol_table;
+  auto const bound = symbol_table.CreateSymbol("bound", true);
+  auto const merged = symbol_table.CreateSymbol("merged", true);
+
+  auto const input = std::make_shared<ScanAll>(std::make_shared<Once>(), bound);
+  auto const match = std::make_shared<ScanAll>(std::make_shared<Once>(std::vector{bound}), merged);
+  memgraph::query::plan::Merge const merge{input, match, std::make_shared<Once>(std::vector{bound})};
+
+  EXPECT_THAT(merge.ModifiedSymbols(symbol_table), testing::UnorderedElementsAre(bound, merged));
 }
 
 TEST_F(QueryPlanTest, PrefetchPropertiesModifiedSymbols) {
