@@ -751,3 +751,70 @@ Feature: With
             | c   |
             | 1   |
             | 100 |
+
+    Scenario: A node that MERGE binds is still bound past a CALL body and a later write
+        Given an empty graph
+        And having executed:
+            """
+            UNWIND range(1, 3) AS i CREATE (:T {i: i})
+            """
+        And having executed:
+            """
+            CREATE (:Hub {name: 'h'})
+            """
+        And having executed:
+            """
+            UNWIND [1, 2] AS i
+            MERGE (t:T {i: i})
+            CALL { MATCH (h:Hub) RETURN h.name AS name }
+            DETACH DELETE t
+            """
+        When executing query:
+            """
+            MATCH (n) RETURN labels(n) AS labels, n.i AS i
+            """
+        Then the result should be:
+            | labels  | i    |
+            | ['T']   | 3    |
+            | ['Hub'] | null |
+
+    Scenario: The total weight of a weighted path keeps its value past a CALL body and a later write
+        Given an empty graph
+        And having executed:
+            """
+            CREATE (:N {i: 1})-[:E {w: 1}]->(:N {i: 2})-[:E {w: 2}]->(:N {i: 3}), (:Z {x: 1})
+            """
+        And having executed:
+            """
+            MATCH (:N {i: 1})-[*WSHORTEST (r, n | r.w) total]->(b:N)
+            CALL { MATCH (z:Z) RETURN z.x + 0 AS x }
+            CREATE (:L {i: b.i, total: total})
+            """
+        When executing query:
+            """
+            MATCH (l:L) RETURN l.i AS i, l.total AS total
+            """
+        Then the result should be:
+            | i | total |
+            | 2 | 1     |
+            | 3 | 3     |
+
+    Scenario: The total weight of a weighted path keeps its value in a join with another pattern
+        Given an empty graph
+        And having executed:
+            """
+            CREATE (:N {i: 1})-[:E {w: 1}]->(:N {i: 2})-[:E {w: 2}]->(:N {i: 3})
+            """
+        And having executed:
+            """
+            UNWIND range(1, 300) AS i CREATE (:Z {i: i})
+            """
+        When executing query:
+            """
+            MATCH (:N {i: 1})-[*WSHORTEST (r, n | r.w) total]->(b:N), (z:Z) WHERE z.i = b.i
+            RETURN b.i AS i, total
+            """
+        Then the result should be:
+            | i | total |
+            | 2 | 1     |
+            | 3 | 3     |

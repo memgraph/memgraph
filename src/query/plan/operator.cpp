@@ -2264,6 +2264,7 @@ std::vector<Symbol> ExpandVariable::ModifiedSymbols(const SymbolTable &table) co
   auto symbols = input_->ModifiedSymbols(table);
   symbols.emplace_back(common_.node_symbol);
   symbols.emplace_back(common_.edge_symbol);
+  if (total_weight_) symbols.emplace_back(*total_weight_);
   return symbols;
 }
 
@@ -8756,10 +8757,11 @@ UniqueCursorPtr Merge::MakeCursor(utils::MemoryResource *mem, metrics::DatabaseM
 
 std::vector<Symbol> Merge::ModifiedSymbols(const SymbolTable &table) const {
   auto symbols = input_->ModifiedSymbols(table);
-  // Match and create branches should have the same symbols, so just take one
-  // of them.
-  auto my_symbols = merge_match_->OutputSymbols(table);
-  symbols.insert(symbols.end(), my_symbols.begin(), my_symbols.end());
+  // Both branches bind the same symbols, so take one of them. It starts from the bound symbols, which the input
+  // already lists.
+  for (auto const &symbol : merge_match_->ModifiedSymbols(table)) {
+    if (!std::ranges::contains(symbols, symbol)) symbols.push_back(symbol);
+  }
   return symbols;
 }
 

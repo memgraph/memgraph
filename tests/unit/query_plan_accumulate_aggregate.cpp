@@ -2208,6 +2208,18 @@ TEST_F(QueryPlanTest, PrefetchPropertiesKeepsItsReadOrderThroughAClone) {
   EXPECT_EQ(results[0][1].ValueInt(), 1);
 }
 
+TEST_F(QueryPlanTest, MergeListsEachModifiedSymbolOnce) {
+  SymbolTable symbol_table;
+  auto const bound = symbol_table.CreateSymbol("bound", true);
+  auto const merged = symbol_table.CreateSymbol("merged", true);
+
+  auto const input = std::make_shared<ScanAll>(std::make_shared<Once>(), bound);
+  auto const match = std::make_shared<ScanAll>(std::make_shared<Once>(std::vector{bound}), merged);
+  memgraph::query::plan::Merge const merge{input, match, std::make_shared<Once>(std::vector{bound})};
+
+  EXPECT_THAT(merge.ModifiedSymbols(symbol_table), testing::UnorderedElementsAre(bound, merged));
+}
+
 TEST_F(QueryPlanTest, PrefetchPropertiesModifiedSymbols) {
   auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
