@@ -11,14 +11,21 @@
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
+#include <string>
+#include <string_view>
 #include <unordered_map>
+#include <vector>
 
 #include "license/license.hpp"
 #include "query/frontend/ast/ast.hpp"
 #include "query/frontend/ast/ast_visitor.hpp"
+#include "query/frontend/ast/cypher_main_visitor.hpp"
 #include "query/frontend/ast/query/tenant_profile.hpp"
 #include "query/frontend/ast/query/user_profile.hpp"
+#include "query/frontend/opencypher/parser.hpp"
 #include "query/frontend/semantic/required_privileges.hpp"
+#include "query/parameters.hpp"
+#include "utils/string.hpp"
 
 #include "plan/operator.hpp"
 #include "query_common.hpp"
@@ -317,6 +324,86 @@ TEST_F(TestPrivilegeExtractor, ShowQueryCallableMappingsQuery) {
   auto *query = storage.Create<ShowQueryCallableMappingsQuery>();
   EXPECT_THAT(GetRequiredPrivileges(query), UnorderedElementsAre(AuthQuery::Privilege::CONFIG));
 }
+
+/// A clause with one slot for an expression, which may or may not read the graph.
+struct GraphReadCase {
+  std::string_view name;
+  /// The query, with `<expr>` for the slot.
+  std::string_view query;
+  /// What the query needs when the slot does not read the graph.
+  std::vector<AuthQuery::Privilege> clause_privileges;
+};
+
+class TestGraphReadPrivilege : public TestPrivilegeExtractor, public ::testing::WithParamInterface<GraphReadCase> {
+ protected:
+  static std::string QueryWith(std::string_view expression) {
+    return memgraph::utils::Replace(GetParam().query, "<expr>", expression);
+  }
+
+  std::vector<AuthQuery::Privilege> PrivilegesOf(const std::string &text) {
+    ::frontend::opencypher::Parser parser{text};
+    Parameters parameters;
+    memgraph::query::frontend::CypherMainVisitor visitor{
+        memgraph::query::frontend::ParsingContext{}, &storage, &parameters};
+    visitor.visit(parser.tree());
+    return GetRequiredPrivileges(visitor.query());
+  }
+};
+
+// The planner refuses some of these forms in some of these clauses. The privilege must not depend on that.
+TEST_P(TestGraphReadPrivilege, NeedsMatch) {
+  auto expected = GetParam().clause_privileges;
+  expected.push_back(AuthQuery::Privilege::MATCH);
+  for (const std::string_view read :
+       {"size([(a:L)-[:T]->(b) | b.v])", "exists((:L)-[:T]->())", "((:L)-[:T]->())", "COUNT { MATCH (a:L) }"}) {
+    const auto text = QueryWith(read);
+    SCOPED_TRACE(text);
+    EXPECT_THAT(PrivilegesOf(text), ::testing::UnorderedElementsAreArray(expected));
+  }
+}
+
+TEST_P(TestGraphReadPrivilege, PatternlessBodyNeedsNoMatch) {
+  const auto text = QueryWith("COUNT { RETURN 1 }");
+  SCOPED_TRACE(text);
+  EXPECT_THAT(PrivilegesOf(text), ::testing::UnorderedElementsAreArray(GetParam().clause_privileges));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Clauses, TestGraphReadPrivilege,
+    ::testing::Values(
+        GraphReadCase{"Return", "RETURN <expr> AS r", {}}, GraphReadCase{"With", "WITH <expr> AS r RETURN r", {}},
+        GraphReadCase{"Unwind", "UNWIND [<expr>] AS r RETURN r", {}},
+        GraphReadCase{"YieldWhere", "CALL mg.procedures() YIELD name WHERE <expr> = 1 RETURN name", {}},
+        GraphReadCase{"CallArgument",
+                      "CALL mg.get_module_file(toString(<expr>)) YIELD content RETURN content",
+                      {AuthQuery::Privilege::MODULE_READ}},
+        GraphReadCase{"CreateNodeMap", "CREATE (:P), (:Q {r: <expr>})", {AuthQuery::Privilege::CREATE}},
+        // The list checks that no leaf ends the walk before the read.
+        GraphReadCase{"SetProperty", "WITH null AS q SET q.r = [1, $p, E::V, <expr>]", {AuthQuery::Privilege::SET}},
+        GraphReadCase{"SetProperties", "WITH null AS q SET q = {r: <expr>}", {AuthQuery::Privilege::SET}},
+        GraphReadCase{"SetLabel", "WITH null AS q SET q:$(toString(<expr>))", {AuthQuery::Privilege::SET}},
+        GraphReadCase{"RemovePropertyKey", "WITH null AS q REMOVE q[toString(<expr>)]", {AuthQuery::Privilege::REMOVE}},
+        GraphReadCase{"RemoveLabel", "WITH null AS q REMOVE q:$(toString(<expr>))", {AuthQuery::Privilege::REMOVE}},
+        GraphReadCase{
+            "Delete", "WITH null AS q DELETE CASE WHEN <expr> = 1 THEN q END", {AuthQuery::Privilege::DELETE}},
+        GraphReadCase{"MergeMap", "MERGE (:Q {r: <expr>})", {AuthQuery::Privilege::MERGE}},
+        // MERGE covers its own ON CREATE and ON MATCH: neither needs SET.
+        GraphReadCase{
+            "MergeOnCreate", "MERGE (q:Q) ON CREATE SET q.v = 1, q.r = <expr>", {AuthQuery::Privilege::MERGE}},
+        GraphReadCase{
+            "MergeOnMatch", "MERGE (q:Q) ON MATCH SET q.v = 1, q:$(toString(<expr>))", {AuthQuery::Privilege::MERGE}},
+        GraphReadCase{
+            "MergeOnCreateProperties", "MERGE (q:Q) ON CREATE SET q += {r: <expr>}", {AuthQuery::Privilege::MERGE}},
+        GraphReadCase{"SetAfterMerge",
+                      "MERGE (q:Q) ON CREATE SET q.v = 1 SET q.r = <expr>",
+                      {AuthQuery::Privilege::MERGE, AuthQuery::Privilege::SET}},
+        GraphReadCase{"ForeachBody", "FOREACH (i IN [1] | CREATE (:Q {r: <expr>}))", {AuthQuery::Privilege::CREATE}},
+        GraphReadCase{"NestedCallSubqueryWrite",
+                      "CALL { CALL { CREATE (:Q {r: <expr>}) } } RETURN 1",
+                      {AuthQuery::Privilege::CREATE}},
+        GraphReadCase{"Union", "RETURN 1 AS r UNION RETURN <expr> AS r", {}},
+        GraphReadCase{"SubqueryBody", "RETURN COLLECT { RETURN <expr> } AS r", {}}),
+    [](const auto &info) { return std::string{info.param.name}; });
 
 // The coordinator auth-query gate permits exactly CREATE/DROP/SHOW ROLE, GRANT/REVOKE of the coordinator READ/WRITE
 // privileges on a role, and SHOW PRIVILEGES FOR a role; every other auth query (and any grant of a non-coordinator
