@@ -196,7 +196,8 @@ TEST_F(QueryPlanTest, AccumulateStreamsOnlyOnASnapshot) {
 
     auto context = MakeContext(storage, symbol_table, &dba);
     Frame frame(context.symbol_table.max_position());
-    auto cursor = accumulate->MakeCursor(memgraph::utils::NewDeleteResource(), TestMetricHandles());
+    auto const plan = accumulate->Clone(&storage);
+    auto cursor = plan->MakeCursor(memgraph::utils::NewDeleteResource(), TestMetricHandles());
     EXPECT_TRUE(cursor->Pull(frame, context));
     for (auto &vertex : vertices) {
       EXPECT_TRUE(vertex.SetProperty(prop, memgraph::storage::PropertyValue(100)).has_value());

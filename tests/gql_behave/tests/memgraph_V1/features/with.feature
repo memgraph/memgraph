@@ -545,6 +545,24 @@ Feature: With
             | 3 | 3 |
             | 4 | 4 |
 
+    Scenario: An aggregate that a CALL body returns keeps its value past a later SET
+        Given an empty graph
+        And having executed:
+            """
+            UNWIND range(1, 3) AS i CREATE (:N {i: i, x: i})
+            """
+        When executing query:
+            """
+            MATCH (n:N) CALL { MATCH (m:N) RETURN sum(m.x) AS s }
+            SET n.x = 100
+            RETURN n.i AS i, s
+            """
+        Then the result should be:
+            | i | s |
+            | 1 | 6 |
+            | 2 | 6 |
+            | 3 | 6 |
+
     Scenario: A projection keeps its value past a writing CALL whose body has a WITH
         Given an empty graph
         And having executed:
