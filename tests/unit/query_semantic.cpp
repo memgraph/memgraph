@@ -1778,6 +1778,131 @@ TEST_F(TestSymbolGenerator, SubqueryBodyRefusesAShadowingPatternName) {
                                                      RETURN(EXISTS_SUBQUERY(body()), AS("h"))))));
 }
 
+// A pattern comprehension is planned once per row, not once per element, so it cannot read a list expression's
+// element. A subquery body between the two runs once per element, so a comprehension inside that body can.
+TEST_F(TestSymbolGenerator, PatternComprehensionReadsListElement) {
+  auto comprehension = [this](auto *pattern) {
+    return FN("size", PATTERN_COMPREHENSION(nullptr, pattern, nullptr, IDENT("z")));
+  };
+  const std::string refusal =
+      "A pattern comprehension cannot yet read 'x', which an enclosing list expression binds once per element.";
+
+  // MATCH (n) RETURN [x IN [1] | size([(n {id: x})-[e]-(z) | z])] AS h - read through a property map.
+  ExpectSemanticError(
+      QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))),
+                         RETURN(LIST_COMPREHENSION(IDENT("x"),
+                                                   LIST(LITERAL(1)),
+                                                   nullptr,
+                                                   comprehension(PATTERN(NodeWithId("n", "x"), EDGE("e"), NODE("z")))),
+                                AS("h")))),
+      refusal);
+
+  // MATCH (n) RETURN reduce(s = 0, x IN [1] | s + size([(n {id: x})-[e]-(z) | z])) AS h
+  ExpectSemanticError(
+      QUERY(SINGLE_QUERY(
+          MATCH(PATTERN(NODE("n"))),
+          RETURN(REDUCE("s",
+                        LITERAL(0),
+                        "x",
+                        LIST(LITERAL(1)),
+                        ADD(IDENT("s"), comprehension(PATTERN(NodeWithId("n", "x"), EDGE("e"), NODE("z"))))),
+                 AS("h")))),
+      refusal);
+
+  // MATCH (n) RETURN <list expression over x> AS h - the binders the other cases do not use.
+  auto refuses = [&](Expression *list_expression) {
+    ExpectSemanticError(QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), RETURN(list_expression, AS("h")))), refusal);
+  };
+  auto reads_x = [&] {
+    return GREATER(comprehension(PATTERN(NodeWithId("n", "x"), EDGE("e"), NODE("z"))), LITERAL(0));
+  };
+  refuses(ANY("x", LIST(LITERAL(1)), WHERE(reads_x())));
+  refuses(SINGLE("x", LIST(LITERAL(1)), WHERE(reads_x())));
+  refuses(NONE("x", LIST(LITERAL(1)), WHERE(reads_x())));
+  refuses(EXTRACT("x", LIST(LITERAL(1)), reads_x()));
+
+  // MATCH (n) WHERE all(x IN [n] WHERE size([(x)-[e]-(z) | z]) > 0) RETURN n - the element is the anchor.
+  ExpectSemanticError(
+      QUERY(
+          SINGLE_QUERY(MATCH(PATTERN(NODE("n"))),
+                       WHERE(ALL("x",
+                                 LIST(IDENT("n")),
+                                 WHERE(GREATER(comprehension(PATTERN(NODE("x"), EDGE("e"), NODE("z"))), LITERAL(0))))),
+                       RETURN("n"))),
+      refusal);
+
+  // EXISTS { MATCH (q) WHERE size([(q {id: x})-[e]-(z) | z]) > 0 }
+  auto body = [&] {
+    return EXISTS_SUBQUERY(QUERY(
+        SINGLE_QUERY(MATCH(PATTERN(NODE("q"))),
+                     WHERE(GREATER(comprehension(PATTERN(NodeWithId("q", "x"), EDGE("e"), NODE("z"))), LITERAL(0))))));
+  };
+  // MATCH (n) WHERE all(x IN [1] WHERE <body>) RETURN n - the body runs per element, and the comprehension with it.
+  EXPECT_NO_THROW(MakeSymbolTable(
+      QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), WHERE(ALL("x", LIST(LITERAL(1)), WHERE(body()))), RETURN("n")))));
+
+  // MATCH (n) WHERE all(x IN [1] WHERE size([(n)-[e2]-(w) WHERE <body> | w]) > 0) RETURN n - the outer comprehension
+  // opens before the body, so the body reads a stale element.
+  auto *outer =
+      FN("size", PATTERN_COMPREHENSION(nullptr, PATTERN(NODE("n"), EDGE("e2"), NODE("w")), WHERE(body()), IDENT("w")));
+  ExpectSemanticError(QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))),
+                                         WHERE(ALL("x", LIST(LITERAL(1)), WHERE(GREATER(outer, LITERAL(0))))),
+                                         RETURN("n"))),
+                      refusal);
+
+  // MATCH (n) WHERE all(x IN [1] WHERE EXISTS { RETURN size([(n {id: x})-[e]-(z) | z]) AS s }) RETURN n - the body
+  // creates no symbol before the comprehension, so both start at the same position.
+  auto *return_body = EXISTS_SUBQUERY(
+      QUERY(SINGLE_QUERY(RETURN(comprehension(PATTERN(NodeWithId("n", "x"), EDGE("e"), NODE("z"))), AS("s")))));
+  EXPECT_NO_THROW(MakeSymbolTable(QUERY(
+      SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), WHERE(ALL("x", LIST(LITERAL(1)), WHERE(return_body))), RETURN("n")))));
+
+  // MATCH (n) WHERE EXISTS { MATCH (q) WHERE all(x IN [1] WHERE size([(q {id: x})-[e]-(z) | z]) > 0) } RETURN n - the
+  // body opens before the element, so it does not run per element.
+  auto *body_around_binder = EXISTS_SUBQUERY(QUERY(SINGLE_QUERY(
+      MATCH(PATTERN(NODE("q"))),
+      WHERE(ALL("x",
+                LIST(LITERAL(1)),
+                WHERE(GREATER(comprehension(PATTERN(NodeWithId("q", "x"), EDGE("e"), NODE("z"))), LITERAL(0))))))));
+  ExpectSemanticError(QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), WHERE(body_around_binder), RETURN("n"))), refusal);
+
+  // MATCH (n) RETURN [x IN [1] | size([(n)-[e]-(z) | z])] AS h - reads only the outer row, so it is accepted.
+  EXPECT_NO_THROW(MakeSymbolTable(QUERY(SINGLE_QUERY(
+      MATCH(PATTERN(NODE("n"))),
+      RETURN(LIST_COMPREHENSION(
+                 IDENT("x"), LIST(LITERAL(1)), nullptr, comprehension(PATTERN(NODE("n"), EDGE("e"), NODE("z")))),
+             AS("h"))))));
+
+  // MATCH (q) RETURN [(q)-[e]-(z) WHERE all(y IN [1] WHERE EXISTS { (q {id: y})--() }) | z] AS h - the lambda is
+  // inside the comprehension, so the element is the comprehension's own.
+  auto *exists = EXISTS(PATTERN(NodeWithId("q", "y"),
+                                EDGE("r", memgraph::query::EdgeAtom::Direction::BOTH, {}, false),
+                                NODE("m", std::nullopt, false)));
+  EXPECT_NO_THROW(
+      MakeSymbolTable(QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("q"))),
+                                         RETURN(PATTERN_COMPREHENSION(nullptr,
+                                                                      PATTERN(NODE("q"), EDGE("e"), NODE("z")),
+                                                                      WHERE(ALL("y", LIST(LITERAL(1)), WHERE(exists))),
+                                                                      IDENT("z")),
+                                                AS("h"))))));
+
+  // MATCH (q) RETURN [(q)-[e]-(z) WHERE all(y IN [1] WHERE size([(q {id: y})-[e2]-(w) | w]) > 0) | z] AS h - the
+  // inner comprehension opens after `y`, though the outer one opened before it.
+  auto *inner =
+      FN("size",
+         PATTERN_COMPREHENSION(nullptr, PATTERN(NodeWithId("q", "y"), EDGE("e2"), NODE("w")), nullptr, IDENT("w")));
+  ExpectSemanticError(
+      QUERY(SINGLE_QUERY(
+          MATCH(PATTERN(NODE("q"))),
+          RETURN(PATTERN_COMPREHENSION(nullptr,
+                                       PATTERN(NODE("q"), EDGE("e"), NODE("z")),
+                                       WHERE(ALL("y", LIST(LITERAL(1)), WHERE(GREATER(inner, LITERAL(0))))),
+                                       IDENT("z")),
+                 AS("h")))),
+      "A pattern comprehension cannot yet read 'y', which an enclosing list expression binds once per "
+      "element.");
+}
+
 // The only reader of Scope::subquery_fold: drop that field and a COUNT reports itself as an EXISTS, nothing failing.
 TEST_F(TestSymbolGenerator, SubqueryPatternRefusesAnUnboundedVariableByConstruct) {
   auto expect_message = [](auto *query, std::string_view message) {

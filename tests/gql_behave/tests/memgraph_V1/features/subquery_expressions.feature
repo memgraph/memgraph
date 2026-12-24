@@ -3881,3 +3881,85 @@ Feature: Subquery expressions
       Then the result should be:
           | id |
           | 1  |
+
+  # Outside a subquery body, a pattern comprehension that reads a list expression's element is refused: it runs once per row.
+  # The refusal replaces wrong rows; query_semantic pins its text.
+  Scenario: Deferred pattern comprehension reads the element
+      Given an empty graph
+      And parameters are:
+          | ids | [2, 99] |
+      When executing query:
+          """
+          MATCH (n:Q) WHERE any(x IN $ids WHERE size([(n {id: x})-[:R]->(z) | z]) > 0) RETURN n.id AS id
+          """
+      Then an error should be raised
+
+  Scenario: A pattern comprehension in a projection reads the element
+      Given an empty graph
+      And parameters are:
+          | ids | [1, 99] |
+      When executing query:
+          """
+          MATCH (n:Q {id: 1}) RETURN [x IN $ids | size([(m {id: x})-[:R]->(z) | z])] AS s
+          """
+      Then an error should be raised
+
+  Scenario: Deferred pattern comprehension anchored on a node element
+      Given an empty graph
+      When executing query:
+          """
+          MATCH (n:Q {id: 2}) WITH collect(n) AS ns MATCH (q:Q) WHERE any(x IN ns WHERE size([(x)-[:R]->(z) | z]) > 0) RETURN q.id AS id
+          """
+      Then an error should be raised
+
+  Scenario: A pattern comprehension in a projection anchored on a node element
+      Given an empty graph
+      When executing query:
+          """
+          MATCH (n:Q {id: 2}) WITH collect(n) AS ns RETURN [x IN ns | size([(x)-[:R]->(z) | z])] AS s
+          """
+      Then an error should be raised
+
+  # A subquery body runs once per element, so a comprehension inside the body may read it.
+  Scenario: A pattern comprehension in a COLLECT body RETURN reads the element
+      Given an empty graph
+      And having executed:
+          """
+          CREATE (:Q {id: 1})-[:R]->(:Z {v: 1}), (:Q {id: 2}), (:Q {id: 3})-[:R]->(:Z {v: 2})
+          """
+      When executing query:
+          """
+          MATCH (n:Q) WHERE [x IN [1, 2] | COLLECT { MATCH (n) RETURN [(n)-[:R]->(w) | w.v * x] AS l }] = [[[2]], [[4]]] RETURN n.id AS id
+          """
+      Then the result should be:
+          | id |
+          | 3  |
+
+  Scenario: A pattern comprehension in an EXISTS body WHERE reads the element
+      Given an empty graph
+      And having executed:
+          """
+          CREATE (:Q {id: 1})-[:R]->(:Z {v: 1}), (:Q {id: 2}), (:Q {id: 3})-[:R]->(:Z {v: 2})
+          """
+      When executing query:
+          """
+          MATCH (n:Q) WHERE any(x IN [2, 99] WHERE EXISTS { MATCH (n)-[:R]->() WHERE size([(n)-[:R]->(w) WHERE w.v = x | w]) > 0 }) RETURN n.id AS id
+          """
+      Then the result should be:
+          | id |
+          | 3  |
+
+  Scenario: A pattern comprehension in an EXISTS body anchored on a node element
+      Given an empty graph
+      And having executed:
+          """
+          CREATE (:Q {id: 1})-[:R]->(:Z {v: 1}), (:Q {id: 2}), (:Q {id: 3})-[:R]->(:Z {v: 2})
+          """
+      When executing query:
+          """
+          MATCH (n:Q) WHERE any(x IN [n] WHERE EXISTS { MATCH (x) WHERE size([(x)-[:R]->(w) | w]) > 0 }) RETURN n.id AS id
+          """
+      Then the result should be:
+          | id |
+          | 1  |
+          | 3  |
