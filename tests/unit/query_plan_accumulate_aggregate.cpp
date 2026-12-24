@@ -186,7 +186,7 @@ class QueryPlanAggregateOps : public QueryPlanTest {
     ASSERT_TRUE(dba.InsertVertex().SetProperty(prop, memgraph::storage::PropertyValue(12)).has_value());
 
     // a missing property (null) gets ignored by all aggregations except
-    // COUNT(*)
+    // COUNT(*) and COLLECT, which keep the row's Null
     dba.InsertVertex();
     dba.AdvanceCommand();
   }
@@ -294,15 +294,32 @@ TEST_F(QueryPlanAggregateOps, WithData) {
   // avg
   ASSERT_EQ(results[0][5].type(), TypedValue::Type::Double);
   EXPECT_FLOAT_EQ(results[0][5].ValueDouble(), 46 / 6.0);
-  // collect list
+  // collect list: COLLECT keeps the Null from the vertex without the property, so the row is not
+  // dropped the way the aggregations above drop it
   ASSERT_EQ(results[0][6].type(), TypedValue::Type::List);
-  EXPECT_THAT(ToIntList(results[0][6]), UnorderedElementsAre(5, 7, 12, 5, 5, 12));
-  // collect map
+  {
+    auto const &collected = results[0][6].ValueList();
+    ASSERT_EQ(collected.size(), 7);
+    std::vector<int64_t> collected_ints;
+    auto null_count = std::size_t{0};
+    for (auto const &value : collected) {
+      if (value.IsNull())
+        ++null_count;
+      else
+        collected_ints.push_back(value.ValueInt());
+    }
+    EXPECT_EQ(null_count, 1);
+    EXPECT_THAT(collected_ints, UnorderedElementsAre(5, 7, 12, 5, 5, 12));
+  }
+  // collect map: every row writes the same key, so the first row in scan order wins, Null included
   ASSERT_EQ(results[0][7].type(), TypedValue::Type::Map);
-  auto map = ToIntMap(results[0][7]);
-  ASSERT_EQ(map.size(), 1);
-  EXPECT_EQ(map.begin()->first, "key");
-  EXPECT_FALSE(std::set<int>({5, 7, 12}).insert(map.begin()->second).second);
+  {
+    auto const &collected = results[0][7].ValueMap();
+    ASSERT_EQ(collected.size(), 1);
+    EXPECT_EQ(collected.begin()->first, "key");
+    auto const &map_value = collected.begin()->second;
+    EXPECT_TRUE(map_value.IsNull() || std::set<int64_t>({5, 7, 12}).contains(map_value.ValueInt()));
+  }
 }
 
 TEST_F(QueryPlanAggregateOps, WithoutDataWithGroupBy) {
@@ -560,6 +577,54 @@ TEST_F(QueryPlanTest, AggregateCountIdentifierSkipsNull) {
 
   EXPECT_EQ(3, count(false)) << "the two Nulls must not be counted";
   EXPECT_EQ(2, count(true)) << "Nulls skipped before dedup, and the repeated 2 counted once";
+}
+
+// COLLECT is the exception to that rule: it keeps Nulls, so a row an OPTIONAL MATCH left without a
+// value still shows up in the collected list (or map value) instead of vanishing from it. DISTINCT
+// keeps a single Null, the way it keeps a single copy of any other value (#1600).
+TYPED_TEST(QueryPlanTest, AggregateCollectKeepsNull) {
+  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba(storage_dba.get());
+  SymbolTable symbol_table;
+
+  auto collect_of = [&](std::vector<memgraph::storage::ExternalPropertyValue> values, Aggregation::Op op,
+                        bool distinct) {
+    auto input_expr = this->storage.template Create<PrimitiveLiteral>(std::move(values));
+    auto x = symbol_table.CreateSymbol("x", true);
+    auto unwind = std::make_shared<plan::Unwind>(nullptr, input_expr, x);
+    auto produce =
+        this->MakeAggregationProduce(unwind, symbol_table, {IDENT("x")->MapTo(x)}, {op}, {}, {}, distinct);
+    auto context = MakeContext(this->storage, symbol_table, &dba);
+    auto results = CollectProduce(*produce, &context);
+    EXPECT_EQ(1, results.size());
+    return results[0][0];
+  };
+  using PV = memgraph::storage::ExternalPropertyValue;
+
+  // UNWIND [1, Null, 2, Null, 2] AS x RETURN collect(x)
+  auto collected = collect_of({PV(1), PV(), PV(2), PV(), PV(2)}, Aggregation::Op::COLLECT_LIST, false);
+  ASSERT_EQ(collected.type(), TypedValue::Type::List);
+  ASSERT_EQ(collected.ValueList().size(), 5);
+  EXPECT_EQ(collected.ValueList()[0].ValueInt(), 1);
+  EXPECT_TRUE(collected.ValueList()[1].IsNull());
+  EXPECT_EQ(collected.ValueList()[2].ValueInt(), 2);
+  EXPECT_TRUE(collected.ValueList()[3].IsNull());
+  EXPECT_EQ(collected.ValueList()[4].ValueInt(), 2);
+
+  // UNWIND [1, Null, 2, Null, 2] AS x RETURN collect(DISTINCT x)
+  auto collected_distinct = collect_of({PV(1), PV(), PV(2), PV(), PV(2)}, Aggregation::Op::COLLECT_LIST, true);
+  ASSERT_EQ(collected_distinct.type(), TypedValue::Type::List);
+  ASSERT_EQ(collected_distinct.ValueList().size(), 3);
+  EXPECT_EQ(collected_distinct.ValueList()[0].ValueInt(), 1);
+  EXPECT_TRUE(collected_distinct.ValueList()[1].IsNull());
+  EXPECT_EQ(collected_distinct.ValueList()[2].ValueInt(), 2);
+
+  // UNWIND [Null, 2] AS x RETURN collect("key", x): the Null is the first value written for the key
+  auto collected_map = collect_of({PV(), PV(2)}, Aggregation::Op::COLLECT_MAP, false);
+  ASSERT_EQ(collected_map.type(), TypedValue::Type::Map);
+  ASSERT_EQ(collected_map.ValueMap().size(), 1);
+  EXPECT_EQ(collected_map.ValueMap().begin()->first, "key");
+  EXPECT_TRUE(collected_map.ValueMap().begin()->second.IsNull());
 }
 
 // An aggregation with no grouping key holds on to its single accumulator rather than looking it
@@ -1048,15 +1113,31 @@ TEST_F(QueryPlanAggregateOps, WithDataDistinct) {
   // avg
   ASSERT_EQ(results[0][5].type(), TypedValue::Type::Double);
   EXPECT_FLOAT_EQ(results[0][5].ValueDouble(), 24 / 3.0);
-  // collect list
+  // collect list: DISTINCT keeps the Null once, alongside each distinct value
   ASSERT_EQ(results[0][6].type(), TypedValue::Type::List);
-  EXPECT_THAT(ToIntList(results[0][6]), UnorderedElementsAre(5, 7, 12));
-  // collect map
+  {
+    auto const &collected = results[0][6].ValueList();
+    ASSERT_EQ(collected.size(), 4);
+    std::vector<int64_t> collected_ints;
+    auto null_count = std::size_t{0};
+    for (auto const &value : collected) {
+      if (value.IsNull())
+        ++null_count;
+      else
+        collected_ints.push_back(value.ValueInt());
+    }
+    EXPECT_EQ(null_count, 1);
+    EXPECT_THAT(collected_ints, UnorderedElementsAre(5, 7, 12));
+  }
+  // collect map: every row writes the same key, so the first row in scan order wins, Null included
   ASSERT_EQ(results[0][7].type(), TypedValue::Type::Map);
-  auto map = ToIntMap(results[0][7]);
-  ASSERT_EQ(map.size(), 1);
-  EXPECT_EQ(map.begin()->first, "key");
-  EXPECT_FALSE(std::set<int>({5, 7, 12}).insert(map.begin()->second).second);
+  {
+    auto const &collected = results[0][7].ValueMap();
+    ASSERT_EQ(collected.size(), 1);
+    EXPECT_EQ(collected.begin()->first, "key");
+    auto const &map_value = collected.begin()->second;
+    EXPECT_TRUE(map_value.IsNull() || std::set<int64_t>({5, 7, 12}).contains(map_value.ValueInt()));
+  }
 }
 
 TEST_F(QueryPlanAggregateOps, WithoutDataWithDistinctAndWithGroupBy) {

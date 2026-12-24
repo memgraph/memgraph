@@ -14,6 +14,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -51,6 +52,7 @@ struct mgp_proc;
 namespace memgraph::query {
 
 struct ExecutionContext;
+struct FrameWriter;
 class DbAccessor;
 class ExpressionEvaluator;
 class Frame;
@@ -1418,6 +1420,23 @@ class PrefetchProperties : public memgraph::query::plan::LogicalOperator {
     [[nodiscard]] auto AnyPropertyReadable(PropertiesOfOneRecord const &of_one_record, TypedValue const &input,
                                            FineGrainedAuthChecker const *checker) -> bool;
 #endif
+
+    /// Writes Null for every property of one record.
+    void WriteNulls(FrameWriter &frame_writer, ExecutionContext &context,
+                    PropertiesOfOneRecord const &of_one_record);
+
+    /// Answers whether `input_value`'s record is to be read for `of_one_record`'s properties,
+    /// writing Nulls for them and answering false when it is not: either it holds no record, or
+    /// (in an enterprise build) none of its properties may be read. Throws when `input_value`
+    /// holds neither a record nor Null.
+    bool RecordToRead(TypedValue const &input_value, ExecutionContext &context, FrameWriter &frame_writer,
+                      PropertiesOfOneRecord const &of_one_record);
+
+    /// Reads `of_one_record`'s properties from the record in `input_value` into `slots` and
+    /// writes them to the frame.
+    void FillPrefetchedRow(ExecutionContext &context, FrameWriter &frame_writer,
+                           PropertiesOfOneRecord const &of_one_record, TypedValue const &input_value,
+                           std::span<storage::PropertyValue> slots);
 
     const PrefetchProperties &self_;
     const UniqueCursorPtr input_cursor_;
