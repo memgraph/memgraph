@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <array>
 #include <concepts>
 #include <cstdint>
 #include <expected>
@@ -58,6 +59,15 @@ class Encoder final : public BaseEncoder {
 
   explicit Encoder(utils::OnNoSpace on_no_space) noexcept : file_{on_no_space} {}
 
+  // Pending writes belong to this encoder; copying and moving are unsupported.
+  Encoder(Encoder const &) = delete;
+  Encoder &operator=(Encoder const &) = delete;
+  Encoder(Encoder &&) = delete;
+  Encoder &operator=(Encoder &&) = delete;
+
+  // Staged bytes go to the file; WalFile is destroyed without closing its encoder.
+  ~Encoder() { DrainStage(); }
+
   /// Opens the file. If it couldn't be opened, running out of space is reported as `kNoSpace`.
   std::expected<void, utils::FileWriteError> Initialize(const std::filesystem::path &path);
   std::expected<void, utils::FileWriteError> Initialize(const std::filesystem::path &path, std::string_view magic,
@@ -66,8 +76,6 @@ class Encoder final : public BaseEncoder {
   bool OpenExisting(const std::filesystem::path &path);
 
   void Close();
-  // Main write function, the only one that is allowed to write to the `file_`
-  // directly.
   void Write(const uint8_t *data, uint64_t size);
 
   /// See NonConcurrentOutputFile::AppendFrom.
@@ -92,7 +100,8 @@ class Encoder final : public BaseEncoder {
   /// Running out of space in an earlier write is reported here, see `utils::OnNoSpace`.
   std::expected<void, utils::FileWriteError> Sync();
 
-  /// See OutputFile::WriteFailed.
+  /// See OutputFile::WriteFailed. Staged bytes reach the file when the stage drains, so this trails
+  /// the stream by up to one stage, as it already trails it by the file's own buffer.
   bool WriteFailed() const { return file_.WriteFailed(); }
 
   /// See NonConcurrentOutputFile::EnableWritebackPacing.
@@ -125,14 +134,32 @@ class Encoder final : public BaseEncoder {
 
   auto GetPath() const { return file_.path(); }
 
-  void ResetCrcAcc() override { crc_acc.Reset(); }
+  // A CRC reset marks a point in the stream, so whatever is staged belongs to the stream before it.
+  void ResetCrcAcc() override {
+    DrainStage();
+    crc_acc.Reset();
+  }
 
-  auto CrcAccValue() const -> uint32_t override { return crc_acc.Value(); }
+  // The accumulator only covers bytes handed to the file; fold the staged tail in without disturbing it.
+  auto CrcAccValue() const -> uint32_t override {
+    auto acc = crc_acc;
+    acc.Update(stage_.data(), static_cast<uint32_t>(staged_));
+    return acc.Value();
+  }
 
  private:
+  // Batch small writes so the file call and the CRC update are paid per stage, not per fragment.
+  // Position and size are logical; every call that hands bytes on (seek, sync, flush, close, append)
+  // or starts a new CRC section drains the stage first.
+  static constexpr size_t kStageCapacity = 16'384;
+  void WriteToFile(const uint8_t *data, uint64_t size);
+  void DrainStage();
+
   FileType file_;
   utils::CrcAccumulator crc_acc;
-  // Logical write position: the file offset plus the bytes still sitting in file_'s buffer. Tracked
+  std::array<uint8_t, kStageCapacity> stage_;  // intentionally uninitialized for performance
+  size_t staged_{0};
+  // Logical write position: the file offset plus the bytes still staged or sitting in file_'s buffer. Tracked
   // here so GetPosition never has to flush the buffer and seek — two syscalls per query which, on the
   // WAL hot path (every transaction records its start and end positions), defeat write batching.
   uint64_t logical_position_{0};
