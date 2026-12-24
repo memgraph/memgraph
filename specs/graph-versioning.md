@@ -303,31 +303,28 @@ first-attach builds, each for at most `--storage-access-timeout-sec` (§5.1).
 
 Branch memory is accounted to the database's memory usage.
 
-**Costs on a branch.** Ratios are branch time ÷ main time for the same query on the same server,
-with equal results checked on both sides. Setup: a 100k-vertex, 1.77M-edge Pokec subset on a
-shared VM, one session, main's WAL on, main idle after the fork. "0/10/50/90%" is the share of
-`:User` vertices the branch changed (each gets a property; every 2nd also a label, every 5th also
-a new edge). Writes ran on a fresh `(:V)` chain graph, 10k–40k rows in one transaction. Reads were
-measured at `c29ca14d5`, writes at `5e0cfb888`; both builds predate the branch WAL, so its cost is
-not in these numbers.
+**Costs on a branch.** Cost is branch time ÷ main time for the same query on the same server. The goal is
+that a branch with no changes reads as fast as main (as close to ×1 as possible), and that the cost of
+everything else grows with the branch's own changes, kept as cheap as possible. v1 makes no promise of exact
+ratios; the versioning branch-read benchmark in CI tracks them.
 
-| Operation | Cost vs main | Grows with | Measured |
-|---|---|---|---|
-| RAM, disk | Branch: per changed object plus fixed per built branch. Main: retained history (above) | Branch change count, not graph size; disk with branch write history (§8) | RAM per change: 77–189 B at 90% changed, 101–507 B at 10% (new edges cost most; `5e0cfb888`). Disk not yet measured |
-| First use after `CREATE` or restart | Builds the branch's in-memory structures (§5.1) | Branch size | Not yet measured |
-| Point read via index | Untouched object: one hint-bit check, then main's object at the fork. Touched object: overlay lookup by gid | Touched objects among those read | 200 seeks: ×1.04 / 1.06 / 1.03 / 1.03; zero changes, 20k seeks: ×1.07 |
-| Full scan, count, label scan + filter | Unchanged data streams from main; changed objects are merged from their overlays | Changed objects in the scanned set | `count(n)` ×1.00 at all levels; label scan + filter ×1.02–1.03 |
-| Read every vertex's properties | As above, plus reading the branch's version of each changed object | Changed objects read | ×1.02 / 1.05 / 1.12 / 1.15 |
-| Scan of a label the branch added (no index) | Main's vertices at the fork checked against the branch's per-label membership | Vertices whose label set the branch changed | ×1.07 / 1.16 / 1.25 / 1.31. Branch removing the scanned label from main's vertices: not yet measured |
-| Index scan, `ORDER BY … LIMIT` | Main's index at the fork plus the branch's index. An index not visible at the fork is not used: full scan (§7) | Changed objects carrying the label | `ORDER BY n.id DESC LIMIT 10` over all `:User`: ×1.00–1.01 |
-| Expand / traversal | Adjacency of a touched vertex is main's at the fork merged with branch-added and branch-deleted edges | Touched vertices on the path, their edge changes | 1 hop ×1.03–1.06 at 0–10%, ×1.18–1.28 at 90%; 2 hops ×1.02–1.10; 20 BFS ×1.05 / 1.09 / 1.16 / 1.22 |
-| Writes (incl. commit, no branch WAL) | First write to a fork-era object creates its overlay; that and later writes are ordinary MVCC deltas on the overlay | Rows written; width of the object (wide objects not yet measured) | SET property ×0.90–0.94, add label ×1.11–1.23, remove label ×1.03–1.13, edge property ×0.51–0.55, create edge ×0.96–0.97, create vertex ×0.60–0.63, `DETACH DELETE` ×0.46–0.58 |
-| Commit path | Branch commits use the branch's own commit lock and clock, not main's; no constraint checks (§6); the branch WAL is written and flushed with main's WAL settings | Txn size; WAL sync policy | Not yet measured with the branch WAL |
-| Reading main@fork after main kept writing | An object main changed after the fork is read by walking main's undo chain back to the fork; main's post-fork index entries are skipped | Main's writes to the read objects since the fork (main write rate × branch age) | Not yet measured (all runs above had main idle) |
-| Planning | Estimates are main's current index sizes plus the branch's own; with no usable index, the branch's total. A plan can differ from main's for the same query. Results are unaffected | Gap between main's current data and main@fork plus the branch | Not yet measured |
-| Several sessions on one branch | Sessions share one branch core; no parallel execution within a query (§6); writers conflict only on the same object | Session count | Correctness only (TSan, stress); throughput not yet measured |
-| Restart | Main replays its WAL from the oldest fork point as MVCC transactions, then each branch replays its whole WAL (§8) | Main's WAL since the oldest fork; branch write history (no compaction in v1) | Not yet measured |
-| Main's own queries while branches exist | Retained history costs memory and GC work (above); main's readers start from the newest version and do not walk it. Each built branch runs its own GC on main's interval. Writes to the word holding a vertex/edge's delta pointer and flags are relaxed atomic stores (still serialised by the object's lock), so the hint bit can be read without a lock | Main write rate × age of the oldest branch; branch count | Not yet measured with live branches. The CI benchmark job (no branches) passed on `87cddc09d`; not compared against master |
+| Operation | Cost vs main | Grows with |
+|---|---|---|
+| RAM, disk | Branch: per changed object plus fixed per built branch. Main: retained history (above) | Branch change count, not graph size; disk with branch write history (§8) |
+| First use after `CREATE` or restart | Builds the branch's in-memory structures (§5.1) | Branch size |
+| Point read via index | Untouched object: one hint-bit check, then main's object at the fork. Touched object: overlay lookup by gid | Touched objects among those read |
+| Full scan, count, label scan + filter | Unchanged data streams from main; changed objects are merged from their overlays | Changed objects in the scanned set |
+| Read every vertex's properties | As above, plus reading the branch's version of each changed object | Changed objects read |
+| Scan of a label the branch added (no index) | Main's vertices at the fork checked against the branch's per-label membership | Vertices whose label set the branch changed |
+| Index scan, `ORDER BY … LIMIT` | Main's index at the fork plus the branch's index. An index not visible at the fork is not used: full scan (§7) | Changed objects carrying the label |
+| Expand / traversal | Adjacency of a touched vertex is main's at the fork merged with branch-added and branch-deleted edges | Touched vertices on the path, their edge changes |
+| Writes (incl. commit, no branch WAL) | First write to a fork-era object creates its overlay; that and later writes are ordinary MVCC deltas on the overlay | Rows written; width of the object |
+| Commit path | Branch commits use the branch's own commit lock and clock, not main's; no constraint checks (§6); the branch WAL is written and flushed with main's WAL settings | Txn size; WAL sync policy |
+| Reading main@fork after main kept writing | An object main changed after the fork is read by walking main's undo chain back to the fork; main's post-fork index entries are skipped | Main's writes to the read objects since the fork (main write rate × branch age) |
+| Planning | Estimates are main's current index sizes plus the branch's own; with no usable index, the branch's total. A plan can differ from main's for the same query. Results are unaffected | Gap between main's current data and main@fork plus the branch |
+| Several sessions on one branch | Sessions share one branch core; no parallel execution within a query (§6); writers conflict only on the same object | Session count |
+| Restart | Main replays its WAL from the oldest fork point as MVCC transactions, then each branch replays its whole WAL (§8) | Main's WAL since the oldest fork; branch write history (no compaction in v1) |
+| Main's own queries while branches exist | Retained history costs memory and GC work (above); main's readers start from the newest version and do not walk it. Each built branch runs its own GC on main's interval. Writes to the word holding a vertex/edge's delta pointer and flags are relaxed atomic stores (still serialised by the object's lock), so the hint bit can be read without a lock | Main write rate × age of the oldest branch; branch count |
 
 ## 8. Durability and recovery
 
