@@ -259,6 +259,47 @@ TEST_F(VersioningReadTest, TouchedBaseVertexReadsMergeTheOverlay) {
   EXPECT_EQ(MainProperty(v, x), ms::PropertyValue{1});
 }
 
+// A label check answers from the base unless the branch touched that very label: untouched labels of a touched vertex
+// read as the base, touched ones as the overlay, and a label added in a later command is seen.
+TEST_F(VersioningReadTest, HasLabelOnABranchReadsTheBaseForLabelsTheBranchNeverTouched) {
+  faker.Interpret("CREATE (:User:L), (:User), (:User:Gone)");
+  auto const x = Int("MATCH (n:User) WHERE NOT n:L AND NOT n:Gone RETURN id(n)");
+  auto const y = Int("MATCH (n:L) RETURN id(n)");
+  auto const z = Int("MATCH (n:Gone) RETURN id(n)");
+  Fork();
+
+  auto const user = Main()->NameToLabel("User");
+  auto const l = Main()->NameToLabel("L");
+  auto const gone = Main()->NameToLabel("Gone");
+  auto const probe = Main()->NameToLabel("Probe");
+  auto const later = Main()->NameToLabel("Later");
+  auto const deleted_object = std::unexpected{ms::Error::DELETED_OBJECT};
+  InBranchTxn([&](mv::BranchContext &ctx) {
+    ToggleLabel(ctx, x, probe, true);
+    ToggleLabel(ctx, y, l, false);
+  });
+
+  InBranchTxn(
+      [&](mv::BranchContext &ctx) {
+        auto const vx = BranchVertex(x);
+        auto const vy = BranchVertex(y);
+        EXPECT_TRUE(*vx.HasLabel(ms::View::NEW, user));
+        EXPECT_TRUE(*vx.HasLabel(ms::View::NEW, probe));
+        EXPECT_FALSE(*vx.HasLabel(ms::View::NEW, l));
+        EXPECT_TRUE(*vy.HasLabel(ms::View::NEW, user));
+        EXPECT_FALSE(*vy.HasLabel(ms::View::NEW, l));
+
+        ToggleLabel(ctx, x, later, true);
+        EXPECT_TRUE(*BranchVertex(x).HasLabel(ms::View::NEW, later));
+        EXPECT_FALSE(*BranchVertex(x).HasLabel(ms::View::OLD, later));
+
+        ASSERT_TRUE(*DeleteBaseVertexOn(ctx, ms::Gid::FromInt(z), true));
+        EXPECT_EQ(BranchVertex(z).HasLabel(ms::View::NEW, gone), deleted_object);
+        EXPECT_EQ(BranchVertex(z).HasLabel(ms::View::NEW, user), deleted_object);
+      },
+      /*commit=*/false);
+}
+
 // A base edge the branch wrote reads merged out of its endpoint.
 TEST_F(VersioningReadTest, BaseEdgeReadsMergeTheOverlay) {
   faker.Interpret("CREATE (:P {id: 1})-[:E {w: 1, z: 3}]->(:P {id: 2})");

@@ -634,10 +634,14 @@ storage::Result<storage::VertexKey> BranchContext::Labels(const storage::VertexA
   return overlay ? overlay->Labels(view) : vertex.Labels(view);
 }
 
+// An overlay's label set differs from the base's only in labels recorded by AddLabel/RemoveLabel, so a label the branch
+// never touched answers from the base vertex (a deleted vertex still routes to the overlay).
 storage::Result<bool> BranchContext::HasLabel(const storage::VertexAccessor &vertex, storage::LabelId label,
                                               storage::View view) {
-  auto const overlay =
-      OverlayForRead(vertex, [&](storage::Gid gid) { return core().change_filters().MayHaveLabelChange(gid); });
+  auto const overlay = OverlayForRead(vertex, [&](storage::Gid gid) {
+    auto const &filters = core().change_filters();
+    return filters.MayHaveLabelTouched(label) && filters.MayHaveLabelChange(gid);
+  });
   return overlay ? overlay->HasLabel(label, view) : vertex.HasLabel(label, view);
 }
 
