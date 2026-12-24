@@ -781,14 +781,19 @@ class StreamProbe {
 
   memgraph::storage::PropertyId property() const { return property_; }
 
+  template <typename Vertex>
+  int64_t IdOf(Vertex const &vertex) const {
+    auto id = vertex.GetProperty(memgraph::storage::View::OLD, id_);
+    return id.has_value() ? id->ValueInt() : -1;
+  }
+
   // The `id` of each row `iterable` yields; `between` runs once after `steps` rows were taken.
   template <typename Iterable>
   std::vector<int64_t> Ids(Iterable &iterable, size_t limit = std::numeric_limits<size_t>::max(), size_t steps = 0,
                            std::function<void()> const &between = {}) const {
     std::vector<int64_t> out;
     for (auto it = iterable.begin(); it != iterable.end() && out.size() < limit; ++it) {
-      auto id = (*it).GetProperty(memgraph::storage::View::OLD, id_);
-      out.push_back(id.has_value() ? id->ValueInt() : -1);
+      out.push_back(IdOf(*it));
       if (between && out.size() == steps) between();
     }
     return out;
@@ -1194,6 +1199,38 @@ TEST_F(VersioningIndexTest, KeyedScanReopensOnItsRangeAsGivenAfterAMidScanWrite)
   writer.Interpret("CREATE (:L {id: 99, p: 5})");
   EXPECT_TRUE(probe.Ids(empty).empty());
   EXPECT_EQ(probe.Ids(keyed), expected);
+  faker.Interpret("ROLLBACK");
+}
+
+// A keyed scan whose branch side is re-opened mid-scan (another session's write moved the branch's index after the scan
+// took some rows) still yields exactly the rows inside the lookup's range: the branch's own rows outside it are not
+// yielded, and the ones inside it, moved or created, are.
+TEST_F(VersioningIndexTest, KeyedScanReopenedMidScanKeepsToItsBoundedRange) {
+  faker.Interpret("CREATE INDEX ON :L(p)");
+  faker.Interpret("UNWIND range(1, 12) AS i CREATE (:L {id: i, p: i})");
+  Fork();
+  auto writers = SessionsOnBranch(1);
+  auto &writer = *writers[0];
+  writer.Interpret("MATCH (n:L {id: 4}) SET n.p = 40");  // out of range
+  writer.Interpret("MATCH (n:L {id: 5}) SET n.p = 2");   // moves within it
+  writer.Interpret("CREATE (:L {id: 98, p: 99})");       // created out of range
+  writer.Interpret("CREATE (:L {id: 97, p: 6})");        // created within it
+
+  faker.Interpret("BEGIN");
+  faker.Interpret("RETURN 1");
+  StreamProbe probe(faker, "L", "p");
+  auto dba = probe.Dba();
+  std::array const paths{memgraph::storage::PropertyPath{probe.property()}};
+  std::array const ranges{memgraph::storage::PropertyValueRange::Bounded(
+      memgraph::utils::MakeBoundInclusive(memgraph::storage::PropertyValue(1)),
+      memgraph::utils::MakeBoundInclusive(memgraph::storage::PropertyValue(10)))};
+  auto keyed = dba.Vertices(memgraph::storage::View::NEW, probe.label(), paths, ranges);
+  auto const ids = probe.Ids(keyed, std::numeric_limits<size_t>::max(), 3, [&] {
+    writer.Interpret("MATCH (n:L {id: 9}) SET n.p = 50");
+    writer.Interpret("CREATE (:L {id: 99, p: 7})");
+  });
+  EXPECT_EQ(std::set(ids.begin(), ids.end()), (std::set<int64_t>{1, 2, 3, 5, 6, 7, 8, 9, 10, 97}));
+  EXPECT_EQ(ids.size(), 10U) << "no row twice";
   faker.Interpret("ROLLBACK");
 }
 
