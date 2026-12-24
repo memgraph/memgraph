@@ -212,10 +212,14 @@ VertexScanResult ScanBranchVertices(BranchContext &ctx, storage::View view);
 /// share one cursor.
 VertexScanResult ScanBranchVertices(BranchContext &ctx, storage::View view, storage::LabelId label);
 
-VertexScanResult ScanBranchVertices(BranchContext &ctx, storage::View view, storage::LabelId label,
-                                    std::span<storage::PropertyPath const> properties,
-                                    std::span<storage::PropertyValueRange const> property_ranges,
-                                    storage::IndexOrder order);
+/// A label+property lookup as the `open` of a ReopenableScan. The lookup's key is built here once, from the arguments
+/// (copied; they need not outlive the call), and owned by the returned closure; every scan it opens reads it, so the
+/// scans must not outlive the closure (ReopenableScan declares it before its scans).
+ReopenableScan<storage::VertexAccessor>::Open OpenBranchLookup(BranchContext &ctx, storage::View view,
+                                                               storage::LabelId label,
+                                                               std::span<storage::PropertyPath const> properties,
+                                                               std::span<storage::PropertyValueRange const> ranges,
+                                                               storage::IndexOrder order);
 
 VertexScanResult ScanBranchVertices(BranchContext &ctx, storage::View view, storage::PropertyId property);
 

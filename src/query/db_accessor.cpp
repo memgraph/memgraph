@@ -241,12 +241,7 @@ VerticesIterable VerticesIterable::OfBranch(versioning::BranchContext &ctx, stor
                                             std::span<storage::PropertyValueRange const> property_ranges,
                                             storage::IndexOrder order) {
   return VerticesIterable(versioning::ReopenableScan<storage::VertexAccessor>::Make(
-      [&ctx,
-       view,
-       label,
-       properties = std::vector<storage::PropertyPath>(properties.begin(), properties.end()),
-       property_ranges = std::vector<storage::PropertyValueRange>(property_ranges.begin(), property_ranges.end()),
-       order] { return versioning::ScanBranchVertices(ctx, view, label, properties, property_ranges, order); }));
+      versioning::OpenBranchLookup(ctx, view, label, properties, property_ranges, order)));
 }
 
 VerticesIterable VerticesIterable::OfBranch(versioning::BranchContext &ctx, storage::View view,

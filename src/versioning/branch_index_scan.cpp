@@ -19,6 +19,7 @@
 #include <optional>
 #include <ranges>
 #include <span>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -522,79 +523,75 @@ ScanOut<VertexAccessor> LabelScan(BranchContext &ctx, storage::View view, storag
   return StreamScan(std::move(spec), ctx.historical().Vertices(label, storage::View::OLD));
 }
 
-// What a label+property lookup's hooks read, copied once: the plan's paths and the evaluated ranges do not outlive the
-// call, the stream does.
+// What a label+property lookup reads, built once per lookup: the plan's paths and the evaluated ranges do not outlive
+// the call, the scans do. Every hook points at it, so the scans must not outlive it (`OpenBranchLookup`'s closure owns
+// it).
 struct LookupKey {
+  BranchContext *ctx;
+  storage::View view;
+  storage::LabelId label;
+  storage::IndexOrder order;
   std::vector<storage::PropertyPath> properties;
   std::vector<std::optional<storage::ValueField>> fields;  // per path, as ReadKeyWith needs
   std::vector<storage::PropertyValueRange> ranges;         // normalised, for the in-range check
   std::vector<storage::PropertyValueRange> open_ranges;    // as given, for re-opening the branch side
+  std::vector<storage::PropertyId> key_properties;         // root property of each path
 };
 
 struct LookupMatch {
-  BranchContext *ctx;
-  storage::View view;
-  storage::LabelId label;
-  std::shared_ptr<LookupKey const> key;
+  LookupKey const *key;
 
   std::optional<BranchKey> operator()(VertexAccessor const &v) const {
-    if (!HasLabel(*ctx, v, view, label)) return std::nullopt;
+    if (!HasLabel(*key->ctx, v, key->view, key->label)) return std::nullopt;
     auto result = ReadKeyWith(
-        [&](storage::PropertyId id) { return ctx->GetProperty(v, id, view); }, key->properties, key->fields);
+        [&](storage::PropertyId id) { return key->ctx->GetProperty(v, id, key->view); }, key->properties, key->fields);
     if (!result || !BranchKeyInRange(*result, key->ranges)) return std::nullopt;
     return result;
   }
 };
 
 struct LookupBaseKey {
-  storage::LabelId label;
-  std::shared_ptr<LookupKey const> key;
+  LookupKey const *key;
 
   std::optional<BranchKey> operator()(VertexAccessor const &v) const {
-    auto has = v.HasLabel(label, storage::View::OLD);
+    auto has = v.HasLabel(key->label, storage::View::OLD);
     if (!has.has_value() || !*has) return std::nullopt;
     return ReadKeyWith(
         [&](storage::PropertyId id) { return v.GetProperty(id, storage::View::OLD); }, key->properties, key->fields);
   }
 };
 
-ScanOut<VertexAccessor> LabelPropertyScan(BranchContext &ctx, storage::View view, storage::LabelId label,
-                                          std::span<storage::PropertyPath const> properties,
-                                          std::span<storage::PropertyValueRange const> property_ranges,
-                                          storage::IndexOrder order) {
-  std::vector<storage::PropertyValueRange> normalized_ranges;
-  normalized_ranges.reserve(property_ranges.size());
-  for (auto const &range : property_ranges) normalized_ranges.push_back(NormalizeRange(range));
-  // Once per scan: finding a path's field needs the name behind a property id.
-  std::vector<std::optional<storage::ValueField>> fields;
-  fields.reserve(properties.size());
-  for (auto const &path : properties) {
-    fields.push_back(path.size() > 1 ? storage::FieldNamed(ctx.PropertyToName(path.back())) : std::nullopt);
+struct LookupOpenBranchSide {
+  LookupKey const *key;
+
+  storage::VerticesIterable operator()() const {
+    return key->ctx->Vertices(key->label, key->properties, key->open_ranges, key->view, key->order);
   }
-  auto const key = std::make_shared<LookupKey const>(LookupKey{
-      .properties = std::vector<storage::PropertyPath>(properties.begin(), properties.end()),
-      .fields = std::move(fields),
-      .ranges = std::move(normalized_ranges),
-      .open_ranges = std::vector<storage::PropertyValueRange>(property_ranges.begin(), property_ranges.end())});
-  if (!ctx.ForkLabelPropertyIndex(label, properties, order) || !ctx.LabelPropertyIndexReady(label, properties)) {
-    return FallbackVertexScan(ctx, view, LookupMatch{.ctx = &ctx, .view = view, .label = label, .key = key}, order);
+};
+
+// One pointer each, trivially copyable: std::function keeps them in its local buffer, with no allocation per lookup.
+static_assert(sizeof(LookupMatch) <= 2 * sizeof(void *) && std::is_trivially_copyable_v<LookupMatch>);
+static_assert(sizeof(LookupBaseKey) <= 2 * sizeof(void *) && std::is_trivially_copyable_v<LookupBaseKey>);
+static_assert(sizeof(LookupOpenBranchSide) <= 2 * sizeof(void *) && std::is_trivially_copyable_v<LookupOpenBranchSide>);
+
+ScanOut<VertexAccessor> LabelPropertyScan(LookupKey const &key) {
+  auto &ctx = *key.ctx;
+  if (!ctx.ForkLabelPropertyIndex(key.label, key.properties, key.order) ||
+      !ctx.LabelPropertyIndexReady(key.label, key.properties)) {
+    return FallbackVertexScan(ctx, key.view, LookupMatch{.key = &key}, key.order);
   }
 
-  std::vector<storage::PropertyId> key_properties;
-  key_properties.reserve(properties.size());
-  for (auto const &path : properties) key_properties.push_back(path.front());
-
-  auto spec = VertexStreamSpec(
-      ctx,
-      true,
-      order,
-      label,
-      std::move(key_properties),
-      LookupMatch{.ctx = &ctx, .view = view, .label = label, .key = key},
-      LookupBaseKey{.label = label, .key = key},
-      [&ctx, view, label, order, key] { return ctx.Vertices(label, key->properties, key->open_ranges, view, order); });
-  return StreamScan(std::move(spec),
-                    ctx.historical().Vertices(label, properties, property_ranges, storage::View::OLD, order));
+  auto spec = VertexStreamSpec(ctx,
+                               true,
+                               key.order,
+                               key.label,
+                               key.key_properties,
+                               LookupMatch{.key = &key},
+                               LookupBaseKey{.key = &key},
+                               LookupOpenBranchSide{.key = &key});
+  return StreamScan(
+      std::move(spec),
+      ctx.historical().Vertices(key.label, key.properties, key.open_ranges, storage::View::OLD, key.order));
 }
 
 // A base edge is deleted by its own overlay's deleted flag (deleting a vertex deletes its edges first), so having an
@@ -669,11 +666,28 @@ VertexScanResult ScanBranchVertices(BranchContext &ctx, storage::View view, stor
   return LabelScan(ctx, view, label);
 }
 
-VertexScanResult ScanBranchVertices(BranchContext &ctx, storage::View view, storage::LabelId label,
-                                    std::span<storage::PropertyPath const> properties,
-                                    std::span<storage::PropertyValueRange const> property_ranges,
-                                    storage::IndexOrder order) {
-  return LabelPropertyScan(ctx, view, label, properties, property_ranges, order);
+ReopenableScan<storage::VertexAccessor>::Open OpenBranchLookup(BranchContext &ctx, storage::View view,
+                                                               storage::LabelId label,
+                                                               std::span<storage::PropertyPath const> properties,
+                                                               std::span<storage::PropertyValueRange const> ranges,
+                                                               storage::IndexOrder order) {
+  auto key = std::make_shared<LookupKey>();
+  key->ctx = &ctx;
+  key->view = view;
+  key->label = label;
+  key->order = order;
+  key->properties.assign(properties.begin(), properties.end());
+  key->open_ranges.assign(ranges.begin(), ranges.end());
+  key->ranges.reserve(ranges.size());
+  for (auto const &range : ranges) key->ranges.push_back(NormalizeRange(range));
+  // Once per lookup: finding a path's field needs the name behind a property id.
+  key->fields.reserve(properties.size());
+  key->key_properties.reserve(properties.size());
+  for (auto const &path : properties) {
+    key->fields.push_back(path.size() > 1 ? storage::FieldNamed(ctx.PropertyToName(path.back())) : std::nullopt);
+    key->key_properties.push_back(path.front());
+  }
+  return [key = std::shared_ptr<LookupKey const>(std::move(key))] { return LabelPropertyScan(*key); };
 }
 
 VertexScanResult ScanBranchVertices(BranchContext &ctx, storage::View view, storage::PropertyId property) {
