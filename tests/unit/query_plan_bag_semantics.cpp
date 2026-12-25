@@ -217,6 +217,27 @@ TEST_F(QueryPlanTest, OrderBy) {
   }
 }
 
+namespace {
+struct SortQueryMemory final : memgraph::utils::MemoryResource {
+  size_t bytes = 0;
+  size_t peak = 0;
+
+  void *do_allocate(size_t n, size_t alignment) override {
+    auto *ptr = memgraph::utils::NewDeleteResource()->allocate(n, alignment);
+    bytes += n;
+    peak = std::max(peak, bytes);
+    return ptr;
+  }
+
+  void do_deallocate(void *p, size_t n, size_t alignment) override {
+    bytes -= n;
+    memgraph::utils::NewDeleteResource()->deallocate(p, n, alignment);
+  }
+
+  bool do_is_equal(const memgraph::utils::MemoryResource &other) const noexcept override { return &other == this; }
+};
+}  // namespace
+
 TEST_F(QueryPlanTest, OrderByMultiple) {
   auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
@@ -271,6 +292,99 @@ TEST_F(QueryPlanTest, OrderByMultiple) {
     ASSERT_EQ(results[j][1].type(), TypedValue::Type::Int);
     EXPECT_EQ(results[j][1].ValueInt(), N - 1 - j % N);
   }
+
+  // Cut through a group tied on p1. The secondary key is descending and
+  // the vertex kept in each payload must move with its two sort keys.
+  auto limited = std::make_shared<plan::Limit>(order_by, LITERAL(23));
+  auto bounded = MakeProduce(limited, n_p1_ne, n_p2_ne);
+  auto bounded_context = MakeContext(storage, symbol_table, &dba);
+  auto prefix = CollectProduce(*bounded, &bounded_context);
+  ASSERT_EQ(prefix.size(), 23);
+  for (size_t j = 0; j < prefix.size(); ++j) {
+    EXPECT_EQ(prefix[j][0].ValueInt(), results[j][0].ValueInt());
+    EXPECT_EQ(prefix[j][1].ValueInt(), results[j][1].ValueInt());
+  }
+
+  // Rewind a partly consumed cursor. Both the quota and the bounded sort state must restart.
+  auto reset_context = MakeContext(storage, symbol_table, &dba);
+  Frame frame(reset_context.symbol_table.max_position());
+  auto cursor = bounded->MakeCursor(memgraph::utils::NewDeleteResource(), TestMetricHandles());
+  ASSERT_TRUE(cursor->Pull(frame, reset_context));
+  cursor->Reset();
+  for (const auto &row : prefix) {
+    ASSERT_TRUE(cursor->Pull(frame, reset_context));
+    EXPECT_EQ(frame[reset_context.symbol_table.at(*n_p1_ne)].ValueInt(), row[0].ValueInt());
+    EXPECT_EQ(frame[reset_context.symbol_table.at(*n_p2_ne)].ValueInt(), row[1].ValueInt());
+  }
+  EXPECT_FALSE(cursor->Pull(frame, reset_context));
+  cursor->Shutdown();
+
+  // Pushing LIMIT past SKIP without increasing K would lose the tail.
+  auto skip = std::make_shared<plan::Skip>(order_by, LITERAL(19));
+  auto page = MakeProduce(std::make_shared<plan::Limit>(skip, LITERAL(23)), n_p1_ne, n_p2_ne);
+  auto page_context = MakeContext(storage, symbol_table, &dba);
+  auto rows = CollectProduce(*page, &page_context);
+  ASSERT_EQ(rows.size(), 23);
+  for (size_t j = 0; j < rows.size(); ++j) {
+    EXPECT_EQ(rows[j][0].ValueInt(), results[19 + j][0].ValueInt());
+    EXPECT_EQ(rows[j][1].ValueInt(), results[19 + j][1].ValueInt());
+  }
+  auto zero = std::make_shared<plan::Limit>(order_by, LITERAL(0));
+  auto zero_context = MakeContext(storage, symbol_table, &dba);
+  EXPECT_EQ(PullAll(*zero, &zero_context), 0);
+
+  // Both limits produce the same prefix with a full sort. Detect a missing
+  // bound by comparing query allocations on the same input and operator tree.
+  const auto usage = [&](const auto &op) {
+    SortQueryMemory memory;
+    auto ctx = MakeContext(storage, symbol_table, &dba);
+    Frame out(ctx.symbol_table.max_position());
+    size_t retained = 0;
+    size_t peak = 0;
+    {
+      auto cur = op->MakeCursor(&memory, TestMetricHandles());
+      const auto before = memory.bytes;
+      memory.peak = before;
+      EXPECT_TRUE(cur->Pull(out, ctx));
+      EXPECT_GT(memory.bytes, before);
+      retained = memory.bytes - before;
+      peak = memory.peak - before;
+      cur->Shutdown();
+    }
+    EXPECT_EQ(memory.bytes, 0U);
+    return std::pair{retained, peak};
+  };
+  auto full_limit = std::make_shared<plan::Limit>(order_by, LITERAL(N * N));
+  auto full = MakeProduce(full_limit, n_p1_ne, n_p2_ne);
+  const auto [full_retained, full_peak] = usage(full);
+  const auto [bounded_retained, bounded_peak] = usage(bounded);
+  EXPECT_LT(bounded_retained, full_retained);
+  EXPECT_LT(bounded_peak, full_peak);
+}
+
+TEST_F(QueryPlanTest, OrderByLimitPreservesLateComparisonErrors) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba(storage_dba.get());
+  for (bool nested : {false, true}) {
+    SymbolTable symbols;
+    // DESC puts the maps behind both integers. A heap that ignored these
+    // rows without a fallback would return 2 instead of raising an error.
+    Expression *first = MAP({storage.GetPropertyIx("k"), LITERAL(1)});
+    Expression *second = MAP({storage.GetPropertyIx("k"), LITERAL(2)});
+    if (nested) {
+      first = LIST(first);
+      second = LIST(second);
+    }
+    auto rows = MakeUnwind(symbols, "v", nullptr, LIST(LITERAL(1), LITERAL(2), first, second));
+    auto *key = IDENT("v")->MapTo(rows.sym_);
+    auto sorted = std::make_shared<plan::OrderBy>(
+        rows.op_, std::vector<SortItem>{{Ordering::DESC, key}}, std::vector<Symbol>{rows.sym_});
+    auto full_ctx = MakeContext(storage, symbols, &dba);
+    EXPECT_THROW(PullAll(*sorted, &full_ctx), QueryRuntimeException);
+    auto limited = std::make_shared<plan::Limit>(sorted, LITERAL(1));
+    auto limited_ctx = MakeContext(storage, symbols, &dba);
+    EXPECT_THROW(PullAll(*limited, &limited_ctx), QueryRuntimeException);
+  }
 }
 
 TEST_F(QueryPlanTest, OrderByExceptions) {
@@ -316,6 +430,9 @@ TEST_F(QueryPlanTest, OrderByExceptions) {
         std::make_shared<plan::OrderBy>(n.op_, std::vector<SortItem>{{Ordering::ASC, n_p}}, std::vector<Symbol>{});
     auto context = MakeContext(storage, symbol_table, &dba);
     EXPECT_THROW(PullAll(*order_by, &context), QueryRuntimeException);
+    auto limited = std::make_shared<plan::Limit>(order_by, LITERAL(1));
+    auto bounded_context = MakeContext(storage, symbol_table, &dba);
+    EXPECT_THROW(PullAll(*limited, &bounded_context), QueryRuntimeException);
   }
 }
 
