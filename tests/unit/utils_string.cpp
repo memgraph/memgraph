@@ -179,6 +179,14 @@ TEST(String, SplitNoLimit) {
   EXPECT_EQ(Split("aba", "c"), vec{"aba"});
 }
 
+TEST(String, SplitEmptyDelimiterByCodePoint) {
+  EXPECT_EQ(Split("abc", ""), vec({"a", "b", "c"}));
+  EXPECT_EQ(Split("h\u00E9", ""), vec({"h", "\u00E9"}));
+  EXPECT_EQ(Split("\uD55C\uAE00", ""), vec({"\uD55C", "\uAE00"}));
+  EXPECT_EQ(Split("a\U0001F600b", ""), vec({"a", "\U0001F600", "b"}));
+  EXPECT_EQ(Split("\uD55C\uAE00\uACFC", "", 1), vec({"\uD55C", "\uAE00\uACFC"}));
+}
+
 TEST(String, RSplitNoLimit) {
   // Tests same like for Split
   EXPECT_EQ(RSplit("aba", "a"), vec({"", "b", ""}));
