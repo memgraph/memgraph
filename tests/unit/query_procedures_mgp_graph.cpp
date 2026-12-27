@@ -17,6 +17,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <thread>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -810,6 +811,26 @@ TEST_F(MgpGraphTest, EdgesIteratorByTypesArguments) {
       EXPECT_EQ(EdgesOf(EdgesByTypes(v, in, {{"CREATED_LATER"}}, &memory).get()), created);
     }
   }
+}
+
+TEST_F(MgpGraphTest, EdgesIteratorByTypesOnProcedureWorker) {
+  const auto ids = CreateEdge();
+  auto graph = CreateGraph(memgraph::storage::View::OLD);
+  MgpVertexPtr from{
+      EXPECT_MGP_NO_ERROR(mgp_vertex *, mgp_graph_get_vertex_by_id, &graph, mgp_vertex_id{ids[0].AsInt()}, &memory)};
+  ASSERT_NE(from, nullptr);
+
+  TypedEdges found;
+  std::jthread worker([&] {
+    mgp_memory worker_memory{memgraph::utils::NewDeleteResource()};
+    EXPECT_TRUE(EdgesOf(EdgesByTypes(from.get(), false, {{"UNKNOWN"}}, &worker_memory).get()).empty());
+    found = EdgesOf(EdgesByTypes(from.get(), false, {{"EDGE"}, {"UNKNOWN"}}, &worker_memory).get());
+  });
+  worker.join();
+  EXPECT_FALSE(graph.edge_type_cache.has_value());
+  ASSERT_EQ(found.size(), 1U);
+  EXPECT_EQ(found, EdgesOf(EdgesByTypes(from.get(), false, {{"EDGE"}}, &memory).get()));
+  EXPECT_EQ(CachedEdgeTypeNames(graph), std::set<std::string>{"EDGE"});
 }
 
 TEST_F(MgpGraphTest, EdgesIteratorByTypesOnDeletedVertex) {

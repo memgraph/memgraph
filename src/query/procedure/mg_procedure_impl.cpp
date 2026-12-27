@@ -2923,6 +2923,9 @@ void NextPermittedEdge(mgp_edges_iterator::RealCursor &c, const mgp_vertex &sour
 #endif
 
 std::optional<memgraph::storage::EdgeTypeId> mgp_graph::NameToEdgeTypeIfExists(const char *name) {
+  if (std::this_thread::get_id() != edge_type_cache_owner) [[unlikely]] {
+    return getImpl()->NameToEdgeTypeIfExists(name);
+  }
   if (!edge_type_cache) edge_type_cache.emplace();
   for (auto const &cached : *edge_type_cache) {
     if (std::strcmp(cached.name.data(), name) == 0) return cached.id;

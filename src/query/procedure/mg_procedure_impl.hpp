@@ -20,6 +20,7 @@
 #include <memory>
 #include <optional>
 #include <ostream>
+#include <thread>
 
 #include "integrations/kafka/consumer.hpp"
 #include "integrations/pulsar/consumer.hpp"
@@ -854,10 +855,12 @@ struct mgp_graph {
 
   /// Edge types this graph already resolved by name, so reading many vertices' edges by type looks each name up
   /// once rather than once per vertex. It lives as long as the graph: one procedure call, or a batched procedure's
-  /// initializer and first batch. Like the rest of the API it is not thread-safe.
+  /// initializer and first batch. Only the thread that created the graph uses the cache. A module's
+  /// worker threads go straight to the mapper, just as they do for other name lookups.
   /// It holds its own copies of the names, inside the graph rather than on the heap: the graph outlives the
   /// procedure's memory tracking, so a heap allocation would be charged to the procedure's memory limit and never
   /// credited back. It is set up on first use, so a graph that never reads edges by type does not clear it.
+  std::thread::id edge_type_cache_owner{std::this_thread::get_id()};
   std::optional<EdgeTypeCache> edge_type_cache;
 
   /// The id of the edge type `name` if the database has it, from `edge_type_cache` when it is there.
