@@ -314,6 +314,9 @@ auto RaftState::InitRaftServer(std::optional<utils::TlsConfig> const &tls_config
     // up cert/key/CA file changes on disk (mtime-checked). See
     // src/coordination/coordinator_cert_reloader.hpp.
     asio_opts.ssl_ctx_init_ = [cfg = *tls_config](SSL_CTX *server_ctx, SSL_CTX *client_ctx) {
+      // NuRaft pins its contexts to TLS 1.2; lift the cap so TLS 1.3 (and its PQ groups) can be negotiated.
+      MG_ASSERT(SSL_CTX_set_max_proto_version(server_ctx, 0) == 1 && SSL_CTX_set_max_proto_version(client_ctx, 0) == 1,
+                "Couldn't lift the TLS version cap on NuRaft's SSL_CTX!");
       MG_ASSERT(communication::ApplyTlsVersionPolicy(server_ctx),
                 "Couldn't apply the TLS version policy to NuRaft's server SSL_CTX!");
       MG_ASSERT(communication::ApplyTlsVersionPolicy(client_ctx),

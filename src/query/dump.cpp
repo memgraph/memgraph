@@ -290,6 +290,8 @@ void DumpVertex(std::ostream *os, query::DbAccessor *dba, const query::VertexAcc
   // For VectorIndexId properties, fetch the actual vector from the index
   for (auto &prop_value :
        *maybe_props | std::views::values | std::views::filter([](const auto &pv) { return pv.IsVectorIndexId(); })) {
+    // On a branch Properties() already resolved it through main's index; the branch storage has none to ask.
+    if (dba->OnBranch()) continue;
     auto index_name = dba->GetStorageAccessor()->GetNameIdMapper()->IdToName(prop_value.ValueVectorIndexIds()[0]);
     auto vector = dba->GetStorageAccessor()->GetVectorFromVectorIndex(vertex.impl_.vertex_, index_name);
     prop_value.ValueVectorIndexList() = std::move(vector);
@@ -1122,6 +1124,8 @@ PullPlanDump::PullChunk PullPlanDump::CreateInternalIndexCleanupPullChunk() {
 }
 
 PullPlanDump::PullChunk PullPlanDump::CreateTriggersPullChunk() {
+  // A branch has no triggers; the database's are main's.
+  if (dba_->OnBranch()) return [](AnyStream *, std::optional<int>) { return 0; };
   return [this](AnyStream *stream, std::optional<int>) {
     auto triggers = db_acc_->trigger_store()->GetTriggerInfo();
     for (const auto &trigger : triggers) {

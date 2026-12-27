@@ -1394,8 +1394,10 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
     const auto &node1_symbol = symbol_table.at(*expansion.node1->identifier_);
     const bool is_unseen_node = bound_symbols.insert(node1_symbol).second;
 
-    // Scan from a single-hop edge into a free node2 only; node1 is bound by now, so a self-loop's node2 is bound.
-    // TODO: a self-loop check in ScanAllByEdgeCursor would let (a)-[:T]->(a) keep the edge index.
+    // Scan from a single-hop edge into a free node2 only; node1 is bound by now, so a self-loop's node2 is
+    // bound. A pattern naming the one node at both ends therefore never reaches the edge index, and serving
+    // it would need a scan that binds both endpoints to that node. The cursor's self-loop check is a
+    // different rule: it collapses the duplicate an undirected match would emit, and does not bind anything.
     if (is_unseen_node && expansion.expand_from_edge && expansion.edge->type_ == EdgeAtom::Type::SINGLE &&
         !bound_symbols.contains(symbol_table.at(*expansion.node2->identifier_))) {
       const auto &node2_symbol = symbol_table.at(*expansion.node2->identifier_);
@@ -1902,7 +1904,7 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
 
     auto filters = matching.filters;
     std::vector<Symbol> new_symbols;
-    std::unordered_map<Symbol, std::vector<Symbol>> named_paths;
+    auto named_paths = matching.named_paths;
 
     last_op = HandleExpansions(std::move(last_op),
                                matching,
@@ -1913,6 +1915,16 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
                                named_paths,
                                filters,
                                storage::View::OLD);
+    if (!named_paths.empty()) {
+      impl::ThrowPlannerBug("Expected to generate all named paths.");
+    }
+    // Checked against the matching rather than the copy above, which starting empty would drain vacuously.
+    // A path the expression reads but nothing bound comes back null, dropping every row instead of failing.
+    for (const auto &named_path : matching.named_paths) {
+      if (!bound_symbols.contains(named_path.first)) {
+        impl::ThrowPlannerBug("Expected a generated named path to have a bound symbol.");
+      }
+    }
     last_op = ApplyNestedPatternComprehensions(
         std::move(last_op), matching.nested_pattern_comprehensions, symbol_table, bound_symbols, storage::View::OLD);
     last_op = std::make_unique<Produce>(std::move(last_op), std::vector{matching.result_expr});

@@ -13,6 +13,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <set>
 #include <string>
@@ -21,6 +22,7 @@
 #include "storage/v2/config.hpp"
 #include "storage/v2/description_store.hpp"
 #include "storage/v2/durability/metadata.hpp"
+#include "storage/v2/durability/retention_floor.hpp"
 #include "storage/v2/durability/serialization.hpp"
 #include "storage/v2/durability/storage_global_operation.hpp"
 #include "storage/v2/durability/ttl_operation_type.hpp"
@@ -507,6 +509,12 @@ WalInfo ReadWalInfo(const std::filesystem::path &path);
 /// @throw RecoveryFailure
 WalInfo ReadWalContents(const std::filesystem::path &path, std::optional<WalHeader> known_header = std::nullopt);
 
+/// Calls `apply_txn(decoder, version)` per transaction until `info.num_deltas` deltas are consumed; it returns how many
+/// it consumed. Transactions end at their end marker, so a count overshoot means a lost marker.
+/// @throw RecoveryFailure on invalid magic/version or overshoot
+uint64_t ForEachWalTransaction(const std::filesystem::path &path, const WalInfo &info,
+                               const std::function<uint64_t(BaseDecoder &, uint64_t version)> &apply_txn);
+
 /// Function used to read the WAL delta header. The function returns the delta
 /// timestamp.
 /// @throw RecoveryFailure
@@ -597,6 +605,7 @@ void EncodeTtlOperation(BaseEncoder &encoder, TtlOperationType operation_type,
 void EncodeOperationPreamble(BaseEncoder &encoder, StorageMetadataOperation Op, uint64_t timestamp);
 
 /// Function used to load the WAL data into the storage.
+/// Deltas above `recovery_floor` (branch recovery) are skipped.
 /// @throw RecoveryFailure
 std::optional<RecoveryInfo> LoadWal(
     std::filesystem::path const &path, RecoveredIndicesAndConstraints *indices_constraints,
@@ -604,7 +613,8 @@ std::optional<RecoveryInfo> LoadWal(
     utils::SkipListDb<Edge> *edges, NameIdMapper *name_id_mapper, std::atomic<uint64_t> *edge_count,
     SalientConfig::Items items, EnumStore *enum_store, SharedSchemaTracking *schema_info,
     std::function<std::optional<std::tuple<EdgeRef, EdgeTypeId, Vertex *, Vertex *>>(Gid)> find_edge,
-    memgraph::storage::ttl::TTL *ttl, memgraph::storage::DescriptionStore *description_store);
+    memgraph::storage::ttl::TTL *ttl, memgraph::storage::DescriptionStore *description_store,
+    uint64_t recovery_floor = kNoRetentionFloor);
 
 /// WalFile class used to append deltas and operations to the WAL file.
 class WalFile {

@@ -1,0 +1,59 @@
+name: "AGENTS.md"
+
+# AGENTS.md is what coding agents read before working in this repository, and
+# they follow it literally. These jobs fail when a command, flag, version or
+# path it states no longer matches the repository.
+
+on:
+  pull_request:
+    paths:
+      - "AGENTS.md"
+      - "CONTRIBUTING.md"
+      - "build.sh"
+      - "init-dev"
+      - "init-test"
+      - ".pre-commit-config.yaml"
+      - "environment/os/**"
+      - "release/package/mgbuild.sh"
+      - "tests/e2e/run.sh"
+      - "tests/e2e/run_parallel.sh"
+      - "skills/**"
+      - "tools/github/check_agents_md.py"
+      - ".github/workflows/agents_md.yaml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  facts:
+    name: "Facts match the repository"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+
+      - name: Check AGENTS.md
+        run: python3 tools/github/check_agents_md.py
+
+  commands:
+    name: "init-dev and pre-commit run"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          fetch-depth: 0
+
+      - name: Run ./init-dev
+        run: ./init-dev
+
+      - name: Run pre-commit on the files this change touches
+        run: |
+          # On a pull request HEAD is GitHub's merge commit, so its first parent is
+          # the master it merges into and the diff holds only this branch's changes.
+          if git rev-parse -q --verify HEAD^2 >/dev/null; then base=HEAD^1; else base=$(git merge-base origin/master HEAD); fi
+          mapfile -t files < <(git diff --name-only --diff-filter=ACMR "$base" HEAD)
+          printf 'Checking %s\n' "${files[@]}"
+          if [ ${#files[@]} -eq 0 ]; then echo "No changed files."; exit 0; fi
+          python3 -m pre_commit run --show-diff-on-failure --files "${files[@]}"

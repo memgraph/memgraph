@@ -59,16 +59,33 @@ def test_analyze_graph_delete_statistics(delete_query, multi_db):
         first_index = 1
     assert delete_stats_results[first_index] == ("Label", ["id1"])
     assert delete_stats_results[1 - first_index] == ("Label", ["id2"])
-    # After deleting statistics, id2 should be chosen because it has less vertices
-    expected_explain_after_delete_analysis = [
+    # An IN list is read one element per input row, so the planner cannot say what it admits and ranks the
+    # two indexes by what they hold instead. With the statistics gone it takes id2, the smaller. This is
+    # what shows the delete reached the planner.
+    expected_in_explain_after_delete_analysis = [
         (f" * Produce {{n}}",),
         (f" * Filter {{n.id1}}",),
         (f" * ScanAllByLabelProperties (n :Label {{id2}})",),
+        (f" * Unwind",),
+        (f" * Once",),
+    ]
+    assert (
+        execute_and_fetch_all(
+            cursor, "EXPLAIN MATCH (n:Label) WHERE n.id1 IN [1, 2, 3] AND n.id2 IN [1, 2, 3] RETURN n;"
+        )
+        == expected_in_explain_after_delete_analysis
+    )
+    # A point lookup needs no statistics: id1 = 3 admits one entry and id2 = 3 admits ten, and the planner
+    # reads that off the indexes themselves, so deleting the statistics does not change this plan.
+    expected_point_explain_after_delete_analysis = [
+        (f" * Produce {{n}}",),
+        (f" * Filter {{n.id2}}",),
+        (f" * ScanAllByLabelProperties (n :Label {{id1}})",),
         (f" * Once",),
     ]
     assert (
         execute_and_fetch_all(cursor, "EXPLAIN MATCH (n:Label) WHERE n.id2 = 3 AND n.id1 = 3 RETURN n;")
-        == expected_explain_after_delete_analysis
+        == expected_point_explain_after_delete_analysis
     )
     execute_and_fetch_all(cursor, "DROP INDEX ON :Label(id1);")
     execute_and_fetch_all(cursor, "DROP INDEX ON :Label(id2);")
@@ -93,15 +110,19 @@ def test_analyze_full_graph(analyze_query, multi_db):
     execute_and_fetch_all(cursor, "FOREACH (i IN range(1, 50) | CREATE (n:Label {id2: i % 5}));")
     execute_and_fetch_all(cursor, "CREATE INDEX ON :Label(id1);")
     execute_and_fetch_all(cursor, "CREATE INDEX ON :Label(id2);")
-    # Choose id2 before tha analysis because it has less vertices
+    # An IN list is read one element per input row, so the planner cannot say what it admits and has only
+    # the two index sizes to go on. Before the analysis it takes id2, the smaller, and reads 31 entries.
     expected_explain_before_analysis = [
         (f" * Produce {{n}}",),
         (f" * Filter {{n.id1}}",),
         (f" * ScanAllByLabelProperties (n :Label {{id2}})",),
+        (f" * Unwind",),
         (f" * Once",),
     ]
     assert (
-        execute_and_fetch_all(cursor, "EXPLAIN MATCH (n:Label) WHERE n.id2 = 3 AND n.id1 = 3 RETURN n;")
+        execute_and_fetch_all(
+            cursor, "EXPLAIN MATCH (n:Label) WHERE n.id1 IN [1, 2, 3] AND n.id2 IN [1, 2, 3] RETURN n;"
+        )
         == expected_explain_before_analysis
     )
     # Run analyze query
@@ -114,15 +135,19 @@ def test_analyze_full_graph(analyze_query, multi_db):
     # Check results
     assert analyze_graph_results[first_index] == ("Label", ["id1"], 100, 100, 1, 0, 0)
     assert analyze_graph_results[1 - first_index] == ("Label", ["id2"], 50, 5, 10, 0, 0)
-    # After analyzing graph, id1 index should be chosen because it has smaller average group size
+    # An IN list is a set of equalities, which is exactly what an average group size describes: id1 holds one
+    # vertex per value against id2's ten. The same query now takes id1 and reads 4 entries rather than 31.
     expected_explain_after_analysis = [
         (f" * Produce {{n}}",),
         (f" * Filter {{n.id2}}",),
         (f" * ScanAllByLabelProperties (n :Label {{id1}})",),
+        (f" * Unwind",),
         (f" * Once",),
     ]
     assert (
-        execute_and_fetch_all(cursor, "EXPLAIN MATCH (n:Label) WHERE n.id2 = 3 AND n.id1 = 3 RETURN n;")
+        execute_and_fetch_all(
+            cursor, "EXPLAIN MATCH (n:Label) WHERE n.id1 IN [1, 2, 3] AND n.id2 IN [1, 2, 3] RETURN n;"
+        )
         == expected_explain_after_analysis
     )
     assert len(execute_and_fetch_all(cursor, "ANALYZE GRAPH DELETE STATISTICS")) == 2

@@ -20,13 +20,10 @@
 
 #include "query_execution_fixture.hpp"
 
-template <typename StorageType>
-class PassOracle : public QueryExecutionFixture<StorageType> {
+class PassOracle : public QueryExecutionFixture {
  protected:
   std::string SuiteName() const override { return "query_plan_pass_oracle"; }
 };
-
-TYPED_TEST_SUITE(PassOracle, StorageTypes);
 
 namespace {
 
@@ -74,6 +71,11 @@ std::vector<std::string> ShapesAPassCouldBeWrongOn() {
       "WHERE {r}.p > 1 AND {r}.q < 50",
       // Starts the scan at a, which leaves the predicate on the record above the expansion.
       "WHERE a.id >= 1 AND {r}.p > 1 AND {r}.p < 50",
+      // Holds a whole plan branch of its own, which the predicate's other terms are tested
+      // alongside. A pass hung inside that branch reads for the operators in it rather than for
+      // this predicate.
+      "WHERE EXISTS { MATCH ({r})-[:E]->() } AND {r}.p > 1 AND {r}.p < 50",
+      "WHERE size([({r})-[:E]->() | 1]) >= 0 AND {r}.p > 1 AND {r}.p < 50",
   };
   static constexpr std::string_view kMiddles[] = {
       "",
@@ -169,14 +171,14 @@ std::vector<std::string> ShapesReadingARecordThisCommandMade() {
 
 /// Reading a set of properties in one pass must answer what reading them one at a time answers, for
 /// every shape of query rather than for the shapes somebody thought to write down.
-TYPED_TEST(PassOracle, OnePassAnswersWhatOneLookupAtATimeAnswers) {
+TEST_F(PassOracle, OnePassAnswersWhatOneLookupAtATimeAnswers) {
   const auto shapes = ShapesAPassCouldBeWrongOn();
   ASSERT_GT(shapes.size(), 100u) << "the shapes are generated, so a drop in their number is a defect in the generator";
 
   for (const auto &query : shapes) {
-    using Arm = typename TestFixture::Arm;
-    const auto lookups = this->RunWith(Arm::kLookupAtATime, query);
-    const auto pass = this->RunWith(Arm::kOnePass, query);
+    using Arm = PassOracle::Arm;
+    const auto lookups = RunWith(Arm::kLookupAtATime, query);
+    const auto pass = RunWith(Arm::kOnePass, query);
 
     EXPECT_EQ(lookups.rows, pass.rows) << query;
     EXPECT_EQ(lookups.graph, pass.graph) << query;
@@ -187,11 +189,11 @@ TYPED_TEST(PassOracle, OnePassAnswersWhatOneLookupAtATimeAnswers) {
 /// A record this command created is absent at the view a predicate reads, and a lookup answers it
 /// by reading the record again at the view the write left it in. One pass stands in for those
 /// lookups, so it has to answer rather than refuse.
-TYPED_TEST(PassOracle, OnePassAnswersForARecordThisCommandMade) {
+TEST_F(PassOracle, OnePassAnswersForARecordThisCommandMade) {
   for (const auto &query : ShapesReadingARecordThisCommandMade()) {
-    using Arm = typename TestFixture::Arm;
-    const auto lookups = this->RunWith(Arm::kLookupAtATime, query);
-    const auto pass = this->RunWith(Arm::kOnePass, query);
+    using Arm = PassOracle::Arm;
+    const auto lookups = RunWith(Arm::kLookupAtATime, query);
+    const auto pass = RunWith(Arm::kOnePass, query);
 
     EXPECT_EQ(lookups.rows, pass.rows) << query;
     EXPECT_EQ(lookups.graph, pass.graph) << query;

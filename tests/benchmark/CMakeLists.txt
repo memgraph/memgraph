@@ -53,6 +53,9 @@ target_link_libraries(${test_prefix}eval mg-query)
 add_benchmark(query/reduce_string.cpp)
 target_link_libraries(${test_prefix}reduce_string mg-query)
 
+add_local_benchmark(query/case_mapping.cpp)
+target_link_libraries(${test_prefix}case_mapping mg-query)
+
 add_benchmark(query/label_wildcard.cpp)
 target_link_libraries(${test_prefix}label_wildcard mg-query)
 
@@ -74,6 +77,15 @@ target_link_libraries(${test_prefix}expression_lowering mg-query)
 if(MG_ENTERPRISE)
     add_benchmark(query/property_permission.cpp)
     target_link_libraries(${test_prefix}property_permission mg-query mg-glue mg-auth)
+
+    # Run by hand: compares branch write paths across changes; nothing tracks a baseline for it.
+    add_local_benchmark(versioning_branch_writes.cpp)
+    target_link_libraries(${test_prefix}versioning_branch_writes mg::versioning mg::storage mg-memory-utils)
+    target_include_directories(${test_prefix}versioning_branch_writes PRIVATE ${CMAKE_SOURCE_DIR}/tests/unit)
+
+    # Run by hand: GidTable lookups against the sharded map they replaced.
+    add_local_benchmark(versioning_overlay_lookup.cpp)
+    target_link_libraries(${test_prefix}versioning_overlay_lookup mg::versioning mg::storage mg-memory-utils)
 endif()
 
 add_benchmark(query/planner.cpp)
@@ -145,6 +157,12 @@ target_link_libraries(${test_prefix}storage_v2_delete_edges mg::storage)
 
 add_benchmark(storage_v2_label_property_index_predicate.cpp)
 target_link_libraries(${test_prefix}storage_v2_label_property_index_predicate mg::storage)
+
+add_benchmark(storage_v2_label_property_index_estimate.cpp)
+target_link_libraries(${test_prefix}storage_v2_label_property_index_estimate mg::storage)
+
+add_benchmark(storage_v2_scan_cost.cpp)
+target_link_libraries(${test_prefix}storage_v2_scan_cost mg::storage)
 
 add_benchmark(thread_safe_memory.cpp)
 target_link_libraries(${test_prefix}thread_safe_memory mg-utils)

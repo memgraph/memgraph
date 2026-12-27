@@ -156,6 +156,8 @@ class InteractiveDbAccessor {
 
   auto GetStorageAccessor() { return dba_->GetStorageAccessor(); }
 
+  auto GetNameIdMapper() { return dba_->GetNameIdMapper(); }
+
   auto GetEnumValue(std::string_view name, std::string_view value) { return dba_->GetEnumValue(name, value); }
 
   int64_t VerticesCount() { return vertices_count_; }
@@ -263,6 +265,17 @@ class InteractiveDbAccessor {
     auto ranges_str = memgraph::utils::Join(prop_val_ranges | ranges::views::transform(to_range_str), ", ");
 
     return ReadVertexCount("label '" + label + "' and property '" + property_names + "' in range(s) " + ranges_str);
+  }
+
+  /// The rows a scan of this range yields, and the entries it steps over to find them. Only one number is
+  /// asked for: this accessor's counts come from whoever is sitting at the terminal, and a second prompt per
+  /// scan would cost more than telling the two apart is worth here. A scan whose bounds reject much of what it
+  /// walks therefore looks cheaper to this tool than it is to the server.
+  memgraph::storage::IndexScanEstimate EstimateIndexScan(
+      memgraph::storage::LabelId label_id, std::span<memgraph::storage::PropertyPath const> property_paths,
+      std::span<memgraph::storage::PropertyValueRange const> prop_val_ranges) {
+    auto const rows = static_cast<uint64_t>(VerticesCount(label_id, property_paths, prop_val_ranges));
+    return {.rows = rows, .entries = rows, .satisfiable = true};
   }
 
   bool PointIndexExists(memgraph::storage::LabelId label, memgraph::storage::PropertyId property) const {

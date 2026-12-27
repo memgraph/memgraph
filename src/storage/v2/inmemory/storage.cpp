@@ -20,6 +20,7 @@
 #include <filesystem>
 #include <functional>
 #include <future>
+#include <limits>
 #include <mutex>
 #include <optional>
 #include <system_error>
@@ -44,6 +45,7 @@
 #include "storage/v2/disk_migration/importer.hpp"
 #include "storage/v2/durability/durability.hpp"
 #include "storage/v2/durability/paths.hpp"
+#include "storage/v2/durability/retention_floor.hpp"
 #include "storage/v2/durability/snapshot.hpp"
 #include "storage/v2/edge_direction.hpp"
 #include "storage/v2/id_types.hpp"
@@ -267,8 +269,7 @@ void UnlinkDeltasAndCollectDeleted(delta_container &deltas, BatchedList<Edge *> 
         break;
       case PreviousPtr::Type::VERTEX: {
         auto &vertex = *prev.vertex;
-        vertex.SetDelta(nullptr);
-        vertex.set_has_uncommitted_non_sequential_deltas(false);
+        vertex.ClearDeltaUnlocked();
         if (vertex.deleted()) {
           DMG_ASSERT(delta.action == Delta::Action::RECREATE_OBJECT);
           current_deleted_vertices.push_back(vertex.gid);
@@ -277,7 +278,7 @@ void UnlinkDeltasAndCollectDeleted(delta_container &deltas, BatchedList<Edge *> 
       }
       case PreviousPtr::Type::EDGE: {
         auto &edge = *prev.edge;
-        edge.SetDelta(nullptr);
+        edge.ClearDeltaUnlocked();
         if (edge.deleted()) {
           DMG_ASSERT(delta.action == Delta::Action::RECREATE_OBJECT);
           current_deleted_edges.push_back(prev.edge);
@@ -360,9 +361,16 @@ InMemoryStorage::InMemoryStorage(Config config, std::optional<free_mem_fn> free_
                                  PlanInvalidatorPtr invalidator, metrics::DatabaseMetricHandles metric_handles,
                                  std::function<storage::DatabaseProtectorPtr()> database_protector_factory,
                                  memgraph::memory::ArenaPool *db_arena,
-                                 utils::MemoryTracker *db_embedding_memory_tracker)
+                                 utils::MemoryTracker *db_embedding_memory_tracker,
+                                 std::shared_ptr<storage::NameIdMapper> shared_name_id_mapper,
+                                 durability::HistoryFloor history_floor
+#ifdef MG_ENTERPRISE
+                                 ,
+                                 RetainedGidFloors retained_gid_floors
+#endif
+                                 )
     : Storage(config, config.salient.storage_mode, std::move(invalidator), metric_handles, db_arena,
-              db_embedding_memory_tracker, std::move(database_protector_factory)),
+              db_embedding_memory_tracker, std::move(database_protector_factory), std::move(shared_name_id_mapper)),
       db_arena_(db_arena),
       vertices_{},
       edges_{},
@@ -373,10 +381,22 @@ InMemoryStorage::InMemoryStorage(Config config, std::optional<free_mem_fn> free_
                 .wal_directory_ = config.durability.storage_directory / durability::kWalDirectory},
       lock_file_path_(config.durability.storage_directory / durability::kLockFile),
       snapshot_periodic_observer_(std::make_shared<PeriodicSnapshotObserver>(snapshot_runner_)),
-      global_locker_(file_retainer_.AddLocker()) {
+      global_locker_(file_retainer_.AddLocker())
+#ifdef MG_ENTERPRISE
+      ,
+      retained_gid_floors_(retained_gid_floors)
+#endif
+{
   MG_ASSERT(!config_.salient.items.storage_light_edge || config_.salient.items.properties_on_edges,
             "Light edges require properties on edges (--storage-light-edge implies "
             "--storage-properties-on-edges=true).");
+#ifdef MG_ENTERPRISE
+  SetRetentionFloor(history_floor.floor);
+  if (retained_gid_floors_.vertex != 0 || retained_gid_floors_.edge != 0) [[unlikely]] {
+    vertex_id_.store(retained_gid_floors_.vertex, std::memory_order_release);
+    edge_id_.store(retained_gid_floors_.edge, std::memory_order_release);
+  }
+#endif
   if (config_.durability.snapshot_wal_mode != Config::Durability::SnapshotWalMode::DISABLED ||
       config_.durability.snapshot_on_exit || config_.durability.recover_on_startup) {
     // Create the directory initially to crash the database in case of
@@ -427,6 +447,9 @@ InMemoryStorage::InMemoryStorage(Config config, std::optional<free_mem_fn> free_
     // Destroy is noexcept; deleted_edges_/graveyard are empty at recovery time
     // because the WAL edge-delete replay arm calls LightEdgePool::Destroy
     // directly without queuing).
+    durability::RecoveryTail recovery_tail;
+    auto const recovery_floor =
+        history_floor.recover_only_to_floor ? history_floor.floor : durability::kNoRetentionFloor;
     auto info = std::invoke([&] -> std::optional<durability::RecoveryInfo> {
       try {
         return recovery_.RecoverData(
@@ -447,7 +470,9 @@ InMemoryStorage::InMemoryStorage(Config config, std::optional<free_mem_fn> free_
             [this](Gid edge_gid) { return FindEdge(edge_gid); },
             name(),
             &ttl_,
-            &description_store_);
+            &description_store_,
+            recovery_floor,
+            &recovery_tail);
       } catch (...) {
         // --storage-allow-recovery-failure: instead of crashing the process, bring this
         // database up empty and broken. RecoverData only reads durability files, so the
@@ -479,6 +504,9 @@ InMemoryStorage::InMemoryStorage(Config config, std::optional<free_mem_fn> free_
     metric_handles_.snapshot_recovery_latency_seconds.Observe(
         std::chrono::duration<double>(recovery_timer.Elapsed()).count());
     if (info) {
+#ifdef MG_ENTERPRISE
+      recovery_tail_ = std::move(recovery_tail);
+#endif
       vertex_id_.store(info->next_vertex_id, std::memory_order_release);
       edge_id_.store(info->next_edge_id, std::memory_order_release);
       SetTimestampQuiescent(std::max(timestamp_, info->next_timestamp));
@@ -502,8 +530,9 @@ InMemoryStorage::InMemoryStorage(Config config, std::optional<free_mem_fn> free_
       }
     }
 
-  } else if (config_.durability.snapshot_wal_mode != Config::Durability::SnapshotWalMode::DISABLED ||
-             config_.durability.snapshot_on_exit) {
+  } else if (!config_.durability.keep_existing_files &&
+             (config_.durability.snapshot_wal_mode != Config::Durability::SnapshotWalMode::DISABLED ||
+              config_.durability.snapshot_on_exit)) {
     bool files_moved = false;
     auto backup_root = config_.durability.storage_directory / durability::kBackupDirectory;
     for (const auto &[path, dirname, what] :
@@ -541,12 +570,12 @@ InMemoryStorage::InMemoryStorage(Config config, std::optional<free_mem_fn> free_
       CollectGarbage(std::move(main_guard), periodic);
 
       // Indices
-      static_cast<InMemoryLabelIndex *>(indices_.label_index_.get())->RunGC();
-      static_cast<InMemoryLabelPropertyIndex *>(indices_.label_property_index_.get())->RunGC();
-      static_cast<InMemoryEdgeTypeIndex *>(indices_.edge_type_index_.get())->RunGC();
-      static_cast<InMemoryEdgeTypePropertyIndex *>(indices_.edge_type_property_index_.get())->RunGC();
-      static_cast<InMemoryEdgePropertyIndex *>(indices_.edge_property_index_.get())->RunGC();
-      static_cast<InMemoryVertexPropertyIndex *>(indices_.vertex_property_index_.get())->RunGC();
+      indices_.label_index_->RunGC();
+      indices_.label_property_index_->RunGC();
+      indices_.edge_type_index_->RunGC();
+      indices_.edge_type_property_index_->RunGC();
+      indices_.edge_property_index_->RunGC();
+      indices_.vertex_property_index_->RunGC();
 
       // Constraints
       static_cast<InMemoryUniqueConstraints *>(constraints_.unique_constraints_.get())->RunGC();
@@ -661,9 +690,22 @@ InMemoryStorage::InMemoryAccessor::InMemoryAccessor(InMemoryStorage *storage,
     : Accessor(storage, override_isolation_level, hold), config_(storage->config_.salient.items) {
   TakeHold(hold);
 }
+#ifdef MG_ENTERPRISE
+InMemoryStorage::InMemoryAccessor::InMemoryAccessor(HistoricalAccess tag, InMemoryStorage *storage,
+                                                    std::function<Transaction()> build_transaction,
+                                                    std::optional<std::chrono::milliseconds> timeout)
+    : Accessor(tag, storage, std::move(build_transaction), timeout), config_(storage->config_.salient.items) {}
+
+InMemoryStorage::InMemoryAccessor::InMemoryAccessor(HistoricalAccess tag, InMemoryStorage *storage,
+                                                    std::function<Transaction()> build_transaction, LentHold hold)
+    : Accessor(tag, storage, std::move(build_transaction), hold), config_(storage->config_.salient.items) {
+  TakeHold(hold);
+}
+#endif
 
 InMemoryStorage::InMemoryAccessor::InMemoryAccessor(InMemoryAccessor &&other) noexcept
-    : Accessor(std::move(other)), config_(other.config_) {}
+    : Accessor(std::move(other)), config_(other.config_) {  // NOLINT(bugprone-use-after-move)
+}
 
 // What may throw here is what aborting a transaction could always throw from this destructor.
 // NOLINTNEXTLINE(bugprone-exception-escape)
@@ -1121,6 +1163,16 @@ std::expected<void, StorageManipulationError> InMemoryStorage::InMemoryAccessor:
 
   PublishIndexArming();
 
+#ifdef MG_ENTERPRISE
+  if (transaction_.is_historical_) [[unlikely]] {
+    DMG_ASSERT(transaction_.deltas.empty() && transaction_.md_deltas.empty(), "Historical accessor wrote.");
+    mem_storage->ReleaseForkPin(transaction_.start_timestamp);
+    mem_storage->FinishHistoricalReaderId(transaction_.historical_reader_id);
+    is_transaction_active_ = false;
+    return {};
+  }
+#endif
+
   // TODO: duplicated transaction finalization in md_deltas and deltas processing cases
   if (transaction_.deltas.empty() && transaction_.md_deltas.empty()) {
     // We don't have to update the commit timestamp here because no one reads
@@ -1205,8 +1257,8 @@ std::expected<void, StorageManipulationError> InMemoryStorage::InMemoryAccessor:
     if (narrowing) engine_guard.unlock();
   };
 
-  // Specific case in which durability mode is != PERIODIC_SNAPSHOT_WITH_WAL
-  if (!mem_storage->InitializeWalFile(epoch_id)) {
+  // No WAL append: durability mode without WAL, or the commit replays an existing WAL (without_wal).
+  if (!commit_args.wal_allowed() || !mem_storage->InitializeWalFile(epoch_id)) {
     with_engine_lock([&] { FinalizeCommitPhase(durability_commit_timestamp, engine_guard); });
     // No WAL file, hence no need to finalize it
     return {};
@@ -1672,7 +1724,14 @@ void InMemoryStorage::InMemoryAccessor::Abort(ProgressCallback const &on_progres
                 index_abort_processor.CollectOnEdgePropertyChange(
                     prop_id, *current->property.value, from_vertex, edge, transaction_.deltas);
 
-                edge->properties.SetProperty(prop_id, *current->property.value);
+#ifdef MG_ENTERPRISE
+                if (IsExplicitNullBeforeImage(current->property.value)) {
+                  edge->properties.SetExplicitNull(prop_id);
+                } else
+#endif
+                {
+                  edge->properties.SetProperty(prop_id, *current->property.value);
+                }
 
                 break;
               }
@@ -1757,7 +1816,14 @@ void InMemoryStorage::InMemoryAccessor::Abort(ProgressCallback const &on_progres
             //  value
             index_abort_processor.CollectOnPropertyChange(current->property.key, *current->property.value, vertex);
             // Setting the correct value
-            vertex->properties.SetProperty(current->property.key, *current->property.value);
+#ifdef MG_ENTERPRISE
+            if (IsExplicitNullBeforeImage(current->property.value)) {
+              vertex->properties.SetExplicitNull(current->property.key);
+            } else
+#endif
+            {
+              vertex->properties.SetProperty(current->property.key, *current->property.value);
+            }
             break;
           }
           case Delta::Action::ADD_IN_EDGE: {
@@ -1957,6 +2023,14 @@ void InMemoryStorage::InMemoryAccessor::Abort(ProgressCallback const &on_progres
 
   transaction_.abort_callbacks_.RunAll();
 
+#ifdef MG_ENTERPRISE
+  if (transaction_.is_historical_) [[unlikely]] {
+    mem_storage->ReleaseForkPin(transaction_.start_timestamp);
+    mem_storage->FinishHistoricalReaderId(transaction_.historical_reader_id);
+    is_transaction_active_ = false;
+    return;
+  }
+#endif
   mem_storage->commit_log_->MarkFinished(transaction_.start_timestamp);
   is_transaction_active_ = false;
 }
@@ -2041,7 +2115,7 @@ std::expected<void, StorageIndexDefinitionError> InMemoryStorage::InMemoryAccess
             "Creating label index requires a unique or read only access to the storage!");
 
   auto *in_memory = static_cast<InMemoryStorage *>(storage_);
-  auto *mem_label_index = static_cast<InMemoryLabelIndex *>(storage_->indices_.label_index_.get());
+  auto *mem_label_index = storage_->indices_.label_index_.get();
   auto updater = storage_->indices_.MakeUpdater();
   if (!mem_label_index->RegisterIndex(label, updater)) {
     return std::unexpected{IndexDefinitionAlreadyExistsError{}};
@@ -2074,8 +2148,7 @@ auto InMemoryStorage::InMemoryAccessor::CreateIndex(LabelId label, PropertiesPat
   MG_ASSERT(type() == UNIQUE || type() == READ_ONLY,
             "Creating label-property index requires a unique or read only access to the storage!");
   auto *in_memory = static_cast<InMemoryStorage *>(storage_);
-  auto *mem_label_property_index =
-      static_cast<InMemoryLabelPropertyIndex *>(storage_->indices_.label_property_index_.get());
+  auto *mem_label_property_index = storage_->indices_.label_property_index_.get();
   auto updater = storage_->indices_.MakeUpdater();
   if (!mem_label_property_index->RegisterIndex(label, properties, updater, storage_->name_id_mapper_.get(), order)) {
     return std::unexpected{IndexDefinitionAlreadyExistsError{}};
@@ -2126,7 +2199,7 @@ std::expected<void, StorageIndexDefinitionError> InMemoryStorage::InMemoryAccess
   MG_ASSERT(type() == UNIQUE || type() == READ_ONLY,
             "Create index requires a unique or read only access to the storage!");
   auto *in_memory = static_cast<InMemoryStorage *>(storage_);
-  auto *mem_edge_type_index = static_cast<InMemoryEdgeTypeIndex *>(in_memory->indices_.edge_type_index_.get());
+  auto *mem_edge_type_index = in_memory->indices_.edge_type_index_.get();
   auto updater = storage_->indices_.MakeUpdater();
   if (!mem_edge_type_index->RegisterIndex(edge_type, updater)) {
     return std::unexpected{IndexDefinitionError{}};
@@ -2160,8 +2233,7 @@ std::expected<void, StorageIndexDefinitionError> InMemoryStorage::InMemoryAccess
     // Not possible to create the index, no properties on edges
     return std::unexpected{IndexDefinitionConfigError{}};
   }
-  auto *mem_edge_type_property_index =
-      static_cast<InMemoryEdgeTypePropertyIndex *>(in_memory->indices_.edge_type_property_index_.get());
+  auto *mem_edge_type_property_index = in_memory->indices_.edge_type_property_index_.get();
   auto updater = storage_->indices_.MakeUpdater();
   if (!mem_edge_type_property_index->RegisterIndex(edge_type, property, updater)) {
     return std::unexpected{IndexDefinitionError{}};
@@ -2196,8 +2268,7 @@ std::expected<void, StorageIndexDefinitionError> InMemoryStorage::InMemoryAccess
     // Not possible to create the index, no properties on edges
     return std::unexpected{IndexDefinitionConfigError{}};
   }
-  auto *mem_edge_property_index =
-      static_cast<InMemoryEdgePropertyIndex *>(in_memory->indices_.edge_property_index_.get());
+  auto *mem_edge_property_index = in_memory->indices_.edge_property_index_.get();
   auto updater = storage_->indices_.MakeUpdater();
   if (!mem_edge_property_index->RegisterIndex(property, updater)) {
     return std::unexpected{IndexDefinitionError{}};
@@ -2224,8 +2295,7 @@ std::expected<void, StorageIndexDefinitionError> InMemoryStorage::InMemoryAccess
   MG_ASSERT(type() == UNIQUE || type() == READ_ONLY,
             "Creating global vertex property index requires unique or read-only access to the storage!");
   auto *in_memory = static_cast<InMemoryStorage *>(storage_);
-  auto *mem_vertex_property_index =
-      static_cast<InMemoryVertexPropertyIndex *>(in_memory->indices_.vertex_property_index_.get());
+  auto *mem_vertex_property_index = in_memory->indices_.vertex_property_index_.get();
   auto updater = storage_->indices_.MakeUpdater();
   if (!mem_vertex_property_index->RegisterIndex(property, updater)) {
     return std::unexpected{IndexDefinitionError{}};
@@ -2298,7 +2368,7 @@ std::expected<void, StorageIndexDefinitionError> InMemoryStorage::InMemoryAccess
   MG_ASSERT(type() == UNIQUE || type() == READ_ONLY || type() == READ,
             "Dropping label index requires a unique, read-only or read access to the storage!");
   auto *in_memory = static_cast<InMemoryStorage *>(storage_);
-  auto *mem_label_index = static_cast<InMemoryLabelIndex *>(in_memory->indices_.label_index_.get());
+  auto *mem_label_index = in_memory->indices_.label_index_.get();
   auto updater = storage_->indices_.MakeUpdater();
   auto const present = DropIndexOnCommit(transaction_, *storage_->invalidator_, mem_label_index, updater, label);
   if (!present && absent == AbsentIndex::kFails) {
@@ -2317,8 +2387,7 @@ std::expected<void, StorageIndexDefinitionError> InMemoryStorage::InMemoryAccess
   MG_ASSERT(type() == UNIQUE || type() == READ_ONLY || type() == READ,
             "Dropping label-property index requires a unique, read-only or read access to the storage!");
   auto *in_memory = static_cast<InMemoryStorage *>(storage_);
-  auto *mem_label_property_index =
-      static_cast<InMemoryLabelPropertyIndex *>(in_memory->indices_.label_property_index_.get());
+  auto *mem_label_property_index = in_memory->indices_.label_property_index_.get();
   auto updater = storage_->indices_.MakeUpdater();
 
   // Spelled out rather than going through DropIndexOnCommit, whose comment gives the sequence and
@@ -2369,7 +2438,7 @@ std::expected<void, StorageIndexDefinitionError> InMemoryStorage::InMemoryAccess
   MG_ASSERT(type() == UNIQUE || type() == READ_ONLY || type() == READ,
             "Dropping edge-type index requires a unique, read-only or read access to the storage!");
   auto *in_memory = static_cast<InMemoryStorage *>(storage_);
-  auto *mem_edge_type_index = static_cast<InMemoryEdgeTypeIndex *>(in_memory->indices_.edge_type_index_.get());
+  auto *mem_edge_type_index = in_memory->indices_.edge_type_index_.get();
   auto updater = storage_->indices_.MakeUpdater();
   auto const present =
       DropIndexOnCommit(transaction_, *storage_->invalidator_, mem_edge_type_index, updater, edge_type);
@@ -2391,8 +2460,7 @@ std::expected<void, StorageIndexDefinitionError> InMemoryStorage::InMemoryAccess
     // Not possible to drop the index, no properties on edges
     return std::unexpected{IndexDefinitionConfigError{}};
   }
-  auto *mem_edge_type_property_index =
-      static_cast<InMemoryEdgeTypePropertyIndex *>(in_memory->indices_.edge_type_property_index_.get());
+  auto *mem_edge_type_property_index = in_memory->indices_.edge_type_property_index_.get();
   auto updater = storage_->indices_.MakeUpdater();
   auto const present = DropIndexOnCommit(
       transaction_, *storage_->invalidator_, mem_edge_type_property_index, updater, edge_type, property);
@@ -2414,8 +2482,7 @@ std::expected<void, StorageIndexDefinitionError> InMemoryStorage::InMemoryAccess
     return std::unexpected{IndexDefinitionConfigError{}};
   }
 
-  auto *mem_edge_property_index =
-      static_cast<InMemoryEdgePropertyIndex *>(in_memory->indices_.edge_property_index_.get());
+  auto *mem_edge_property_index = in_memory->indices_.edge_property_index_.get();
   auto updater = storage_->indices_.MakeUpdater();
   auto const present =
       DropIndexOnCommit(transaction_, *storage_->invalidator_, mem_edge_property_index, updater, property);
@@ -2432,8 +2499,7 @@ std::expected<void, StorageIndexDefinitionError> InMemoryStorage::InMemoryAccess
   MG_ASSERT(type() == UNIQUE || type() == READ_ONLY || type() == READ,
             "Dropping global vertex property index requires unique, read-only or read access to the storage!");
   auto *in_memory = static_cast<InMemoryStorage *>(storage_);
-  auto *mem_vertex_property_index =
-      static_cast<InMemoryVertexPropertyIndex *>(in_memory->indices_.vertex_property_index_.get());
+  auto *mem_vertex_property_index = in_memory->indices_.vertex_property_index_.get();
   auto updater = storage_->indices_.MakeUpdater();
   auto const present =
       DropIndexOnCommit(transaction_, *storage_->invalidator_, mem_vertex_property_index, updater, property);
@@ -2796,15 +2862,14 @@ std::expected<void, StorageTypeConstraintDroppingError> InMemoryStorage::InMemor
 }
 
 VerticesIterable InMemoryStorage::InMemoryAccessor::Vertices(LabelId label, View view) {
-  auto *active_indices = static_cast<InMemoryLabelIndex::ActiveIndices *>(transaction_.active_indices_->label_.get());
+  auto *active_indices = transaction_.active_indices_->label_.get();
   return VerticesIterable(active_indices->Vertices(label, view, storage_, &transaction_));
 }
 
 VerticesIterable InMemoryStorage::InMemoryAccessor::Vertices(
     LabelId label, std::span<storage::PropertyPath const> properties,
     std::span<storage::PropertyValueRange const> property_ranges, View view, IndexOrder order) {
-  auto *active_indices =
-      static_cast<InMemoryLabelPropertyIndex::ActiveIndices *>(transaction_.active_indices_->label_properties_.get());
+  auto *active_indices = transaction_.active_indices_->label_properties_.get();
   return active_indices->Vertices(label, properties, property_ranges, view, storage_, &transaction_, order);
 }
 
@@ -2818,7 +2883,7 @@ VerticesChunkedIterable InMemoryStorage::InMemoryAccessor::ChunkedVertices(View 
 VerticesChunkedIterable InMemoryStorage::InMemoryAccessor::ChunkedVertices(LabelId label, View view,
                                                                            size_t num_chunks) {
   auto vertices_acc = static_cast<InMemoryStorage const *>(storage_)->vertices_.access();
-  auto *active_indices = static_cast<InMemoryLabelIndex::ActiveIndices *>(transaction_.active_indices_->label_.get());
+  auto *active_indices = transaction_.active_indices_->label_.get();
   return VerticesChunkedIterable(
       active_indices->ChunkedVertices(label, std::move(vertices_acc), view, storage_, &transaction_, num_chunks));
 }
@@ -2827,8 +2892,7 @@ VerticesChunkedIterable InMemoryStorage::InMemoryAccessor::ChunkedVertices(
     LabelId label, std::span<storage::PropertyPath const> properties,
     std::span<storage::PropertyValueRange const> property_ranges, View view, size_t num_chunks, IndexOrder order) {
   auto vertices_acc = static_cast<InMemoryStorage const *>(storage_)->vertices_.access();
-  auto *active_indices =
-      static_cast<InMemoryLabelPropertyIndex::ActiveIndices *>(transaction_.active_indices_->label_properties_.get());
+  auto *active_indices = transaction_.active_indices_->label_properties_.get();
   return active_indices->ChunkedVertices(
       label, properties, property_ranges, std::move(vertices_acc), view, storage_, &transaction_, num_chunks, order);
 }
@@ -2836,8 +2900,7 @@ VerticesChunkedIterable InMemoryStorage::InMemoryAccessor::ChunkedVertices(
 VerticesChunkedIterable InMemoryStorage::InMemoryAccessor::ChunkedVertices(PropertyId property, View view,
                                                                            size_t num_chunks) {
   auto vertex_acc = static_cast<InMemoryStorage const *>(storage_)->vertices_.access();
-  auto *active_indices =
-      static_cast<InMemoryVertexPropertyIndex::ActiveIndices *>(transaction_.active_indices_->vertex_property_.get());
+  auto *active_indices = transaction_.active_indices_->vertex_property_.get();
   return VerticesChunkedIterable(active_indices->ChunkedVertices(
       property, std::move(vertex_acc), std::nullopt, std::nullopt, view, storage_, &transaction_, num_chunks));
 }
@@ -2846,8 +2909,7 @@ VerticesChunkedIterable InMemoryStorage::InMemoryAccessor::ChunkedVertices(Prope
                                                                            const PropertyValue &value, View view,
                                                                            size_t num_chunks) {
   auto vertex_acc = static_cast<InMemoryStorage const *>(storage_)->vertices_.access();
-  auto *active_indices =
-      static_cast<InMemoryVertexPropertyIndex::ActiveIndices *>(transaction_.active_indices_->vertex_property_.get());
+  auto *active_indices = transaction_.active_indices_->vertex_property_.get();
   return VerticesChunkedIterable(active_indices->ChunkedVertices(property,
                                                                  std::move(vertex_acc),
                                                                  utils::MakeBoundInclusive(value),
@@ -2862,16 +2924,14 @@ VerticesChunkedIterable InMemoryStorage::InMemoryAccessor::ChunkedVertices(
     PropertyId property, const std::optional<utils::Bound<PropertyValue>> &lower_bound,
     const std::optional<utils::Bound<PropertyValue>> &upper_bound, View view, size_t num_chunks) {
   auto vertex_acc = static_cast<InMemoryStorage const *>(storage_)->vertices_.access();
-  auto *active_indices =
-      static_cast<InMemoryVertexPropertyIndex::ActiveIndices *>(transaction_.active_indices_->vertex_property_.get());
+  auto *active_indices = transaction_.active_indices_->vertex_property_.get();
   return VerticesChunkedIterable(active_indices->ChunkedVertices(
       property, std::move(vertex_acc), lower_bound, upper_bound, view, storage_, &transaction_, num_chunks));
 }
 
 VerticesIterable InMemoryStorage::InMemoryAccessor::Vertices(PropertyId property, View view) {
   auto vertex_acc = static_cast<InMemoryStorage const *>(storage_)->vertices_.access();
-  auto *active_indices =
-      static_cast<InMemoryVertexPropertyIndex::ActiveIndices *>(transaction_.active_indices_->vertex_property_.get());
+  auto *active_indices = transaction_.active_indices_->vertex_property_.get();
   return VerticesIterable(active_indices->Vertices(
       property, std::move(vertex_acc), std::nullopt, std::nullopt, view, storage_, &transaction_));
 }
@@ -2879,8 +2939,7 @@ VerticesIterable InMemoryStorage::InMemoryAccessor::Vertices(PropertyId property
 VerticesIterable InMemoryStorage::InMemoryAccessor::Vertices(PropertyId property, PropertyValue const &value,
                                                              View view) {
   auto vertex_acc = static_cast<InMemoryStorage const *>(storage_)->vertices_.access();
-  auto *active_indices =
-      static_cast<InMemoryVertexPropertyIndex::ActiveIndices *>(transaction_.active_indices_->vertex_property_.get());
+  auto *active_indices = transaction_.active_indices_->vertex_property_.get();
   return VerticesIterable(active_indices->Vertices(property,
                                                    std::move(vertex_acc),
                                                    utils::MakeBoundInclusive(value),
@@ -2894,8 +2953,7 @@ VerticesIterable InMemoryStorage::InMemoryAccessor::Vertices(
     PropertyId property, std::optional<utils::Bound<PropertyValue>> const &lower_bound,
     std::optional<utils::Bound<PropertyValue>> const &upper_bound, View view) {
   auto vertex_acc = static_cast<InMemoryStorage const *>(storage_)->vertices_.access();
-  auto *active_indices =
-      static_cast<InMemoryVertexPropertyIndex::ActiveIndices *>(transaction_.active_indices_->vertex_property_.get());
+  auto *active_indices = transaction_.active_indices_->vertex_property_.get();
   return VerticesIterable(active_indices->Vertices(
       property, std::move(vertex_acc), lower_bound, upper_bound, view, storage_, &transaction_));
 }
@@ -2903,8 +2961,7 @@ VerticesIterable InMemoryStorage::InMemoryAccessor::Vertices(
 VerticesIterable InMemoryStorage::InMemoryAccessor::Vertices(PropertyId property, PropertyValueRange const &range,
                                                              View view) {
   auto vertex_acc = static_cast<InMemoryStorage const *>(storage_)->vertices_.access();
-  auto *active_indices =
-      static_cast<InMemoryVertexPropertyIndex::ActiveIndices *>(transaction_.active_indices_->vertex_property_.get());
+  auto *active_indices = transaction_.active_indices_->vertex_property_.get();
   return VerticesIterable(
       active_indices->Vertices(property, std::move(vertex_acc), range, view, storage_, &transaction_));
 }
@@ -2913,23 +2970,20 @@ VerticesChunkedIterable InMemoryStorage::InMemoryAccessor::ChunkedVertices(Prope
                                                                            PropertyValueRange const &range, View view,
                                                                            size_t num_chunks) {
   auto vertex_acc = static_cast<InMemoryStorage const *>(storage_)->vertices_.access();
-  auto *active_indices =
-      static_cast<InMemoryVertexPropertyIndex::ActiveIndices *>(transaction_.active_indices_->vertex_property_.get());
+  auto *active_indices = transaction_.active_indices_->vertex_property_.get();
   return VerticesChunkedIterable(active_indices->ChunkedVertices(
       property, std::move(vertex_acc), range, view, storage_, &transaction_, num_chunks));
 }
 
 EdgesIterable InMemoryStorage::InMemoryAccessor::Edges(EdgeTypeId edge_type, View view) {
   auto vertex_acc = static_cast<InMemoryStorage const *>(storage_)->vertices_.access();
-  auto *active_indices =
-      static_cast<InMemoryEdgeTypeIndex::ActiveIndices *>(transaction_.active_indices_->edge_type_.get());
+  auto *active_indices = transaction_.active_indices_->edge_type_.get();
   return EdgesIterable(active_indices->Edges(edge_type, std::move(vertex_acc), view, storage_, &transaction_));
 }
 
 EdgesIterable InMemoryStorage::InMemoryAccessor::Edges(EdgeTypeId edge_type, PropertyId property, View view) {
   auto vertex_acc = static_cast<InMemoryStorage const *>(storage_)->vertices_.access();
-  auto *active_indices = static_cast<InMemoryEdgeTypePropertyIndex::ActiveIndices *>(
-      transaction_.active_indices_->edge_type_properties_.get());
+  auto *active_indices = transaction_.active_indices_->edge_type_properties_.get();
   return EdgesIterable(active_indices->Edges(
       edge_type, property, std::move(vertex_acc), std::nullopt, std::nullopt, view, storage_, &transaction_));
 }
@@ -2937,8 +2991,7 @@ EdgesIterable InMemoryStorage::InMemoryAccessor::Edges(EdgeTypeId edge_type, Pro
 EdgesIterable InMemoryStorage::InMemoryAccessor::Edges(EdgeTypeId edge_type, PropertyId property,
                                                        PropertyValueRange const &range, View view) {
   auto vertex_acc = static_cast<InMemoryStorage const *>(storage_)->vertices_.access();
-  auto *active_indices = static_cast<InMemoryEdgeTypePropertyIndex::ActiveIndices *>(
-      transaction_.active_indices_->edge_type_properties_.get());
+  auto *active_indices = transaction_.active_indices_->edge_type_properties_.get();
   return EdgesIterable(
       active_indices->Edges(edge_type, property, std::move(vertex_acc), range, view, storage_, &transaction_));
 }
@@ -2946,8 +2999,7 @@ EdgesIterable InMemoryStorage::InMemoryAccessor::Edges(EdgeTypeId edge_type, Pro
 EdgesIterable InMemoryStorage::InMemoryAccessor::Edges(EdgeTypeId edge_type, PropertyId property,
                                                        const PropertyValue &value, View view) {
   auto vertex_acc = static_cast<InMemoryStorage const *>(storage_)->vertices_.access();
-  auto *active_indices = static_cast<InMemoryEdgeTypePropertyIndex::ActiveIndices *>(
-      transaction_.active_indices_->edge_type_properties_.get());
+  auto *active_indices = transaction_.active_indices_->edge_type_properties_.get();
   return EdgesIterable(active_indices->Edges(edge_type,
                                              property,
                                              std::move(vertex_acc),
@@ -2960,8 +3012,7 @@ EdgesIterable InMemoryStorage::InMemoryAccessor::Edges(EdgeTypeId edge_type, Pro
 
 EdgesIterable InMemoryStorage::InMemoryAccessor::Edges(PropertyId property, View view) {
   auto vertex_acc = static_cast<InMemoryStorage const *>(storage_)->vertices_.access();
-  auto *mem_edge_property_active_indices =
-      static_cast<InMemoryEdgePropertyIndex::ActiveIndices *>(transaction_.active_indices_->edge_property_.get());
+  auto *mem_edge_property_active_indices = transaction_.active_indices_->edge_property_.get();
   return EdgesIterable(mem_edge_property_active_indices->Edges(
       property, std::move(vertex_acc), std::nullopt, std::nullopt, view, storage_, &transaction_));
 }
@@ -2969,15 +3020,13 @@ EdgesIterable InMemoryStorage::InMemoryAccessor::Edges(PropertyId property, View
 EdgesIterable InMemoryStorage::InMemoryAccessor::Edges(PropertyId property, PropertyValueRange const &range,
                                                        View view) {
   auto vertex_acc = static_cast<InMemoryStorage const *>(storage_)->vertices_.access();
-  auto *active_indices =
-      static_cast<InMemoryEdgePropertyIndex::ActiveIndices *>(transaction_.active_indices_->edge_property_.get());
+  auto *active_indices = transaction_.active_indices_->edge_property_.get();
   return EdgesIterable(active_indices->Edges(property, std::move(vertex_acc), range, view, storage_, &transaction_));
 }
 
 EdgesIterable InMemoryStorage::InMemoryAccessor::Edges(PropertyId property, const PropertyValue &value, View view) {
   auto vertex_acc = static_cast<InMemoryStorage const *>(storage_)->vertices_.access();
-  auto *mem_edge_property_active_indices =
-      static_cast<InMemoryEdgePropertyIndex::ActiveIndices *>(transaction_.active_indices_->edge_property_.get());
+  auto *mem_edge_property_active_indices = transaction_.active_indices_->edge_property_.get();
   return EdgesIterable(mem_edge_property_active_indices->Edges(property,
                                                                std::move(vertex_acc),
                                                                utils::MakeBoundInclusive(value),
@@ -2990,8 +3039,7 @@ EdgesIterable InMemoryStorage::InMemoryAccessor::Edges(PropertyId property, cons
 EdgesChunkedIterable InMemoryStorage::InMemoryAccessor::ChunkedEdges(EdgeTypeId edge_type, View view,
                                                                      size_t num_chunks) {
   auto vertices_acc = static_cast<InMemoryStorage const *>(storage_)->vertices_.access();
-  auto *active_indices =
-      static_cast<InMemoryEdgeTypeIndex::ActiveIndices *>(transaction_.active_indices_->edge_type_.get());
+  auto *active_indices = transaction_.active_indices_->edge_type_.get();
   return EdgesChunkedIterable(
       active_indices->ChunkedEdges(edge_type, std::move(vertices_acc), view, storage_, &transaction_, num_chunks));
 }
@@ -3000,8 +3048,7 @@ EdgesChunkedIterable InMemoryStorage::InMemoryAccessor::ChunkedEdges(EdgeTypeId 
                                                                      PropertyValueRange const &range, View view,
                                                                      size_t num_chunks) {
   auto vertices_acc = static_cast<InMemoryStorage const *>(storage_)->vertices_.access();
-  auto *active_indices = static_cast<InMemoryEdgeTypePropertyIndex::ActiveIndices *>(
-      transaction_.active_indices_->edge_type_properties_.get());
+  auto *active_indices = transaction_.active_indices_->edge_type_properties_.get();
   return EdgesChunkedIterable(active_indices->ChunkedEdges(
       edge_type, property, std::move(vertices_acc), range, view, storage_, &transaction_, num_chunks));
 }
@@ -3010,8 +3057,7 @@ EdgesChunkedIterable InMemoryStorage::InMemoryAccessor::ChunkedEdges(PropertyId 
                                                                      PropertyValueRange const &range, View view,
                                                                      size_t num_chunks) {
   auto vertices_acc = static_cast<InMemoryStorage const *>(storage_)->vertices_.access();
-  auto *active_indices =
-      static_cast<InMemoryEdgePropertyIndex::ActiveIndices *>(transaction_.active_indices_->edge_property_.get());
+  auto *active_indices = transaction_.active_indices_->edge_property_.get();
   return EdgesChunkedIterable(active_indices->ChunkedEdges(
       property, std::move(vertices_acc), range, view, storage_, &transaction_, num_chunks));
 }
@@ -3019,8 +3065,7 @@ EdgesChunkedIterable InMemoryStorage::InMemoryAccessor::ChunkedEdges(PropertyId 
 EdgesChunkedIterable InMemoryStorage::InMemoryAccessor::ChunkedEdges(EdgeTypeId edge_type, PropertyId property,
                                                                      View view, size_t num_chunks) {
   auto vertices_acc = static_cast<InMemoryStorage const *>(storage_)->vertices_.access();
-  auto *active_indices = static_cast<InMemoryEdgeTypePropertyIndex::ActiveIndices *>(
-      transaction_.active_indices_->edge_type_properties_.get());
+  auto *active_indices = transaction_.active_indices_->edge_type_properties_.get();
   return EdgesChunkedIterable(active_indices->ChunkedEdges(edge_type,
                                                            property,
                                                            std::move(vertices_acc),
@@ -3035,8 +3080,7 @@ EdgesChunkedIterable InMemoryStorage::InMemoryAccessor::ChunkedEdges(EdgeTypeId 
 EdgesChunkedIterable InMemoryStorage::InMemoryAccessor::ChunkedEdges(PropertyId property, View view,
                                                                      size_t num_chunks) {
   auto vertices_acc = static_cast<InMemoryStorage const *>(storage_)->vertices_.access();
-  auto *active_indices =
-      static_cast<InMemoryEdgePropertyIndex::ActiveIndices *>(transaction_.active_indices_->edge_property_.get());
+  auto *active_indices = transaction_.active_indices_->edge_property_.get();
   return EdgesChunkedIterable(active_indices->ChunkedEdges(
       property, std::move(vertices_acc), std::nullopt, std::nullopt, view, storage_, &transaction_, num_chunks));
 }
@@ -3044,8 +3088,7 @@ EdgesChunkedIterable InMemoryStorage::InMemoryAccessor::ChunkedEdges(PropertyId 
 EdgesChunkedIterable InMemoryStorage::InMemoryAccessor::ChunkedEdges(PropertyId property, const PropertyValue &value,
                                                                      View view, size_t num_chunks) {
   auto vertices_acc = static_cast<InMemoryStorage const *>(storage_)->vertices_.access();
-  auto *active_indices =
-      static_cast<InMemoryEdgePropertyIndex::ActiveIndices *>(transaction_.active_indices_->edge_property_.get());
+  auto *active_indices = transaction_.active_indices_->edge_property_.get();
   return EdgesChunkedIterable(active_indices->ChunkedEdges(property,
                                                            std::move(vertices_acc),
                                                            utils::MakeBoundInclusive(value),
@@ -3123,7 +3166,170 @@ Transaction InMemoryStorage::CreateTransaction(IsolationLevel isolation_level, S
   return transaction;
 }
 
+#ifdef MG_ENTERPRISE
+uint64_t InMemoryStorage::RegisterForkPin() { return RegisterForkPinImpl(false); }
+
+uint64_t InMemoryStorage::RegisterForkPinImpl(bool lower_retention_floor) {
+  uint64_t fork_ts = 0;
+  {
+    // Under narrowing a committer holds commit_mutex_ from minting its commit ts to publishing it, so with it held
+    // every commit below the fork is published and the fork's view is exactly its timestamp.
+    auto const commit_guard = LockCommitMutexIfNarrowing();
+    auto const engine_guard = std::scoped_lock{engine_lock_};
+    // A start timestamp like a transaction begin's; it stays unfinished in the commit log until the last
+    // ReleaseForkPin, so OldestActive (unlink horizon, fast discard) never passes it.
+    fork_ts = timestamp_++;
+    if (lower_retention_floor) {
+      // CAS-min in the mint's engine_lock_ hold: a snapshot whose transaction starts after this fork reads the lowered
+      // floor and keeps an older base; one that started before it has durable ts <= fork_ts - 1, a valid base itself.
+      atomic_fetch_min_explicit(&retention_floor_, durability::RecoverableBelow(fork_ts));
+    }
+  }
+  // No one else knows fork_ts yet, so taking the reference needs only the pin lock.
+  try {
+    auto const pin_guard = std::scoped_lock{version_fork_pin_lock_};
+    version_fork_pins_.insert(fork_ts);
+  } catch (...) {
+    // Unreferenced, the unfinished id would hold GC back forever. A lowered floor stays: it only retains more files.
+    utils::MemoryTracker::OutOfMemoryExceptionBlocker const oom_blocker;
+    commit_log_->MarkFinished(fork_ts);
+    throw;
+  }
+  return fork_ts;
+}
+
+uint64_t InMemoryStorage::RegisterBranchForkPin() { return RegisterForkPinImpl(true); }
+
+std::vector<uint64_t> InMemoryStorage::LiveForkPinsAscending() {
+  std::vector<uint64_t> pins;
+  auto const pin_guard = std::scoped_lock{version_fork_pin_lock_};
+  pins.reserve(version_fork_pins_.size());
+  for (auto const pin : version_fork_pins_) {
+    if (pins.empty() || pins.back() != pin) pins.push_back(pin);
+  }
+  return pins;
+}
+
+uint64_t InMemoryStorage::MintHistoricalReaderId() {
+  auto const engine_guard = std::scoped_lock{engine_lock_};
+  return timestamp_++;
+}
+
+void InMemoryStorage::FinishHistoricalReaderId(uint64_t reader_id) {
+  // Reached from noexcept destructors, like ReleaseForkPin's finish.
+  utils::MemoryTracker::OutOfMemoryExceptionBlocker const oom_blocker;
+  commit_log_->MarkFinished(reader_id);
+}
+
+void InMemoryStorage::ReleaseForkPin(uint64_t fork_ts) {
+  auto pin_guard = std::scoped_lock{version_fork_pin_lock_};
+  auto it = version_fork_pins_.find(fork_ts);
+  MG_ASSERT(it != version_fork_pins_.end(), "ReleaseForkPin called for an unregistered fork_ts");
+  version_fork_pins_.erase(it);
+  if (!version_fork_pins_.contains(fork_ts)) {
+    // Reached from noexcept destructors: a tracker OOM throw here would leave the fork's id unfinished forever.
+    utils::MemoryTracker::OutOfMemoryExceptionBlocker const oom_blocker;
+    commit_log_->MarkFinished(fork_ts);
+  }
+}
+
+namespace {
+// Never issued by transaction_id_: no main writer holds it, so a delta stamped with it is the reader's own.
+constexpr uint64_t kHistoricalTransactionId = std::numeric_limits<uint64_t>::max();
+}  // namespace
+
+Transaction InMemoryStorage::CreateHistoricalTransaction(uint64_t fork_ts, uint64_t reader_id) {
+  uint64_t last_durable_ts = 0;
+  uint64_t last_durable_num_committed_txns = 0;
+  std::optional<PointIndexContext> point_index_context;
+  ActiveIndicesPtr active_indices;
+  ActiveConstraintsPtr active_constraints;
+  {
+    auto guard = std::scoped_lock{engine_lock_};
+    // Current (not fork-era) index snapshot: scans re-check MVCC visibility at fork_ts, so results stay correct.
+    point_index_context = indices_.point_index_.CreatePointIndexContext();
+    auto commit_ts_info = repl_storage_state_.commit_ts_info_.load(std::memory_order_acquire);
+    last_durable_ts = commit_ts_info.ldt_;
+    last_durable_num_committed_txns = commit_ts_info.num_committed_txns_;
+    active_indices = GetActiveIndices();
+    active_constraints = GetActiveConstraints();
+  }
+
+  auto async_index_helper = AsyncIndexHelper{config_, *active_indices, fork_ts};
+
+  DMG_ASSERT(point_index_context.has_value(), "Expected a value, even if got 0 point indexes");
+  Transaction transaction{kHistoricalTransactionId,
+                          fork_ts,
+                          IsolationLevel::SNAPSHOT_ISOLATION,
+                          storage_mode_,
+                          *std::move(point_index_context),
+                          std::move(active_indices),
+                          std::move(active_constraints),
+                          std::move(async_index_helper),
+                          last_durable_ts,
+                          last_durable_num_committed_txns,
+                          metric_handles_.unreleased_delta_objects};
+  // commit_lock_narrowing stays false: RegisterForkPin minted fork_ts under commit_mutex_, so every commit below it is
+  // published and every later one is minted above it; plain `ts < start_timestamp` visibility is exact.
+  transaction.is_historical_ = true;
+  transaction.historical_reader_id = reader_id;
+  return transaction;
+}
+
+bool InMemoryStorage::TakeForkPinReference(uint64_t fork_ts) {
+  auto pin_guard = std::scoped_lock{version_fork_pin_lock_};
+  if (!version_fork_pins_.contains(fork_ts)) return false;
+  version_fork_pins_.insert(fork_ts);
+  return true;
+}
+
+std::expected<std::unique_ptr<Storage::Accessor>, InMemoryStorage::HistoricalAccessError>
+InMemoryStorage::HistoricalAccess(uint64_t fork_ts, std::optional<std::chrono::milliseconds> timeout) {
+  if (!TakeForkPinReference(fork_ts)) return std::unexpected{HistoricalAccessError::ForkTimestampNotPinned};
+  // The reader's own commit-log id: GC's free horizon skips pin ids, so this is what holds back freeing under it.
+  auto const reader_id = MintHistoricalReaderId();
+  // Until the accessor exists; from then on its commit or abort releases the reference and the id.
+  utils::OnScopeExit release_on_throw{[this, fork_ts, reader_id] {
+    ReleaseForkPin(fork_ts);
+    FinishHistoricalReaderId(reader_id);
+  }};
+  auto build_transaction = [this, fork_ts, reader_id] { return CreateHistoricalTransaction(fork_ts, reader_id); };
+  std::unique_ptr<Storage::Accessor> accessor{
+      new InMemoryAccessor{Storage::Accessor::historical_access, this, std::move(build_transaction), timeout}};
+  release_on_throw.Disable();
+  // Read under the accessor's guard, so SetStorageMode (UNIQUE) cannot change it while the accessor lives.
+  if (accessor->GetTransaction()->storage_mode != StorageMode::IN_MEMORY_TRANSACTIONAL) {
+    return std::unexpected{HistoricalAccessError::StorageModeNotTransactional};  // ~accessor aborts, releasing the pin
+  }
+  return accessor;
+}
+
+std::expected<Storage::Accessor::GuardBorrowedAccessor, InMemoryStorage::HistoricalAccessError>
+InMemoryStorage::HistoricalAccess(uint64_t fork_ts, LentHold hold) {
+  if (!TakeForkPinReference(fork_ts)) return std::unexpected{HistoricalAccessError::ForkTimestampNotPinned};
+  auto const reader_id = MintHistoricalReaderId();
+  utils::OnScopeExit release_on_throw{[this, fork_ts, reader_id] {
+    ReleaseForkPin(fork_ts);
+    FinishHistoricalReaderId(reader_id);
+  }};
+  auto build_transaction = [this, fork_ts, reader_id] { return CreateHistoricalTransaction(fork_ts, reader_id); };
+  // Wrapped as soon as it exists, so every later exit hands the hold back to the lender.
+  Storage::Accessor::GuardBorrowedAccessor accessor{
+      new InMemoryAccessor{Storage::Accessor::historical_access, this, std::move(build_transaction), hold},
+      Storage::Accessor::ReturnGuard{&hold.guard}};
+  release_on_throw.Disable();
+  if (accessor->GetTransaction()->storage_mode != StorageMode::IN_MEMORY_TRANSACTIONAL) {
+    return std::unexpected{HistoricalAccessError::StorageModeNotTransactional};
+  }
+  return accessor;
+}
+#endif
+
+#ifdef MG_ENTERPRISE
+void InMemoryStorage::SetStorageMode(StorageMode new_storage_mode, const std::function<void()> &under_unique_access) {
+#else
 void InMemoryStorage::SetStorageMode(StorageMode new_storage_mode) {
+#endif
   // Drain before UNIQUE: worker holds AsyncIndexer::mutex_ while waiting on
   // main_lock_, so draining under UNIQUE would deadlock.
   if (new_storage_mode == StorageMode::IN_MEMORY_ANALYTICAL && storage_mode_ == StorageMode::IN_MEMORY_TRANSACTIONAL) {
@@ -3133,6 +3339,9 @@ void InMemoryStorage::SetStorageMode(StorageMode new_storage_mode) {
   }
 
   auto unique_accessor = UniqueAccess();
+#ifdef MG_ENTERPRISE
+  if (under_unique_access) under_unique_access();
+#endif
   MG_ASSERT(
       (storage_mode_ == StorageMode::IN_MEMORY_ANALYTICAL || storage_mode_ == StorageMode::IN_MEMORY_TRANSACTIONAL) &&
       (new_storage_mode == StorageMode::IN_MEMORY_ANALYTICAL ||
@@ -3351,6 +3560,9 @@ void InMemoryStorage::CollectGarbage(utils::ResourceLockGuard main_guard, bool p
   // Read before commit_windows_ so a commit that publishes and finalizes in between cannot make us over-reclaim.
   uint64_t oldest_active_start_timestamp = commit_log_->OldestActive();
   uint64_t const raw_oldest_active = oldest_active_start_timestamp;
+#ifdef MG_ENTERPRISE
+  uint64_t schema_queue_bound = std::numeric_limits<uint64_t>::max();
+#endif
 
   // Also consider unprocessed schema updates as a safety horizon.
   // `pending_schema_updates_` contains raw pointers to vertices (in SchemaInfoEdge.from/.to
@@ -3365,6 +3577,9 @@ void InMemoryStorage::CollectGarbage(utils::ResourceLockGuard main_guard, bool p
       for (const auto &[commit_ts, update_data] : pending_schema_updates_) {
         min_queued_bound = std::min(min_queued_bound, update_data.snapshot_bound);
       }
+#ifdef MG_ENTERPRISE
+      schema_queue_bound = min_queued_bound;
+#endif
       oldest_active_start_timestamp = std::min(min_queued_bound, oldest_active_start_timestamp);
     }
   }
@@ -3372,6 +3587,17 @@ void InMemoryStorage::CollectGarbage(utils::ResourceLockGuard main_guard, bool p
   // Horizon for the unlink gate, chain trim and index/constraint sweeps. A txn that began inside the front
   // commit window reads at that commit's ts, so the horizon must not pass it. OFF: identical to master.
   uint64_t visibility_horizon = oldest_active_start_timestamp;
+#ifdef MG_ENTERPRISE
+  // From here `oldest_active_start_timestamp` only gates freeing; unlinking uses `visibility_horizon`. A live fork pin
+  // is an unfinished commit-log id that holds the unlink horizon back, but it is not a reader: an unlinked delta may be
+  // freed past it. Readers at a fork (historical accessors) own an id of their own, which the skip does not pass.
+  // Read here, before commit_windows_, like the horizon above.
+  if (auto const pins = LiveForkPinsAscending(); !pins.empty()) {
+    uint64_t const first_reader = commit_log_->OldestActiveSkipping(pins, gc_reclaim_scan_hint_);
+    gc_reclaim_scan_hint_ = first_reader;
+    oldest_active_start_timestamp = std::min(first_reader, schema_queue_bound);
+  }
+#endif
   if (config_.experimental_commit_lock_narrowing) {
     auto const engine_guard = std::scoped_lock{engine_lock_};
     while (!commit_windows_.empty() && commit_windows_.front().end_ts <= raw_oldest_active) {
@@ -3675,6 +3901,21 @@ void InMemoryStorage::CollectGarbage(utils::ResourceLockGuard main_guard, bool p
   // On object deletion, theses indexes MUST be cleaned for functional correctness, their entries with raw pointers to
   // the actual objects need removing before the object is removed itself. Also moving from IN_MEMORY_ANALYTICAL to
   // IN_MEMORY_TRANSACTIONAL any object could have been deleted so also index cleanup is required for correctness.
+#ifdef MG_ENTERPRISE
+  // A marked-deleted overlay reaches the deleted lists through its RECREATE_OBJECT delta, but it is not in
+  // `vertices_`/`edges_`, so retiring it would fail the skip-list MG_ASSERT in RetireVertices/RetireEdges. Overlays are
+  // owned by the branch's overlay indexes; the floor tells them apart, as native gids are at or above it.
+  bool overlays_filtered_vertices = false;
+  bool overlays_filtered_edges = false;
+  if (retained_gid_floors_.vertex != 0 || retained_gid_floors_.edge != 0) [[unlikely]] {
+    // In place: the lists were already swapped out, so an allocation failure here would drop their objects.
+    overlays_filtered_vertices =
+        current_deleted_vertices.erase_if([&](Gid gid) { return gid.AsUint() < retained_gid_floors_.vertex; }) != 0;
+    overlays_filtered_edges =
+        current_deleted_edges.erase_if([&](Edge *edge) { return edge->gid.AsUint() < retained_gid_floors_.edge; }) != 0;
+  }
+#endif
+
   bool const index_cleanup_vertex_needed = need_full_scan_vertices || !current_deleted_vertices.empty();
   bool const index_cleanup_edge_needed = need_full_scan_edges || !current_deleted_edges.empty();
 
@@ -3687,6 +3928,11 @@ void InMemoryStorage::CollectGarbage(utils::ResourceLockGuard main_guard, bool p
   sweep_arming |= cycle_arming;
   if (index_cleanup_vertex_needed) sweep_arming.arm_all_vertex_indexes();
   if (index_cleanup_edge_needed) sweep_arming.arm_all_edge_indexes();
+#ifdef MG_ENTERPRISE
+  // A filtered overlay may still have index entries, so the read-only stale-entry sweep is armed to remove them.
+  if (overlays_filtered_vertices) sweep_arming.arm_all_vertex_indexes();
+  if (overlays_filtered_edges) sweep_arming.arm_all_edge_indexes();
+#endif
 
   auto index_cleanup_vertex_performance = sweep_arming.arms_vertex_indexes();
   auto index_cleanup_edge_performance = sweep_arming.arms_edge_indexes();
@@ -4722,8 +4968,7 @@ std::expected<std::filesystem::path, InMemoryStorage::CreateSnapshotError> InMem
     snapshot_progress_.Reset();
   }};
 
-  // This is to make sure SHOW SNAPSHOTS, CREATE SNAPSHOT, and some replication
-  // stuff are mutually exclusive from each other
+  // Keeps CREATE SNAPSHOT and the replica's durability-file resets mutually exclusive
   auto const snapshot_guard = std::unique_lock(snapshot_lock_);
 
   auto const make_accessor = [&]() {
@@ -5073,7 +5318,6 @@ std::expected<void, InMemoryStorage::RecoverSnapshotError> InMemoryStorage::Reco
 }
 
 std::optional<SnapshotFileInfo> InMemoryStorage::ShowNextSnapshot() {
-  auto lock = std::unique_lock{snapshot_lock_};
   auto next = snapshot_runner_.NextExecution();
   if (next) {
     return SnapshotFileInfo{.path = recovery_.snapshot_directory_,
@@ -5085,8 +5329,6 @@ std::optional<SnapshotFileInfo> InMemoryStorage::ShowNextSnapshot() {
 }
 
 std::vector<SnapshotFileInfo> InMemoryStorage::ShowSnapshots() {
-  auto lock = std::unique_lock{snapshot_lock_};
-
   std::vector<SnapshotFileInfo> res;
   auto file_locker = file_retainer_.AddLocker();
   auto locker_acc = file_locker.Access();
@@ -5131,6 +5373,23 @@ void InMemoryStorage::FreeMemory(utils::ResourceLockGuard main_guard, bool perio
 }
 
 uint64_t InMemoryStorage::GetCommitTimestamp() { return timestamp_++; }
+
+#ifdef MG_ENTERPRISE
+void InMemoryStorage::BumpClockPastDurable(uint64_t min_next) {
+  auto const commit_guard = LockCommitMutexIfNarrowing();
+  auto guard = std::scoped_lock{engine_lock_};
+  auto const ldt = repl_storage_state_.commit_ts_info_.load(std::memory_order_acquire).ldt_;
+  auto const target = std::max(ldt + 1, min_next);
+  if (timestamp_ >= target) return;
+  // Ids in [timestamp_, target) were never handed out, so no transaction can hold them: mark them finished or the
+  // oldest-active id would stall at the gap and block GC.
+  auto const first_skipped = timestamp_;
+  SetTimestampQuiescent(target);
+  commit_log_->MarkFinishedInRange(first_skipped, target - 1);
+}
+
+void InMemoryStorage::SetNextWalSeqNum(uint64_t seq_num) { wal_seq_num_ = seq_num; }
+#endif
 
 void InMemoryStorage::PrepareForNewEpoch() {
   // Committer lock order: keeps this WAL reset from racing a committer's WAL append.
@@ -5402,6 +5661,17 @@ EdgeInfo InMemoryStorage::FindEdge(Gid edge_gid, Gid from_vertex_gid) {
   return ExtractEdgeInfo(&(*vertex_it), edge_ptr);
 }
 
+#ifdef MG_ENTERPRISE
+std::optional<EdgeAccessor> InMemoryStorage::InMemoryAccessor::FindEdgeFrom(Gid edge_gid, const VertexAccessor &from,
+                                                                            View view) {
+  if (!config_.properties_on_edges) return std::nullopt;
+  const auto maybe_edge_info = ScanOutEdgesForGid(from.vertex_, edge_gid);
+  if (!maybe_edge_info) return std::nullopt;
+  const auto &[edge_ref, edge_type, from_vertex, to_vertex] = *maybe_edge_info;
+  return EdgeAccessor::Create(edge_ref, edge_type, from_vertex, to_vertex, storage_, &transaction_, view);
+}
+#endif
+
 Result<size_t> InMemoryStorage::InMemoryAccessor::DeleteEdgesEx(std::span<EdgeDeleteSpec const> edges) {
   if (edges.empty()) return size_t{0};
 
@@ -5656,6 +5926,9 @@ void InMemoryStorage::Clear(std::function<void()> const &on_progress) {
   // Reset the commit log
   commit_log_.reset();
   commit_log_.emplace();
+#ifdef MG_ENTERPRISE
+  gc_reclaim_scan_hint_ = 0;  // Ids restart from kTimestampInitialId; gc_lock_ is held.
+#endif
 
   // Drop any pending GC work
   deleted_vertices_->clear();
@@ -5753,6 +6026,11 @@ void InMemoryStorage::InMemoryAccessor::DropAllIndexes() {
     [[maybe_unused]] auto maybe_error = DropTextIndex(text_index_spec.index_name);
   }
 
+  // Node and edge text indices share one namespace, so DropTextIndex resolves either kind by name.
+  for (const auto &text_edge_index_spec : indices_info.text_edge_indices) {
+    [[maybe_unused]] auto maybe_error = DropTextIndex(text_edge_index_spec.index_name);
+  }
+
   for (const auto &vector_index_spec : indices_info.vector_indices_spec) {
     [[maybe_unused]] auto maybe_error = DropVectorIndex(vector_index_spec.index_name);
   }
@@ -5779,21 +6057,20 @@ void InMemoryStorage::InMemoryAccessor::DropAllConstraints() {
 }
 
 void InMemoryStorage::InMemoryAccessor::SetIndexStats(const storage::LabelId &label, const LabelIndexStats &stats) {
-  static_cast<InMemoryLabelIndex *>(storage_->indices_.label_index_.get())->SetIndexStats(label, stats);
+  storage_->indices_.label_index_->SetIndexStats(label, stats);
   transaction_.md_deltas.emplace_back(MetadataDelta::label_index_stats_set, label, stats);
 }
 
 void InMemoryStorage::InMemoryAccessor::SetIndexStats(const storage::LabelId &label,
                                                       std::span<storage::PropertyPath const> properties,
                                                       const LabelPropertyIndexStats &stats) {
-  static_cast<InMemoryLabelPropertyIndex *>(storage_->indices_.label_property_index_.get())
-      ->SetIndexStats(label, properties, stats);
+  storage_->indices_.label_property_index_->SetIndexStats(label, properties, stats);
   transaction_.md_deltas.emplace_back(
       MetadataDelta::label_property_index_stats_set, label, std::vector(properties.begin(), properties.end()), stats);
 }
 
 bool InMemoryStorage::InMemoryAccessor::DeleteLabelIndexStats(const storage::LabelId &label) {
-  auto *in_mem_label_index = static_cast<InMemoryLabelIndex *>(storage_->indices_.label_index_.get());
+  auto *in_mem_label_index = storage_->indices_.label_index_.get();
   auto res = in_mem_label_index->DeleteIndexStats(label);
   transaction_.md_deltas.emplace_back(MetadataDelta::label_index_stats_clear, label);
   return res;
@@ -5801,8 +6078,7 @@ bool InMemoryStorage::InMemoryAccessor::DeleteLabelIndexStats(const storage::Lab
 
 std::vector<std::pair<LabelId, std::vector<PropertyPath>>>
 InMemoryStorage::InMemoryAccessor::DeleteLabelPropertyIndexStats(const storage::LabelId &label) {
-  auto *in_mem_label_prop_index =
-      static_cast<InMemoryLabelPropertyIndex *>(storage_->indices_.label_property_index_.get());
+  auto *in_mem_label_prop_index = storage_->indices_.label_property_index_.get();
   auto res = in_mem_label_prop_index->DeleteIndexStats(label);
   transaction_.md_deltas.emplace_back(MetadataDelta::label_property_index_stats_clear, label);
   return res;

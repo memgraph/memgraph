@@ -59,6 +59,7 @@
 #include "utils/string.hpp"
 #include "utils/temporal.hpp"
 #include "utils/variant_helpers.hpp"
+#include "versioning/refusals.hpp"
 
 // This file contains implementation of top level C API functions, but this is
 // all actually part of memgraph::query::procedure. So use that namespace for simplicity.
@@ -404,7 +405,7 @@ mgp_value_type FromTypedValueType(memgraph::query::TypedValue::Type type) {
 
 bool IsDeleted(const mgp_vertex *vertex) {
   if (vertex->IsVirtual()) return false;
-  return vertex->getImpl().impl_.vertex_->deleted();
+  return vertex->getImpl().IsDeleted();
 }
 
 bool IsDeleted(const mgp_edge *edge) {
@@ -3326,9 +3327,21 @@ mgp_error mgp_graph_get_vertex_by_id(mgp_graph *graph, mgp_vertex_id id, mgp_mem
       result);
 }
 
+namespace {
+// On a branch these would act on the branch storage: an index lost when it is discarded, a constraint checked
+// against the branch's own objects only.
+void RejectSchemaDdlOnBranch(const mgp_graph &graph) {
+  auto *impl = graph.TryGetImpl();
+  if (impl != nullptr && impl->OnBranch()) {
+    throw ImmutableObjectException{memgraph::versioning::kSchemaOnBranch};
+  }
+}
+}  // namespace
+
 mgp_error mgp_create_label_index(mgp_graph *graph, const char *label, int *result) {
   return WrapExceptions(
       [graph, label]() {
+        RejectSchemaDdlOnBranch(*graph);
         const auto label_id =
             std::visit([label](auto *impl) { return impl->NameToLabel(label); }, graph->CheckedImpl());
         const auto index_res = std::visit(
@@ -3350,6 +3363,7 @@ mgp_error mgp_create_label_index(mgp_graph *graph, const char *label, int *resul
 mgp_error mgp_drop_label_index(mgp_graph *graph, const char *label, int *result) {
   return WrapExceptions(
       [graph, label]() {
+        RejectSchemaDdlOnBranch(*graph);
         const auto label_id =
             std::visit([label](auto *impl) { return impl->NameToLabel(label); }, graph->CheckedImpl());
         const auto index_res =
@@ -3402,6 +3416,7 @@ mgp_error mgp_list_all_label_indices(mgp_graph *graph, mgp_memory *memory, mgp_l
 mgp_error mgp_create_label_property_index(mgp_graph *graph, const char *label, const char *property, int *result) {
   return WrapExceptions(
       [graph, label, property]() {
+        RejectSchemaDdlOnBranch(*graph);
         const auto label_id =
             std::visit([label](auto *impl) { return impl->NameToLabel(label); }, graph->CheckedImpl());
         const auto property_path = std::visit(
@@ -3433,6 +3448,7 @@ mgp_error mgp_create_label_property_index(mgp_graph *graph, const char *label, c
 mgp_error mgp_drop_label_property_index(mgp_graph *graph, const char *label, const char *property, int *result) {
   return WrapExceptions(
       [graph, label, property]() {
+        RejectSchemaDdlOnBranch(*graph);
         const auto label_id =
             std::visit([label](auto *impl) { return impl->NameToLabel(label); }, graph->CheckedImpl());
         const auto property_path = std::visit(
@@ -3534,6 +3550,7 @@ mgp_error mgp_list_all_label_property_indices(mgp_graph *graph, mgp_memory *memo
 mgp_error mgp_create_vertex_property_index(mgp_graph *graph, const char *property, int *result) {
   return WrapExceptions(
       [graph, property]() {
+        RejectSchemaDdlOnBranch(*graph);
         const auto property_id =
             std::visit([property](auto *impl) { return impl->NameToProperty(property); }, graph->CheckedImpl());
         const auto index_res = std::visit(
@@ -3556,6 +3573,7 @@ mgp_error mgp_create_vertex_property_index(mgp_graph *graph, const char *propert
 mgp_error mgp_drop_vertex_property_index(mgp_graph *graph, const char *property, int *result) {
   return WrapExceptions(
       [graph, property]() {
+        RejectSchemaDdlOnBranch(*graph);
         const auto property_id =
             std::visit([property](auto *impl) { return impl->NameToProperty(property); }, graph->CheckedImpl());
         const auto index_res = std::visit(
@@ -3614,6 +3632,7 @@ mgp_error mgp_list_all_vertex_property_indices(mgp_graph *graph, mgp_memory *mem
 mgp_error mgp_create_existence_constraint(mgp_graph *graph, const char *label, const char *property, int *result) {
   return WrapExceptions(
       [graph, label, property]() {
+        RejectSchemaDdlOnBranch(*graph);
         const auto label_id =
             std::visit([label](auto *impl) { return impl->NameToLabel(label); }, graph->CheckedImpl());
         const auto property_id =
@@ -3639,6 +3658,7 @@ mgp_error mgp_create_existence_constraint(mgp_graph *graph, const char *label, c
 mgp_error mgp_drop_existence_constraint(mgp_graph *graph, const char *label, const char *property, int *result) {
   return WrapExceptions(
       [graph, label, property]() {
+        RejectSchemaDdlOnBranch(*graph);
         const auto label_id =
             std::visit([label](auto *impl) { return impl->NameToLabel(label); }, graph->CheckedImpl());
         const auto property_id =
@@ -3697,6 +3717,7 @@ mgp_error mgp_list_all_existence_constraints(mgp_graph *graph, mgp_memory *memor
 mgp_error mgp_create_unique_constraint(mgp_graph *graph, const char *label, mgp_list *properties, int *result) {
   return WrapExceptions(
       [graph, label, properties]() {
+        RejectSchemaDdlOnBranch(*graph);
         const auto label_id =
             std::visit([label](auto *impl) { return impl->NameToLabel(label); }, graph->CheckedImpl());
         std::set<memgraph::storage::PropertyId> property_ids;
@@ -3728,6 +3749,7 @@ mgp_error mgp_create_unique_constraint(mgp_graph *graph, const char *label, mgp_
 mgp_error mgp_drop_unique_constraint(mgp_graph *graph, const char *label, mgp_list *properties, int *result) {
   return WrapExceptions(
       [graph, label, properties]() {
+        RejectSchemaDdlOnBranch(*graph);
         const auto label_id =
             std::visit([label](auto *impl) { return impl->NameToLabel(label); }, graph->CheckedImpl());
         std::set<memgraph::storage::PropertyId> property_ids;
@@ -5936,6 +5958,14 @@ mgp_execution_result::mgp_execution_result(mgp_graph *graph, allocator_type allo
                                                                           graph->getImpl()->DatabaseName()
 #endif
                                                                               ));
+#ifdef MG_ENTERPRISE
+  pImpl->interpreter->MarkNested();
+  // The caller's accessor has a branch only when its query runs on one, so under USING BRANCH main the nested query
+  // runs on main.
+  if (auto const *branch = graph->getImpl()->branch_context(); branch != nullptr) [[unlikely]] {
+    pImpl->interpreter->current_db_.AttachBranchOf(*branch);
+  }
+#endif
 }
 
 void mgp_execution_result_destroy(mgp_execution_result *exec_result) { DeleteRawMgpObject(exec_result); }

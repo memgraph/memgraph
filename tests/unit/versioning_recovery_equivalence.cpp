@@ -1,0 +1,714 @@
+// Copyright 2026 Memgraph Ltd.
+//
+// Use of this software is governed by the Business Source License
+// included in the file licenses/BSL.txt; by using this file, you agree to be bound by the terms of the Business Source
+// License, and you may not use this file except in compliance with the Business Source License.
+//
+// As of the Change Date specified in that file, in accordance with
+// the Business Source License, use of this software will be governed
+// by the Apache License, Version 2.0, included in the file
+// licenses/APL.txt.
+
+// Recovered branches read as the live ones did: seeded workloads against a model, snapshot isolation after a restart.
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <map>
+#include <memory>
+#include <optional>
+#include <random>
+#include <set>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "dbms/database.hpp"
+#include "memory/db_arena.hpp"
+#include "storage/v2/id_types.hpp"
+#include "storage/v2/property_value.hpp"
+#include "versioning/branch_engine.hpp"
+#include "versioning/branch_index_scan.hpp"
+#include "versioning/version_store.hpp"
+#include "versioning_delete_base.hpp"
+#include "versioning_recovery_support.hpp"
+
+using namespace memgraph::tests::versioning_recovery;  // NOLINT(google-build-using-namespace)
+
+using ::testing::HasSubstr;
+
+namespace {
+class VersioningRecoveryEquivalenceTest : public RecoveryTest {};
+
+struct ModelVertex {
+  bool is_base{false};
+  bool alive{true};
+  std::set<std::string> labels;
+  std::map<std::string, std::string> props;  // as Show renders them
+};
+
+struct ModelEdge {
+  uint64_t gid{0};
+  uint64_t from{0};
+  uint64_t to{0};
+  bool is_base{false};
+  bool alive{true};
+  std::string type;
+  std::map<std::string, std::string> props;  // as Show renders them
+};
+
+struct Model {
+  std::map<uint64_t, ModelVertex> vertices;
+  std::vector<ModelEdge> edges;
+  uint64_t max_vertex_gid{0};
+  uint64_t max_edge_gid{0};
+
+  static Model Of(const Base &b, bool edge_properties) {
+    Model m;
+    m.vertices[b.v1.AsUint()] = {.is_base = true, .labels = {"L", "M"}, .props = {{"p", "1"}, {"q", "5"}}};
+    m.vertices[b.v2.AsUint()] = {.is_base = true, .labels = {"M"}};
+    m.vertices[b.v3.AsUint()] = {.is_base = true, .labels = {"L"}};
+    m.vertices[b.v4.AsUint()] = {.is_base = true};
+    m.edges.push_back({.gid = b.e1.AsUint(),
+                       .from = b.v1.AsUint(),
+                       .to = b.v2.AsUint(),
+                       .is_base = true,
+                       .type = "T",
+                       .props = {{"w", "1"}}});
+    m.edges.push_back({.gid = b.e2.AsUint(),
+                       .from = b.v3.AsUint(),
+                       .to = b.v1.AsUint(),
+                       .is_base = true,
+                       .type = "T",
+                       .props = {{"w", "2"}}});
+    m.edges.push_back({.gid = b.e3.AsUint(),
+                       .from = b.v4.AsUint(),
+                       .to = b.v4.AsUint(),
+                       .is_base = true,
+                       .type = "T",
+                       .props = {{"w", "3"}}});
+    m.max_vertex_gid = std::max({b.v1.AsUint(), b.v2.AsUint(), b.v3.AsUint(), b.v4.AsUint()});
+    m.max_edge_gid = std::max({b.e1.AsUint(), b.e2.AsUint(), b.e3.AsUint()});
+    if (!edge_properties) {
+      for (auto &edge : m.edges) edge.props.clear();
+    }
+    return m;
+  }
+
+  bool EdgeVisible(const ModelEdge &e) const { return e.alive && vertices.at(e.from).alive && vertices.at(e.to).alive; }
+
+  std::string Render() const {
+    std::ostringstream out;
+    const auto props = [](const std::map<std::string, std::string> &p) {
+      std::ostringstream o;
+      for (const auto &[k, v] : p) o << k << "=" << v << ";";
+      return o.str();
+    };
+    for (const auto &[gid, v] : vertices) {
+      if (!v.alive) continue;
+      out << "v" << gid << " [";
+      for (const auto &label : v.labels) out << label << ",";
+      out << "] {" << props(v.props) << "}\n";
+      std::vector<const ModelEdge *> mine;
+      for (const auto &e : edges) {
+        if (e.from == gid && EdgeVisible(e)) mine.push_back(&e);
+      }
+      std::ranges::sort(mine, {}, &ModelEdge::gid);
+      for (const auto *e : mine)
+        out << "  e" << e->gid << " " << e->type << " -> v" << e->to << " {" << props(e->props) << "}\n";
+      std::vector<const ModelEdge *> incoming;
+      for (const auto &e : edges) {
+        if (e.to == gid && EdgeVisible(e)) incoming.push_back(&e);
+      }
+      std::ranges::sort(incoming, {}, &ModelEdge::gid);
+      for (const auto *e : incoming)
+        out << "  in e" << e->gid << " " << e->type << " <- v" << e->from << " {" << props(e->props) << "}\n";
+    }
+    return out.str();
+  }
+};
+
+std::string VerticesOnly(Captured captured) {
+  captured.bookkeeping.clear();
+  return captured.Render();
+}
+
+// Pools reuse the base's names so most writes land on base objects; one label is not valid UTF-8 and one is new. A
+// property write is an integer or, one time in four, a string.
+const std::vector<std::string> kLabelPool = {"L", "M", "X", "NewL", "N", "\xff\xfe_x"};
+const std::vector<std::string> kPropPool = {"p", "q", "a"};
+const std::vector<std::string> kEdgePropPool = {"w", "a"};
+const std::vector<std::string> kTypePool = {"T", "N"};
+
+class Workload {
+ public:
+  Workload(Env &env, Model &model, std::mt19937_64 &rng, bool edge_properties)
+      : e_(env), m_(model), rng_(rng), edge_properties_(edge_properties) {}
+
+  void Transaction() {
+    const auto ops = Pick(5) + 1;
+    e_.Txn([&](mv::BranchContext &c) {
+      c_ = &c;
+      for (uint64_t i = 0; i < ops; ++i) Operation();
+    });
+  }
+
+ private:
+  uint64_t Pick(uint64_t n) { return rng_() % n; }
+
+  template <typename T>
+  const T &PickFrom(const std::vector<T> &pool) {
+    return pool[Pick(pool.size())];
+  }
+
+  std::vector<uint64_t> AliveVertices() const {
+    std::vector<uint64_t> alive;
+    for (const auto &[gid, v] : m_.vertices) {
+      if (v.alive) alive.push_back(gid);
+    }
+    return alive;
+  }
+
+  std::optional<uint64_t> AnyVertex() {
+    const auto alive = AliveVertices();
+    return alive.empty() ? std::nullopt : std::optional{alive[Pick(alive.size())]};
+  }
+
+  ModelEdge *AnyEdge(bool base_only = false) {
+    std::vector<ModelEdge *> visible;
+    for (auto &edge : m_.edges) {
+      if (m_.EdgeVisible(edge) && (!base_only || edge.is_base)) visible.push_back(&edge);
+    }
+    return visible.empty() ? nullptr : visible[Pick(visible.size())];
+  }
+
+  ms::VertexAccessor Vertex(uint64_t gid) {
+    return m_.vertices.at(gid).is_base ? e_.BaseVertex(ms::Gid::FromUint(gid))
+                                       : *c_->FindVertex(ms::Gid::FromUint(gid), ms::View::NEW);
+  }
+
+  ms::EdgeAccessor Edge(const ModelEdge &edge) {
+    const auto gid = ms::Gid::FromUint(edge.gid);
+    const auto from = ms::Gid::FromUint(edge.from);
+    if (edge.is_base) return e_.BaseEdge(gid, from);
+    auto found = c_->FindCreatedEdge(gid, from, ms::View::NEW);
+    EXPECT_TRUE(found.has_value());
+    return std::move(*found);
+  }
+
+  void Operation() {
+    const auto roll = Pick(20);
+    if (roll < 5) return ToggleLabel();
+    if (roll < 9) return WriteProperty();
+    if (roll < 11) return WriteEdgeProperty();
+    if (roll < 13) return CreateVertex();
+    if (roll < 15) return CreateNativeEdge();
+    if (roll == 15) return DeleteNativeEdge();
+    if (roll == 16) return DeleteNativeVertex();
+    if (roll == 17) return DeleteBaseEdge();
+    if (roll == 18) return DeleteBaseVertex();
+    return WriteProperty();
+  }
+
+  void ToggleLabel() {
+    const auto gid = AnyVertex();
+    if (!gid) return;
+    auto &model = m_.vertices.at(*gid);
+    const auto &name = PickFrom(kLabelPool);
+    auto vertex = Vertex(*gid);
+    const bool had = model.labels.contains(name);
+    auto changed = had ? c_->RemoveLabel(vertex, e_.Label(name)) : c_->AddLabel(vertex, e_.Label(name));
+    ASSERT_TRUE(changed.has_value() && *changed) << (had ? "removing " : "adding ") << name << " on v" << *gid;
+    if (had) {
+      model.labels.erase(name);
+    } else {
+      model.labels.insert(name);
+    }
+  }
+
+  // Sets a key to a value it does not have, or removes it when it has one.
+  template <typename Writer>
+  void WriteKey(std::map<std::string, std::string> &props, const std::vector<std::string> &pool, Writer &&write) {
+    const auto &key = PickFrom(pool);
+    const auto it = props.find(key);
+    if (it != props.end() && Pick(2) == 0) {
+      write(key, ms::PropertyValue{});
+      props.erase(key);
+      return;
+    }
+    auto n = Pick(1000) + 1;
+    const bool text = Pick(4) == 0;
+    const auto shown = [&] { return text ? "\"t" + std::to_string(n) + "\"" : std::to_string(n); };
+    if (it != props.end() && it->second == shown()) ++n;
+    write(key,
+          text ? ms::PropertyValue(std::string{"t"} + std::to_string(n)) : ms::PropertyValue(static_cast<int64_t>(n)));
+    props[key] = shown();
+  }
+
+  void WriteProperty() {
+    const auto gid = AnyVertex();
+    if (!gid) return;
+    auto vertex = Vertex(*gid);
+    WriteKey(m_.vertices.at(*gid).props, kPropPool, [&](const std::string &key, ms::PropertyValue value) {
+      ASSERT_TRUE(c_->SetProperty(vertex, e_.Prop(key), std::move(value)).has_value()) << key << " on v" << *gid;
+    });
+  }
+
+  // Without properties_on_edges the branch refuses an edge property write, base or native, and changes nothing.
+  void ExpectEdgePropertyRefused(ms::EdgeAccessor &accessor) {
+    const auto written = c_->SetProperty(accessor, e_.Prop(PickFrom(kEdgePropPool)), ms::PropertyValue(1));
+    ASSERT_FALSE(written.has_value());
+    ASSERT_EQ(written.error(), ms::Error::PROPERTIES_DISABLED);
+  }
+
+  void WriteEdgeProperty() {
+    auto *edge = AnyEdge();
+    if (edge == nullptr) return;
+    auto accessor = Edge(*edge);
+    if (!edge_properties_) return ExpectEdgePropertyRefused(accessor);
+    WriteKey(edge->props, kEdgePropPool, [&](const std::string &key, ms::PropertyValue value) {
+      ASSERT_TRUE(c_->SetProperty(accessor, e_.Prop(key), std::move(value)).has_value()) << key << " on e" << edge->gid;
+    });
+  }
+
+  void CreateVertex() {
+    auto vertex = c_->CreateVertex();
+    const auto gid = vertex.Gid().AsUint();
+    ASSERT_GT(gid, m_.max_vertex_gid) << "a new native vertex takes a gid nobody used";
+    m_.max_vertex_gid = gid;
+    auto &model = m_.vertices[gid];
+    if (Pick(2) == 0) {
+      const auto &name = PickFrom(kLabelPool);
+      ASSERT_TRUE(*c_->AddLabel(vertex, e_.Label(name)));
+      model.labels.insert(name);
+    }
+    if (Pick(2) == 0) {
+      WriteKey(model.props, kPropPool, [&](const std::string &key, ms::PropertyValue value) {
+        ASSERT_TRUE(c_->SetProperty(vertex, e_.Prop(key), std::move(value)).has_value());
+      });
+    }
+  }
+
+  // Between any two vertices, base ones through their overlays: the edge is native either way.
+  void CreateNativeEdge() {
+    const auto alive = AliveVertices();
+    if (alive.size() < 2) return;
+    const auto first = Pick(alive.size());
+    const auto from = alive[first];
+    const auto to = alive[(first + 1 + Pick(alive.size() - 1)) % alive.size()];
+    auto from_overlay = e_.Overlay(ms::Gid::FromUint(from));
+    auto to_overlay = e_.Overlay(ms::Gid::FromUint(to));
+    const auto &type = PickFrom(kTypePool);
+    auto edge = c_->CreateEdge(&from_overlay, &to_overlay, e_.EdgeType(type));
+    ASSERT_TRUE(edge.has_value());
+    ASSERT_GT(edge->Gid().AsUint(), m_.max_edge_gid) << "a new native edge takes a gid nobody used";
+    m_.max_edge_gid = edge->Gid().AsUint();
+    ModelEdge model{.gid = edge->Gid().AsUint(), .from = from, .to = to, .type = type};
+    if (Pick(3) == 0) {
+      if (edge_properties_) {
+        WriteKey(model.props, kEdgePropPool, [&](const std::string &key, ms::PropertyValue value) {
+          ASSERT_TRUE(c_->SetProperty(*edge, e_.Prop(key), std::move(value)).has_value());
+        });
+      } else {
+        ExpectEdgePropertyRefused(*edge);
+      }
+    }
+    m_.edges.push_back(std::move(model));
+  }
+
+  void RemoveNativeEdge(ModelEdge &edge) {
+    auto accessor = Edge(edge);
+    ASSERT_TRUE(c_->DeleteEdge(&accessor).has_value());
+    edge.alive = false;
+  }
+
+  void DeleteNativeEdge() {
+    std::vector<ModelEdge *> natives;
+    for (auto &edge : m_.edges) {
+      if (!edge.is_base && m_.EdgeVisible(edge)) natives.push_back(&edge);
+    }
+    if (!natives.empty()) RemoveNativeEdge(*natives[Pick(natives.size())]);
+  }
+
+  // The model drops a vertex's native edges itself before the vertex goes, so it never infers a detach.
+  void DeleteNativeEdgesOf(uint64_t gid) {
+    for (auto &edge : m_.edges) {
+      if (!edge.is_base && m_.EdgeVisible(edge) && (edge.from == gid || edge.to == gid)) RemoveNativeEdge(edge);
+    }
+  }
+
+  void DeleteNativeVertex() {
+    std::vector<uint64_t> natives;
+    for (const auto &[gid, v] : m_.vertices) {
+      if (!v.is_base && v.alive) natives.push_back(gid);
+    }
+    if (natives.empty()) return;
+    const auto gid = natives[Pick(natives.size())];
+    DeleteNativeEdgesOf(gid);
+    auto vertex = Vertex(gid);
+    ASSERT_TRUE(c_->DeleteVertex(&vertex).has_value());
+    m_.vertices.at(gid).alive = false;
+  }
+
+  void DeleteBaseEdge() {
+    auto *edge = AnyEdge(/*base_only=*/true);
+    if (edge == nullptr) return;
+    auto accessor = Edge(*edge);
+    ASSERT_TRUE(*DeleteBaseEdgeOn(*c_, accessor));
+    edge->alive = false;
+  }
+
+  void DeleteBaseVertex() {
+    std::vector<uint64_t> base_gids;
+    for (const auto &[gid, v] : m_.vertices) {
+      if (v.is_base && v.alive) base_gids.push_back(gid);
+    }
+    if (base_gids.empty()) return;
+    const auto gid = base_gids[Pick(base_gids.size())];
+    DeleteNativeEdgesOf(gid);
+    ASSERT_TRUE(*DeleteBaseVertexOn(*c_, ms::Gid::FromUint(gid), true));
+    m_.vertices.at(gid).alive = false;
+  }
+
+  Env &e_;
+  Model &m_;
+  std::mt19937_64 &rng_;
+  bool edge_properties_;
+  mv::BranchContext *c_{nullptr};
+};
+
+uint64_t SeedFromEnvironment(uint64_t fallback) {
+  const char *text = std::getenv("VERSIONING_RECOVERY_SEED");
+  return text == nullptr ? fallback : std::strtoull(text, nullptr, 10);
+}
+
+void RunSeed(uint64_t seed, const Options &options) {
+  const bool edge_properties = options.properties_on_edges || options.light_edges;
+  SCOPED_TRACE("seed " + std::to_string(seed) + " (rerun with VERSIONING_RECOVERY_SEED=" + std::to_string(seed) + ")");
+  std::mt19937_64 rng{seed};
+  Base base{};
+  Model model;
+  std::string live;
+  std::string main_before;
+  {
+    TestDatabase db{MakeConfig(/*recover_on_startup=*/false, options)};
+    const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+    base = CreateBase(db, edge_properties);
+    model = Model::Of(base, edge_properties);
+    ASSERT_TRUE(db.version_store()->CreateBranch("b").has_value());
+    auto ctx = Checkout(db, "b");
+    ASSERT_NE(ctx, nullptr);
+    Env env{db, ctx, base};
+    const auto untouched = VerticesOnly(Capture(db, ctx, base));
+    Workload workload{env, model, rng, edge_properties};
+    const auto transactions = 6 + rng() % 5;
+    for (uint64_t i = 0; i < transactions; ++i) {
+      workload.Transaction();
+      ASSERT_FALSE(::testing::Test::HasFatalFailure()) << "transaction " << i;
+    }
+    const auto captured = Capture(db, ctx, base);
+    ASSERT_EQ(VerticesOnly(captured), model.Render()) << "the live branch differs from the model";
+    // A workload that wrote nothing would make every equality below hold trivially.
+    ASSERT_NE(VerticesOnly(captured), untouched) << "the seed changed nothing";
+    ASSERT_TRUE(std::ranges::any_of(model.vertices, [](const auto &v) { return !v.second.is_base; }) ||
+                std::ranges::any_of(model.edges, [](const auto &e) { return !e.is_base; }))
+        << "the seed created nothing native";
+    ASSERT_TRUE(std::ranges::any_of(model.vertices, [](const auto &v) { return !v.second.alive; }) ||
+                std::ranges::any_of(model.edges, [](const auto &e) { return !e.alive; }))
+        << "the seed deleted nothing";
+    live = captured.Render();
+    main_before = DumpMain(db);
+  }
+
+  std::string recovered;
+  {
+    TestDatabase db{MakeConfig(/*recover_on_startup=*/true, options)};
+    const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+    auto ctx = Checkout(db, "b");
+    ASSERT_NE(ctx, nullptr);
+    const auto captured = Capture(db, ctx, base);
+    recovered = captured.Render();
+    ASSERT_EQ(recovered, live) << "the recovered branch differs from the live one";
+    ASSERT_EQ(VerticesOnly(captured), model.Render());
+    ASSERT_EQ(DumpMain(db), main_before) << "branch writes reached main";
+
+    // New objects after a restart take gids no object of the branch, live or deleted, ever had.
+    const auto main_vertex = NewMainVertex(db);
+    ASSERT_TRUE(main_vertex.has_value());
+    ASSERT_GT(main_vertex->AsUint(), model.max_vertex_gid);
+    model.max_vertex_gid = main_vertex->AsUint();
+    Env env{db, ctx, base};
+    Workload workload{env, model, rng, edge_properties};
+    for (int i = 0; i < 3; ++i) {
+      workload.Transaction();
+      ASSERT_FALSE(::testing::Test::HasFatalFailure()) << "transaction after the restart " << i;
+    }
+    const auto after = Capture(db, ctx, base);
+    ASSERT_EQ(VerticesOnly(after), model.Render());
+    live = after.Render();
+  }
+
+  TestDatabase db{MakeConfig(/*recover_on_startup=*/true, options)};
+  const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+  auto ctx = Checkout(db, "b");
+  ASSERT_NE(ctx, nullptr);
+  const auto captured = Capture(db, ctx, base);
+  ASSERT_EQ(captured.Render(), live) << "the branch recovered across two restarts differs from the live one";
+  ASSERT_EQ(VerticesOnly(captured), model.Render());
+}
+}  // namespace
+
+struct EdgeSetup {
+  const char *name;
+  Options options;
+};
+
+// Edge storage changes how base edges are marked, listed and written, so every setup runs the same workload.
+const std::array<EdgeSetup, 4> kEdgeSetups{{
+    {"PropertiesOnEdges", {}},
+    {"NoEdgeProperties", {.properties_on_edges = false}},
+    {"LightEdges", {.light_edges = true}},
+    {"EdgesMetadataIndex", {.edges_metadata = true}},
+}};
+constexpr uint64_t kSeedsPerSetup = 4;
+
+class RandomizedRecoveryTest : public VersioningRecoveryEquivalenceTest,
+                               public ::testing::WithParamInterface<uint64_t> {};
+
+// The parameter is a distinct seed, 1 to 16; its setup is the block of kSeedsPerSetup seeds it falls in.
+TEST_P(RandomizedRecoveryTest, RecoveredBranchReadsAsTheLiveOneAndTheModelDo) {
+  RunSeed(SeedFromEnvironment(GetParam()), kEdgeSetups[(GetParam() - 1) / kSeedsPerSetup].options);
+}
+
+INSTANTIATE_TEST_SUITE_P(Seeds, RandomizedRecoveryTest,
+                         ::testing::Range<uint64_t>(1, kEdgeSetups.size() * kSeedsPerSetup + 1),
+                         [](const ::testing::TestParamInfo<uint64_t> &info) {
+                           return std::string{kEdgeSetups[(info.param - 1) / kSeedsPerSetup].name} + "Seed" +
+                                  std::to_string(info.param);
+                         });
+
+// The keys the branch-storage index holds for `label` over `properties` (one value per property), per gid. Each yielded
+// vertex is identified with its base vertex.
+using BranchKeys = std::map<uint64_t, std::vector<ms::PropertyValue>>;
+
+BranchKeys KeysOfBranchIndex(memgraph::dbms::Database &db, const std::shared_ptr<mv::Branch> &branch,
+                             std::string_view label, std::vector<std::string_view> properties) {
+  auto &st = *db.storage();
+  auto ctx_owner = branch->Access(ms::READ);
+  auto &ctx = *ctx_owner;
+  ms::Storage::Accessor &branch_acc = ctx;
+  std::vector<ms::PropertyId> ids;
+  for (auto const property : properties) ids.push_back(st.NameToProperty(property));
+  std::vector<ms::PropertyPath> paths(ids.begin(), ids.end());
+  BranchKeys keys;
+  for (auto v : branch_acc.Vertices(st.NameToLabel(label), paths, ms::View::NEW)) {
+    if (ctx.IsBaseVertexGid(v.Gid())) {
+      if (auto const base_vertex = ctx.FindBaseVertex(v.Gid()); base_vertex.has_value()) {
+        EXPECT_EQ(ctx.BaseIdentity(v).vertex_, base_vertex->vertex_) << "g" << v.Gid().AsUint();
+      }
+    }
+    auto &key = keys[v.Gid().AsUint()];
+    for (auto const id : ids) key.push_back(*v.GetProperty(id, ms::View::NEW));
+  }
+  return keys;
+}
+
+// An edge index scan finds the base edge of an overlay's index hit through the overlay's creation-time record, which
+// WAL replay must set as well.
+TEST_F(VersioningRecoveryEquivalenceTest, EdgeIndexScanReadsTheSameBranchLiveAndRecovered) {
+  Base base{};
+  using EdgeRows = std::vector<std::pair<uint64_t, ms::PropertyValue>>;
+  const auto scan = [](memgraph::dbms::Database &db, const std::shared_ptr<mv::Branch> &branch) {
+    auto ctx = branch->Access(ms::READ);
+    const auto w = db.storage()->NameToProperty("w");
+    EdgeRows rows;
+    auto edges = mv::ScanBranchEdges(*ctx, ms::View::NEW, w, ms::PropertyValueRange::IsNotNull());
+    for (auto const &edge : edges) {
+      rows.emplace_back(edge.Gid().AsUint(), *ctx->GetProperty(edge, w, ms::View::NEW));
+    }
+    return rows;
+  };
+  EdgeRows live_rows;
+  {
+    TestDatabase db{MakeConfig(/*recover_on_startup=*/false)};
+    const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+    base = CreateBase(db);
+    {
+      auto acc = db.storage()->UniqueAccess();
+      ASSERT_TRUE(acc->CreateGlobalEdgeIndex(db.storage()->NameToProperty("w")).has_value());
+      Commit(*acc);
+    }
+    ASSERT_TRUE(db.version_store()->CreateBranch("b").has_value());
+    auto ctx = Checkout(db, "b");
+    ASSERT_NE(ctx, nullptr);
+    Env env{db, ctx, base};
+    env.Txn([&](mv::BranchContext &c) {
+      auto e1 = env.BaseEdge(base.e1, base.v1);
+      ASSERT_TRUE(c.SetProperty(e1, env.Prop("w"), ms::PropertyValue(5)).has_value());
+    });
+    env.Txn([&](mv::BranchContext &c) {
+      auto e2 = env.BaseEdge(base.e2, base.v3);
+      ASSERT_TRUE(*DeleteBaseEdgeOn(c, e2));
+    });
+    live_rows = scan(db, ctx);
+    ASSERT_EQ(live_rows,
+              (EdgeRows{{base.e3.AsUint(), ms::PropertyValue(3)}, {base.e1.AsUint(), ms::PropertyValue(5)}}));
+  }
+  TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
+  const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+  auto ctx = Checkout(db, "b");
+  ASSERT_NE(ctx, nullptr);
+  EXPECT_EQ(scan(db, ctx), live_rows);
+}
+
+// A map update moving two keys, and a base label re-added around a key change, leave the same index live and replayed.
+TEST_F(VersioningRecoveryEquivalenceTest, KeyChangingWritersLeaveTheSameIndexLiveAndRecovered) {
+  Base base{};
+  const auto keys = [](memgraph::dbms::Database &db, const std::shared_ptr<mv::Branch> &branch) {
+    return std::pair{KeysOfBranchIndex(db, branch, "L", {"p", "q"}), KeysOfBranchIndex(db, branch, "M", {"q"})};
+  };
+  const auto ints = [](std::initializer_list<int64_t> values) {
+    std::vector<ms::PropertyValue> out;
+    for (auto const value : values) out.emplace_back(value);
+    return out;
+  };
+  std::pair<BranchKeys, BranchKeys> live_keys;
+  std::string live;
+  {
+    TestDatabase db{MakeConfig(/*recover_on_startup=*/false)};
+    const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+    base = CreateBase(db);
+    for (auto const &[label, properties] :
+         std::vector<std::pair<std::string_view, std::vector<std::string_view>>>{{"L", {"p", "q"}}, {"M", {"q"}}}) {
+      std::vector<ms::PropertyPath> paths;
+      for (auto const property : properties) paths.emplace_back(db.storage()->NameToProperty(property));
+      auto acc = db.storage()->UniqueAccess();
+      ASSERT_TRUE(acc->CreateIndex(db.storage()->NameToLabel(label), std::move(paths)).has_value());
+      Commit(*acc);
+    }
+    ASSERT_TRUE(db.version_store()->CreateBranch("b").has_value());
+    auto ctx = Checkout(db, "b");
+    ASSERT_NE(ctx, nullptr);
+    Env env{db, ctx, base};
+    const auto p = env.Prop("p"), q = env.Prop("q");
+    // v1 is {L, M} p=1 q=5: a map touching both keys, then L removed, p set while L is off, L back.
+    env.Txn([&](mv::BranchContext &c) {
+      auto v1 = env.BaseVertex(base.v1);
+      std::map<ms::PropertyId, ms::PropertyValue> map{{p, ms::PropertyValue(2)}, {q, ms::PropertyValue(6)}};
+      ASSERT_TRUE(c.UpdateProperties(v1, map).has_value());
+    });
+    env.Txn([&](mv::BranchContext &c) {
+      auto v1 = env.BaseVertex(base.v1);
+      ASSERT_TRUE(*c.RemoveLabel(v1, env.Label("L")));
+    });
+    env.Txn([&](mv::BranchContext &c) {
+      auto v1 = env.BaseVertex(base.v1);
+      ASSERT_TRUE(c.SetProperty(v1, p, ms::PropertyValue(14)).has_value());
+    });
+    env.Txn([&](mv::BranchContext &c) {
+      auto v1 = env.BaseVertex(base.v1);
+      ASSERT_TRUE(*c.AddLabel(v1, env.Label("L")));
+    });
+    // v2 is {M}: the label first, then the map.
+    env.Txn([&](mv::BranchContext &c) {
+      auto v2 = env.BaseVertex(base.v2);
+      ASSERT_TRUE(c.AddLabel(v2, env.Label("L")).has_value());
+      std::map<ms::PropertyId, ms::PropertyValue> map{{p, ms::PropertyValue(3)}, {q, ms::PropertyValue(4)}};
+      ASSERT_TRUE(c.UpdateProperties(v2, map).has_value());
+    });
+    live_keys = keys(db, ctx);
+    ASSERT_EQ(live_keys.first, (BranchKeys{{base.v1.AsUint(), ints({14, 6})}, {base.v2.AsUint(), ints({3, 4})}}));
+    ASSERT_EQ(live_keys.second, (BranchKeys{{base.v1.AsUint(), ints({6})}, {base.v2.AsUint(), ints({4})}}));
+    live = Capture(db, ctx, base).Render();
+  }
+  TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
+  const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+  auto ctx = Checkout(db, "b");
+  ASSERT_NE(ctx, nullptr);
+  const auto recovered = keys(db, ctx);
+  EXPECT_EQ(recovered, live_keys);
+  EXPECT_EQ(Capture(db, ctx, base).Render(), live);
+}
+
+// A reader opened after the restart keeps its snapshot while the branch and main commit; a later one sees the branch's.
+TEST_F(VersioningRecoveryEquivalenceTest, ReaderAfterARestartKeepsItsSnapshotWhileAWriterCommits) {
+  Base base{};
+  std::string recovered_state;
+  {
+    TestDatabase db{MakeConfig(/*recover_on_startup=*/false)};
+    const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+    base = CreateBase(db);
+    ASSERT_TRUE(db.version_store()->CreateBranch("b").has_value());
+    auto ctx = Checkout(db, "b");
+    ASSERT_NE(ctx, nullptr);
+    Env env{db, ctx, base};
+    for (int i = 1; i <= 3; ++i) {
+      env.Txn([&](mv::BranchContext &c) {
+        auto v1 = env.BaseVertex(base.v1);
+        ASSERT_TRUE(c.SetProperty(v1, env.Prop("p"), ms::PropertyValue(100 + i)).has_value());
+        auto n = c.CreateVertex();
+        ASSERT_TRUE(c.SetProperty(n, env.Prop("a"), ms::PropertyValue(i)).has_value());
+      });
+    }
+    recovered_state = VerticesOnly(Capture(db, ctx, base));
+  }
+
+  TestDatabase db{MakeConfig(/*recover_on_startup=*/true)};
+  const memgraph::memory::DbArenaScope arena_scope{&db.Arena()};
+  auto reader = Checkout(db, "b");
+  auto writer = Checkout(db, "b");
+  ASSERT_NE(reader, nullptr);
+  ASSERT_NE(writer, nullptr);
+
+  const auto read_open = [&](mv::BranchContext &ctx) {
+    Captured captured;
+    captured.vertices = ReadVertices(db, ctx);
+    return captured.Render();
+  };
+
+  auto reader_txn = reader->Access(ms::READ);
+  const auto first = read_open(*reader_txn);
+  EXPECT_EQ(first, recovered_state) << "a reader after the restart sees every recovered transaction";
+
+  Env writer_env{db, writer, base};
+  std::optional<ms::Gid> main_vertex;
+  for (int i = 0; i < 3; ++i) {
+    writer_env.Txn([&](mv::BranchContext &c) {
+      auto v1 = writer_env.BaseVertex(base.v1);
+      ASSERT_TRUE(c.SetProperty(v1, writer_env.Prop("p"), ms::PropertyValue(900 + i)).has_value());
+      auto n = c.CreateVertex();
+      ASSERT_TRUE(c.SetProperty(n, writer_env.Prop("a"), ms::PropertyValue(50 + i)).has_value());
+      if (i == 1) {
+        auto v3 = writer_env.BaseVertex(base.v3);
+        ASSERT_TRUE(*c.RemoveLabel(v3, writer_env.Label("L")));
+        auto e1 = writer_env.BaseEdge(base.e1, base.v1);
+        ASSERT_TRUE(*DeleteBaseEdgeOn(c, e1));
+        ASSERT_TRUE(*DeleteBaseVertexOn(c, base.v4, true));
+      }
+    });
+    EXPECT_EQ(read_open(*reader_txn), first) << "commit " << i << " of the writer must not show in the open snapshot";
+    if (i == 1) {
+      auto acc = db.Access(ms::WRITE);
+      auto v2 = acc->FindVertex(base.v2, ms::View::OLD);
+      ASSERT_TRUE(v2.has_value());
+      ASSERT_TRUE(v2->SetProperty(writer_env.Prop("p"), ms::PropertyValue(555)).has_value());
+      main_vertex = acc->CreateVertex().Gid();
+      Commit(*acc);
+    }
+    EXPECT_EQ(read_open(*reader_txn), first) << "a commit of main must not show in the open snapshot";
+  }
+  reader_txn.reset();
+
+  const auto later = Capture(db, reader, base);
+  EXPECT_NE(VerticesOnly(later), first);
+  EXPECT_THAT(later.Render(), HasSubstr("p=902"));
+  EXPECT_EQ(later.At(base.v3).labels.count("L"), 0u);
+  EXPECT_EQ(later.Find(base.v4), nullptr);
+  EXPECT_THAT(later.Render(), ::testing::Not(HasSubstr("p=555"))) << "the branch reads main as of the fork";
+  ASSERT_TRUE(main_vertex.has_value());
+  EXPECT_EQ(later.Find(*main_vertex), nullptr) << "a vertex main created after the fork is not in the branch";
+}

@@ -22,6 +22,10 @@
 #include "storage/v2/view.hpp"
 #include "utils/memory.hpp"
 
+namespace memgraph::storage {
+class NameLookupCache;
+}  // namespace memgraph::storage
+
 namespace memgraph::query {
 
 class DbAccessor;
@@ -39,6 +43,9 @@ const char kElementId[] = "ELEMENTID";
 
 struct FunctionContext {
   DbAccessor *db_accessor;
+  // The query's name cache, for a function that resolves a name per row. Null where
+  // there is no query, as when constant folding evaluates a function once.
+  storage::NameLookupCache *name_cache{nullptr};
   utils::MemoryResource *memory;
   int64_t timestamp;
   std::unordered_map<std::string, int64_t> *counters;

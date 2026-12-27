@@ -11,6 +11,8 @@
 
 #pragma once
 
+#include <utility>
+
 #include <tuple>
 
 namespace memgraph::utils {
@@ -27,7 +29,7 @@ class Bound {
  public:
   using Type = BoundType;
 
-  Bound(TValue value, Type type) : value_(value), type_(type) {}
+  Bound(TValue value, Type type) : value_(std::move(value)), type_(type) {}
 
   Bound(const Bound &other) = default;
   Bound(Bound &&other) = default;
@@ -62,7 +64,7 @@ class Bound {
  */
 template <typename TValue>
 Bound<TValue> MakeBoundInclusive(TValue value) {
-  return Bound<TValue>(value, BoundType::INCLUSIVE);
+  return Bound<TValue>(std::move(value), BoundType::INCLUSIVE);
 };
 
 /**
@@ -73,7 +75,7 @@ Bound<TValue> MakeBoundInclusive(TValue value) {
  */
 template <typename TValue>
 Bound<TValue> MakeBoundExclusive(TValue value) {
-  return Bound<TValue>(value, BoundType::EXCLUSIVE);
+  return Bound<TValue>(std::move(value), BoundType::EXCLUSIVE);
 };
 
 }  // namespace memgraph::utils

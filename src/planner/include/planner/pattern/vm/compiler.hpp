@@ -144,7 +144,7 @@ class PatternsCompilerBase {
   /// Patch a jump target at the given address
   void patch_target(InstrAddr addr, InstrAddr target);
 
-  /// Emit variable binding (check if seen, else bind with dedup).
+  /// Emit CheckSlot if the var is already bound in this matcher, else BindSlot.
   auto emit_var_binding(PatternVar var, EClassReg eclass_reg, InstrAddr backtrack) -> InstrAddr;
 
   /// Returns slot for MarkSeen if var is not the last unbound slot (Yield handles the last).
@@ -167,6 +167,7 @@ class PatternsCompilerBase {
   /// Per-entry metadata for fragment scheduling (Symbol-agnostic).
   struct FragmentInfo {
     boost::unordered_flat_set<PatternVar> eclass_vars;  // Vars bound at eclass level
+    boost::unordered_flat_set<PatternVar> all_vars;     // Vars bound once every fragment is emitted
     bool has_parent_walk;
     bool has_enode_verify;
   };
@@ -580,6 +581,7 @@ auto PatternsCompiler<Symbol>::compute_emit_plan(std::span<Pattern<Symbol> const
         fi.eclass_vars.insert(*binding);
       }
     }
+    fi.all_vars = pat_vars[pe.pattern_idx];
     fi.has_parent_walk = !pe.entry.path_to_root.empty();
     fi.has_enode_verify = std::holds_alternative<SymbolWithChildren<Symbol>>(pat[pe.entry.node]);
   }
@@ -627,7 +629,9 @@ auto PatternsCompiler<Symbol>::emit_eclass_iter_fragment(Pattern<Symbol> const &
   // JoinVar: reuse existing register, no new iteration loop.
   if (auto const *jv = std::get_if<JoinVar>(&decision.binding)) {
     auto it = var_to_reg_.find(jv->var);
-    assert(it != var_to_reg_.end());
+    if (it == var_to_reg_.end()) {
+      throw std::logic_error("pattern compiler: a join was scheduled before its variable was bound");
+    }
     ps = {.eclass_reg = it->second, .eclass_exhaust = backtrack};
     return backtrack;
   }
@@ -688,8 +692,6 @@ auto PatternsCompiler<Symbol>::emit_parent_walk_fragment(Pattern<Symbol> const &
       emit(Instruction::check_eclass_eq(*verify_child_reg, current_eclass_reg, loop_pos));
     }
 
-    auto children_backtrack_addr = emit_children(pattern, step_sym, parent_reg, loop_pos, child_idx);
-
     auto const binding = pattern.binding_for(step.node_id);
     auto const is_last_step = (step_idx + 1 == decision.path_to_root.size());
     auto const needs_eclass = binding.has_value() || !is_last_step;
@@ -700,18 +702,14 @@ auto PatternsCompiler<Symbol>::emit_parent_walk_fragment(Pattern<Symbol> const &
       current_eclass_reg = next_eclass_reg;
     }
 
+    // Bind before the siblings: their e-node loops open after this point, so
+    // a failed binding may return to this step's NextParent without skipping
+    // any of their alternatives.
     if (binding) {
       emit_var_binding(*binding, current_eclass_reg, loop_pos);
-      // MarkSeen trampoline: on exhaustion from the next level, mark this slot
-      // then backtrack to this step's NextParent.
-      auto skip_addr = emit(Instruction::jmp(InstrAddr{0}));
-      auto mark_addr = emit(Instruction::mark_seen(get_slot(*binding)));
-      emit(Instruction::jmp(loop_pos));
-      patch_target(skip_addr, current_addr());
-      backtrack_addr = mark_addr;
-    } else {
-      backtrack_addr = children_backtrack_addr;
     }
+
+    backtrack_addr = emit_children(pattern, step_sym, parent_reg, loop_pos, child_idx);
   }
 
   // If no new bindings were added during parent traversal, the output tuple
@@ -773,8 +771,8 @@ auto PatternsCompiler<Symbol>::emit_symbol_node(Pattern<Symbol> const &pattern, 
     -> InstrAddr {
   // Bind this node BEFORE iteration if it has a binding.
   // The e-class is the same for all e-nodes in the iteration, so we bind once.
-  // BindSlot backtracks directly to outer NextX (skip MarkSeen - value already seen).
-  // Inner exhaustion backtracks through MarkSeen (the original backtrack).
+  // BindSlot backtracks directly to outer NextX; inner exhaustion backtracks
+  // through the MarkSeen trampoline (the original backtrack).
   if (auto binding = pattern.binding_for(node_id)) {
     emit_var_binding(*binding, eclass_reg, bind_backtrack.value_or(backtrack));
   }
