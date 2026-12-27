@@ -2968,8 +2968,10 @@ std::vector<memgraph::storage::EdgeTypeId> EdgeTypeIds(mgp_graph *graph, std::sp
 }
 
 /// Only the edges whose type is one of `types`. As in the storage, no types means every edge.
-template <bool ForIn>
-mgp_edges_iterator *MakeEdgesIterator(mgp_vertex *v, mgp_memory *memory, std::span<const mgp_edge_type> types = {}) {
+/// The plain iterators pass a span of fixed size zero so the compiler can drop the type filter entirely.
+template <bool ForIn, size_t Extent = 0>
+mgp_edges_iterator *MakeEdgesIterator(mgp_vertex *v, mgp_memory *memory,
+                                      std::span<const mgp_edge_type, Extent> types = {}) {
   auto it = NewMgpObject<mgp_edges_iterator>(memory, *v);
   MG_ASSERT(it != nullptr);
 
@@ -2991,12 +2993,13 @@ mgp_edges_iterator *MakeEdgesIterator(mgp_vertex *v, mgp_memory *memory, std::sp
     return it.release();
   }
 
-  const auto type_ids = EdgeTypeIds(v->graph, types);
-  auto maybe_edges = v->VisitReal([v, &type_ids](auto &impl) {
-    if constexpr (ForIn) {
-      return impl.InEdges(v->graph->view, type_ids);
+  auto maybe_edges = v->VisitReal([=](auto &impl) {
+    const auto view = v->graph->view;
+    if constexpr (Extent == 0) {
+      return ForIn ? impl.InEdges(view) : impl.OutEdges(view);
     } else {
-      return impl.OutEdges(v->graph->view, type_ids);
+      const auto type_ids = EdgeTypeIds(v->graph, types);
+      return ForIn ? impl.InEdges(view, type_ids) : impl.OutEdges(view, type_ids);
     }
   });
   if (!maybe_edges) {
