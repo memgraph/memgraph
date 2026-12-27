@@ -15,12 +15,14 @@
 #include <cstdint>
 #include <filesystem>
 #include <optional>
+#include <span>
 #include <string>
 
 #include "storage/v2/config.hpp"
 #include "storage/v2/constraints/constraints.hpp"
 #include "storage/v2/durability/metadata.hpp"
 #include "storage/v2/durability/recovery_type.hpp"
+#include "storage/v2/durability/retention_floor.hpp"
 #include "storage/v2/durability/wal.hpp"
 #include "storage/v2/edge.hpp"
 #include "storage/v2/indices/indices.hpp"
@@ -101,6 +103,11 @@ std::optional<std::vector<WalDurabilityInfo>> GetWalFiles(const std::filesystem:
                                                           std::string_view uuid = "",
                                                           std::optional<size_t> current_seq_num = {});
 
+/// Checks that `wal_files`, in sequence order, form a chain recovery can use: no gap between consecutive files, and a
+/// first file at sequence number 0 unless it starts at or below `snapshot_durable_timestamp`.
+/// @throw RecoveryFailure
+void CheckWalChain(std::span<const WalDurabilityInfo> wal_files, std::optional<uint64_t> snapshot_durable_timestamp);
+
 bool ValidateDurabilityFile(std::filesystem::directory_entry const &dir_entry);
 
 // Rebuild every piece of derived state from the recovered adjacency
@@ -120,9 +127,28 @@ std::optional<ParallelizedSchemaCreationInfo> GetParallelExecInfo(const Recovery
                                                                   const Config &config,
                                                                   memory::ArenaPool *db_arena_pool);
 
+/// Filled by Recovery::RecoverData when given a recovery floor: what was left out of the recovered state.
+struct RecoveryTail {
+  /// WAL files, in sequence order, with a delta above the bound. The first may straddle it; replay must skip deltas
+  /// already recovered.
+  std::vector<std::filesystem::path> wal_files;
+  /// Durable timestamp of the newest data recovered (at most the bound).
+  uint64_t reached_timestamp{0};
+};
+
+/// Per-start history floor for one storage, computed from the branch ledger rather than configured.
+struct HistoryFloor {
+  /// Keep main recoverable to this durable timestamp.
+  uint64_t floor{kNoRetentionFloor};
+  /// This start also stops recovery at `floor` and hands back the rest via InMemoryStorage::TakeRecoveryTail.
+  bool recover_only_to_floor{false};
+};
+
 struct Recovery {
  public:
   /// Recovers data either from a snapshot and/or WAL files.
+  /// With a `recovery_floor` (not kNoRetentionFloor), recovers the state as of that durable timestamp: the newest
+  /// snapshot not past it, else the WAL chain from sequence 0. `tail` (required then) receives the rest.
   /// @throw RecoveryFailure
   /// @throw std::bad_alloc
   std::optional<RecoveryInfo> RecoverData(
@@ -132,7 +158,8 @@ struct Recovery {
       memory::ArenaPool *db_arena_pool, uint64_t *wal_seq_num, EnumStore *enum_store, SharedSchemaTracking *schema_info,
       std::function<std::optional<std::tuple<EdgeRef, EdgeTypeId, Vertex *, Vertex *>>(Gid)> find_edge,
       std::string const &db_name, memgraph::storage::ttl::TTL *ttl,
-      memgraph::storage::DescriptionStore *description_store);
+      memgraph::storage::DescriptionStore *description_store, uint64_t recovery_floor = kNoRetentionFloor,
+      RecoveryTail *tail = nullptr);
 
   const std::filesystem::path snapshot_directory_;
   const std::filesystem::path wal_directory_;

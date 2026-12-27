@@ -52,4 +52,13 @@ void ReplicationStorageState::SaveLatestHistory() {
   history.emplace_back(epoch_.id(), new_ldt);
 }
 
+void ReplicationStorageState::RecordWalEpoch(const std::string &epoch_id, uint64_t const ldt) {
+  if (!history.empty() && history.back().first == epoch_id) {
+    history.back().second = ldt;
+  } else {
+    history.emplace_back(epoch_id, ldt);
+    epoch_.SetEpoch(epoch_id);
+  }
+}
+
 }  // namespace memgraph::storage

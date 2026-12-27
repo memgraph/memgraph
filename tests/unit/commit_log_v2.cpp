@@ -11,6 +11,10 @@
 
 #include "storage/v2/commit_log.hpp"
 
+#include <algorithm>
+#include <cstdint>
+#include <vector>
+
 #include "gtest/gtest.h"
 
 namespace {
@@ -169,3 +173,122 @@ TEST(CommitLog, UpdateOldestActiveAfterRangeMarking) {
 
   ASSERT_EQ(log.OldestActive(), 71);
 }
+
+#ifdef MG_ENTERPRISE
+namespace {
+uint64_t Skipping(CommitLog &log, std::vector<uint64_t> const &skip, uint64_t from = 0) {
+  return log.OldestActiveSkipping(skip, from);
+}
+}  // namespace
+
+TEST(CommitLogOldestActiveSkipping, NoSkipEqualsOldestActive) {
+  CommitLog log;
+  EXPECT_EQ(Skipping(log, {}), 0);
+  log.MarkFinished(0);
+  log.MarkFinished(1);
+  log.MarkFinished(3);
+  EXPECT_EQ(log.OldestActive(), 2);
+  EXPECT_EQ(Skipping(log, {}), 2);
+}
+
+TEST(CommitLogOldestActiveSkipping, SkipsTheOldestUnfinishedId) {
+  CommitLog log;
+  log.MarkFinished(1);
+  ASSERT_EQ(log.OldestActive(), 0);
+  EXPECT_EQ(Skipping(log, {0}), 2);
+}
+
+TEST(CommitLogOldestActiveSkipping, SkipsSeveralIdsAndStopsAtTheFirstReader) {
+  CommitLog log;
+  log.MarkFinished(1);
+  log.MarkFinished(2);
+  // 0 and 3 are pins, 4 is a reader.
+  EXPECT_EQ(Skipping(log, {0, 3}), 4);
+  // A pin above the reader is irrelevant.
+  EXPECT_EQ(Skipping(log, {0, 3, 7}), 4);
+  // A skip entry that is already finished is irrelevant.
+  EXPECT_EQ(Skipping(log, {0, 1, 3}), 4);
+}
+
+TEST(CommitLogOldestActiveSkipping, SkippedIdFollowedByFinishedRunAcrossFields) {
+  CommitLog log;
+  log.MarkFinishedInRange(0, 4);
+  log.MarkFinishedInRange(6, 130);
+  ASSERT_EQ(log.OldestActive(), 5);
+  EXPECT_EQ(Skipping(log, {5}), 131);
+}
+
+TEST(CommitLogOldestActiveSkipping, SkippedIdFollowedByFinishedRunAcrossBlocks) {
+  CommitLog log;
+  log.MarkFinishedInRange(1, ids_per_block + 10);
+  ASSERT_EQ(log.OldestActive(), 0);
+  EXPECT_EQ(Skipping(log, {0}), ids_per_block + 11);
+}
+
+TEST(CommitLogOldestActiveSkipping, FromIsALowerBound) {
+  CommitLog log;
+  log.MarkFinishedInRange(100, 105);
+  EXPECT_EQ(Skipping(log, {}, 100), 106);
+  EXPECT_EQ(Skipping(log, {}, 0), 0);
+  EXPECT_EQ(Skipping(log, {}, 50), 50);
+}
+
+TEST(CommitLogOldestActiveSkipping, ReusingTheResultAsFromIsStable) {
+  CommitLog log;
+  log.MarkFinishedInRange(1, 200);
+  auto const first = Skipping(log, {0});
+  EXPECT_EQ(first, 201);
+  EXPECT_EQ(Skipping(log, {0}, first), first);
+  log.MarkFinishedInRange(201, 300);
+  EXPECT_EQ(Skipping(log, {0}, first), 301);
+}
+
+TEST(CommitLogOldestActiveSkipping, AllFinishedReturnsWhatOldestActiveDoes) {
+  CommitLog log;
+  log.MarkFinishedInRange(0, ids_per_block - 1);
+  ASSERT_EQ(log.OldestActive(), ids_per_block);
+  EXPECT_EQ(Skipping(log, {}), ids_per_block);
+}
+
+// Every block freed: the pins sit at and past next_start_, where no block tracks them. The result must still grow.
+TEST(CommitLogOldestActiveSkipping, PinsAtNextStartWithAllBlocksFreedTerminate) {
+  CommitLog log;
+  log.MarkFinishedInRange(0, ids_per_block - 1);
+  ASSERT_EQ(log.OldestActive(), ids_per_block);
+  EXPECT_EQ(Skipping(log, {ids_per_block}), ids_per_block + 1);
+  EXPECT_EQ(Skipping(log, {ids_per_block, ids_per_block + 1, ids_per_block + 2}), ids_per_block + 3);
+}
+
+// A pin at the start of a block the log has just grown into.
+TEST(CommitLogOldestActiveSkipping, PinsAtAFreshBlockStart) {
+  CommitLog log;
+  log.MarkFinished(0);
+  log.MarkFinishedInRange(1, ids_per_block - 1);
+  log.MarkFinished(ids_per_block + 1);
+  ASSERT_EQ(log.OldestActive(), ids_per_block);
+  EXPECT_EQ(Skipping(log, {ids_per_block}), ids_per_block + 2);
+  EXPECT_EQ(Skipping(log, {ids_per_block, ids_per_block + 2}), ids_per_block + 3);
+}
+
+TEST(CommitLogOldestActiveSkipping, MatchesAPlainScanOnRandomShapes) {
+  for (uint64_t seed = 1; seed <= 20; ++seed) {
+    CommitLog log;
+    std::vector<bool> finished(300, false);
+    std::vector<uint64_t> pins;
+    uint64_t state = seed * 2654435761ULL;
+    for (uint64_t id = 0; id < finished.size(); ++id) {
+      state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+      auto const roll = (state >> 33) % 10;
+      if (roll < 6) {
+        log.MarkFinished(id);
+        finished[id] = true;
+      } else if (roll < 8) {
+        pins.push_back(id);
+      }
+    }
+    uint64_t expected = 0;
+    while (expected < finished.size() && (finished[expected] || std::ranges::contains(pins, expected))) ++expected;
+    EXPECT_EQ(Skipping(log, pins), expected) << "seed " << seed;
+  }
+}
+#endif  // MG_ENTERPRISE

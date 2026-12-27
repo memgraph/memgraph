@@ -236,6 +236,13 @@ auto DataInstanceManagementServerHandlers::DoRegisterReplica(replication::Replic
             config.instance_name);
         return false;
       }
+      case RegisterReplicaError::BRANCHES_EXIST: {
+        spdlog::error(
+            "Error when registering instance {} as replica. A database on main has Graph Versioning branches, which "
+            "are not supported with replication in v1.",
+            config.instance_name);
+        return false;
+      }
       default: {
         LOG_FATAL("Error in handling RegisterReplicaError. Unknown enum value.");
       }

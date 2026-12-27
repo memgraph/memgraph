@@ -33,28 +33,24 @@
 using namespace memgraph::query;
 using namespace memgraph::query::plan;
 
-template <typename StorageType>
 class QueryPlanTest : public testing::Test {
  public:
   memgraph::storage::Config config = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
-  std::unique_ptr<memgraph::storage::Storage> db = std::make_unique<StorageType>(config);
+  std::unique_ptr<memgraph::storage::Storage> db = std::make_unique<memgraph::storage::InMemoryStorage>(config);
   AstStorage storage;
 
   void TearDown() override {}
 };
 
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
-TYPED_TEST_SUITE(QueryPlanTest, StorageTypes);
-
-TYPED_TEST(QueryPlanTest, Skip) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(QueryPlanTest, Skip) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   SymbolTable symbol_table;
 
-  auto n = MakeScanAll(this->storage, symbol_table, "n1");
+  auto n = MakeScanAll(storage, symbol_table, "n1");
   auto skip = std::make_shared<plan::Skip>(n.op_, LITERAL(2));
 
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   EXPECT_EQ(0, PullAll(*skip, &context));
 
   dba.InsertVertex();
@@ -74,15 +70,15 @@ TYPED_TEST(QueryPlanTest, Skip) {
   EXPECT_EQ(11, PullAll(*skip, &context));
 }
 
-TYPED_TEST(QueryPlanTest, Limit) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(QueryPlanTest, Limit) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   SymbolTable symbol_table;
 
-  auto n = MakeScanAll(this->storage, symbol_table, "n1");
+  auto n = MakeScanAll(storage, symbol_table, "n1");
   auto skip = std::make_shared<plan::Limit>(n.op_, LITERAL(2));
 
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   EXPECT_EQ(0, PullAll(*skip, &context));
 
   dba.InsertVertex();
@@ -102,11 +98,11 @@ TYPED_TEST(QueryPlanTest, Limit) {
   EXPECT_EQ(2, PullAll(*skip, &context));
 }
 
-TYPED_TEST(QueryPlanTest, CreateLimit) {
+TEST_F(QueryPlanTest, CreateLimit) {
   // CREATE (n), (m)
   // MATCH (n) CREATE (m) LIMIT 1
   // in the end we need to have 3 vertices in the db
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   dba.InsertVertex();
   dba.InsertVertex();
@@ -114,20 +110,20 @@ TYPED_TEST(QueryPlanTest, CreateLimit) {
 
   SymbolTable symbol_table;
 
-  auto n = MakeScanAll(this->storage, symbol_table, "n1");
+  auto n = MakeScanAll(storage, symbol_table, "n1");
   NodeCreationInfo m;
   m.symbol = symbol_table.CreateSymbol("m", true);
   auto c = std::make_shared<CreateNode>(n.op_, m);
   auto skip = std::make_shared<plan::Limit>(c, LITERAL(1));
 
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   EXPECT_EQ(1, PullAll(*skip, &context));
   dba.AdvanceCommand();
   EXPECT_EQ(3, CountIterable(dba.Vertices(memgraph::storage::View::OLD)));
 }
 
-TYPED_TEST(QueryPlanTest, OrderBy) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(QueryPlanTest, OrderBy) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   SymbolTable symbol_table;
   auto prop = dba.NameToProperty("prop");
@@ -208,21 +204,21 @@ TYPED_TEST(QueryPlanTest, OrderBy) {
     dba.AdvanceCommand();
 
     // order by and collect results
-    auto n = MakeScanAll(this->storage, symbol_table, "n");
+    auto n = MakeScanAll(storage, symbol_table, "n");
     auto n_p = PROPERTY_LOOKUP(dba, IDENT("n")->MapTo(n.sym_), prop);
     auto order_by = std::make_shared<plan::OrderBy>(
         n.op_, std::vector<SortItem>{{order_value_pair.first, n_p}}, std::vector<Symbol>{n.sym_});
     auto n_p_ne = NEXPR("n.p", n_p)->MapTo(symbol_table.CreateSymbol("n.p", true));
     auto produce = MakeProduce(order_by, n_p_ne);
-    auto context = MakeContext(this->storage, symbol_table, &dba);
+    auto context = MakeContext(storage, symbol_table, &dba);
     auto results = CollectProduce(*produce, &context);
     ASSERT_EQ(values.size(), results.size());
     for (int j = 0; j < results.size(); ++j) EXPECT_TRUE(TypedValue::BoolEqual{}(results[j][0], values[j]));
   }
 }
 
-TYPED_TEST(QueryPlanTest, OrderByMultiple) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(QueryPlanTest, OrderByMultiple) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   SymbolTable symbol_table;
 
@@ -249,7 +245,7 @@ TYPED_TEST(QueryPlanTest, OrderByMultiple) {
   dba.AdvanceCommand();
 
   // order by and collect results
-  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto n = MakeScanAll(storage, symbol_table, "n");
   auto n_p1 = PROPERTY_LOOKUP(dba, IDENT("n")->MapTo(n.sym_), p1);
   auto n_p2 = PROPERTY_LOOKUP(dba, IDENT("n")->MapTo(n.sym_), p2);
   // order the results so we get
@@ -266,7 +262,7 @@ TYPED_TEST(QueryPlanTest, OrderByMultiple) {
   auto n_p1_ne = NEXPR("n.p1", n_p1)->MapTo(symbol_table.CreateSymbol("n.p1", true));
   auto n_p2_ne = NEXPR("n.p2", n_p2)->MapTo(symbol_table.CreateSymbol("n.p2", true));
   auto produce = MakeProduce(order_by, n_p1_ne, n_p2_ne);
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   auto results = CollectProduce(*produce, &context);
   ASSERT_EQ(N * N, results.size());
   for (int j = 0; j < N * N; ++j) {
@@ -277,8 +273,8 @@ TYPED_TEST(QueryPlanTest, OrderByMultiple) {
   }
 }
 
-TYPED_TEST(QueryPlanTest, OrderByExceptions) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(QueryPlanTest, OrderByExceptions) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   SymbolTable symbol_table;
   auto prop = dba.NameToProperty("prop");
@@ -314,17 +310,17 @@ TYPED_TEST(QueryPlanTest, OrderByExceptions) {
                 memgraph::storage::PropertyValue::Type::Null);
 
     // order by and expect an exception
-    auto n = MakeScanAll(this->storage, symbol_table, "n");
+    auto n = MakeScanAll(storage, symbol_table, "n");
     auto n_p = PROPERTY_LOOKUP(dba, IDENT("n")->MapTo(n.sym_), prop);
     auto order_by =
         std::make_shared<plan::OrderBy>(n.op_, std::vector<SortItem>{{Ordering::ASC, n_p}}, std::vector<Symbol>{});
-    auto context = MakeContext(this->storage, symbol_table, &dba);
+    auto context = MakeContext(storage, symbol_table, &dba);
     EXPECT_THROW(PullAll(*order_by, &context), QueryRuntimeException);
   }
 }
 
-TYPED_TEST(QueryPlanTest, OrderBySortsAColumnHoldingUnlikeTypes) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(QueryPlanTest, OrderBySortsAColumnHoldingUnlikeTypes) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   SymbolTable symbol_table;
   auto prop = dba.NameToProperty("prop");
@@ -363,11 +359,11 @@ TYPED_TEST(QueryPlanTest, OrderBySortsAColumnHoldingUnlikeTypes) {
     ASSERT_TRUE(dba.InsertVertex().SetProperty(prop, pair.second).has_value());
     dba.AdvanceCommand();
 
-    auto n = MakeScanAll(this->storage, symbol_table, "n");
+    auto n = MakeScanAll(storage, symbol_table, "n");
     auto n_p = PROPERTY_LOOKUP(dba, IDENT("n")->MapTo(n.sym_), prop);
     auto order_by =
         std::make_shared<plan::OrderBy>(n.op_, std::vector<SortItem>{{Ordering::ASC, n_p}}, std::vector<Symbol>{});
-    auto context = MakeContext(this->storage, symbol_table, &dba);
+    auto context = MakeContext(storage, symbol_table, &dba);
     EXPECT_EQ(2, PullAll(*order_by, &context));
   }
 }

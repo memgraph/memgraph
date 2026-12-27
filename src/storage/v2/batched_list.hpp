@@ -64,6 +64,36 @@ class BatchedList {
     std::swap(size_, other.size_);
   }
 
+  /// Removes the elements `pred` accepts, keeping the order of the rest, and returns how many went. Compacts in place
+  /// and only releases storage, so it cannot throw for an element that moves without throwing.
+  template <typename Pred>
+  std::size_t erase_if(Pred pred) {
+    // Moves each kept element to the next write slot, then pops the now-unused tail.
+    auto out_batch = batches_.begin();
+    std::size_t out_index = 0;
+    for (auto &batch : batches_) {
+      for (auto &value : batch) {
+        if (pred(value)) continue;
+        (*out_batch)[out_index] = std::move(value);
+        if (++out_index == out_batch->size()) {
+          ++out_batch;
+          out_index = 0;
+        }
+      }
+    }
+    std::size_t kept = 0;
+    for (auto it = batches_.begin(); it != out_batch; ++it) kept += it->size();
+    kept += out_index;
+    auto const removed = size_ - kept;
+    size_ = kept;
+    for (auto left = removed; left != 0;) {
+      auto &batch = batches_.back();
+      for (; left != 0 && !batch.empty(); --left) batch.pop_back();
+      if (batch.empty()) batches_.pop_back();
+    }
+    return removed;
+  }
+
   void clear() {
     batches_.clear();
     size_ = 0;

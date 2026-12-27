@@ -395,6 +395,8 @@ bolt_map_t DecodeSuccessMetadata(std::span<uint8_t const> output) {
       return true;
     }
 
+    size_t Size() const { return data_.size(); }
+
    private:
     std::span<uint8_t const> data_;
   };

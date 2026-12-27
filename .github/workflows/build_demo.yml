@@ -194,6 +194,6 @@ jobs:
           sleep 5
           for arch_suffix in amd64 arm64; do
             echo "Deleting temporary tag ${TAG}-${arch_suffix} ..."
-            curl -i -n -X DELETE -H "Authorization: JWT ${dockerhub_token}" \
+            curl -i -X DELETE -H "Authorization: JWT ${dockerhub_token}" \
               "https://hub.docker.com/v2/repositories/${DEMO_REPOSITORY}/tags/${TAG}-${arch_suffix}/" || true
           done

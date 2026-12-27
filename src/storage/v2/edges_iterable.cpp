@@ -1,4 +1,4 @@
-// Copyright 2025 Memgraph Ltd.
+// Copyright 2026 Memgraph Ltd.
 //
 // Use of this software is governed by the Business Source License
 // included in the file licenses/BSL.txt; by using this file, you agree to be bound by the terms of the Business Source
@@ -13,32 +13,30 @@
 
 namespace memgraph::storage {
 
-EdgesIterable::EdgesIterable(InMemoryEdgeTypeIndex::Iterable edges) : type_(Type::BY_EDGE_TYPE_IN_MEMORY) {
-  new (&in_memory_edges_by_edge_type_) InMemoryEdgeTypeIndex::Iterable(std::move(edges));
+EdgesIterable::EdgesIterable(EdgeTypeIndex::Iterable edges) : type_(Type::BY_EDGE_TYPE_IN_MEMORY) {
+  new (&in_memory_edges_by_edge_type_) EdgeTypeIndex::Iterable(std::move(edges));
 }
 
-EdgesIterable::EdgesIterable(InMemoryEdgeTypePropertyIndex::Iterable edges)
-    : type_(Type::BY_EDGE_TYPE_PROPERTY_IN_MEMORY) {
-  new (&in_memory_edges_by_edge_type_property_) InMemoryEdgeTypePropertyIndex::Iterable(std::move(edges));
+EdgesIterable::EdgesIterable(EdgeTypePropertyIndex::Iterable edges) : type_(Type::BY_EDGE_TYPE_PROPERTY_IN_MEMORY) {
+  new (&in_memory_edges_by_edge_type_property_) EdgeTypePropertyIndex::Iterable(std::move(edges));
 }
 
-EdgesIterable::EdgesIterable(InMemoryEdgePropertyIndex::Iterable edges) : type_(Type::BY_EDGE_PROPERTY_IN_MEMORY) {
-  new (&in_memory_edges_by_edge_property_) InMemoryEdgePropertyIndex::Iterable(std::move(edges));
+EdgesIterable::EdgesIterable(EdgePropertyIndex::Iterable edges) : type_(Type::BY_EDGE_PROPERTY_IN_MEMORY) {
+  new (&in_memory_edges_by_edge_property_) EdgePropertyIndex::Iterable(std::move(edges));
 }
 
 EdgesIterable::EdgesIterable(EdgesIterable &&other) noexcept : type_(other.type_) {
   switch (other.type_) {
     case Type::BY_EDGE_TYPE_IN_MEMORY:
-      new (&in_memory_edges_by_edge_type_)
-          InMemoryEdgeTypeIndex::Iterable(std::move(other.in_memory_edges_by_edge_type_));
+      new (&in_memory_edges_by_edge_type_) EdgeTypeIndex::Iterable(std::move(other.in_memory_edges_by_edge_type_));
       break;
     case Type::BY_EDGE_TYPE_PROPERTY_IN_MEMORY:
       new (&in_memory_edges_by_edge_type_property_)
-          InMemoryEdgeTypePropertyIndex::Iterable(std::move(other.in_memory_edges_by_edge_type_property_));
+          EdgeTypePropertyIndex::Iterable(std::move(other.in_memory_edges_by_edge_type_property_));
       break;
     case Type::BY_EDGE_PROPERTY_IN_MEMORY:
       new (&in_memory_edges_by_edge_property_)
-          InMemoryEdgePropertyIndex::Iterable(std::move(other.in_memory_edges_by_edge_property_));
+          EdgePropertyIndex::Iterable(std::move(other.in_memory_edges_by_edge_property_));
       break;
   }
 }
@@ -48,16 +46,15 @@ EdgesIterable &EdgesIterable::operator=(EdgesIterable &&other) noexcept {
   type_ = other.type_;
   switch (other.type_) {
     case Type::BY_EDGE_TYPE_IN_MEMORY:
-      new (&in_memory_edges_by_edge_type_)
-          InMemoryEdgeTypeIndex::Iterable(std::move(other.in_memory_edges_by_edge_type_));
+      new (&in_memory_edges_by_edge_type_) EdgeTypeIndex::Iterable(std::move(other.in_memory_edges_by_edge_type_));
       break;
     case Type::BY_EDGE_TYPE_PROPERTY_IN_MEMORY:
       new (&in_memory_edges_by_edge_type_property_)
-          InMemoryEdgeTypePropertyIndex::Iterable(std::move(other.in_memory_edges_by_edge_type_property_));
+          EdgeTypePropertyIndex::Iterable(std::move(other.in_memory_edges_by_edge_type_property_));
       break;
     case Type::BY_EDGE_PROPERTY_IN_MEMORY:
       new (&in_memory_edges_by_edge_property_)
-          InMemoryEdgePropertyIndex::Iterable(std::move(other.in_memory_edges_by_edge_property_));
+          EdgePropertyIndex::Iterable(std::move(other.in_memory_edges_by_edge_property_));
       break;
   }
   return *this;
@@ -68,13 +65,13 @@ EdgesIterable::~EdgesIterable() { Destroy(); }
 void EdgesIterable::Destroy() noexcept {
   switch (type_) {
     case Type::BY_EDGE_TYPE_IN_MEMORY:
-      in_memory_edges_by_edge_type_.InMemoryEdgeTypeIndex::Iterable::~Iterable();
+      in_memory_edges_by_edge_type_.EdgeTypeIndex::Iterable::~Iterable();
       break;
     case Type::BY_EDGE_TYPE_PROPERTY_IN_MEMORY:
-      in_memory_edges_by_edge_type_property_.InMemoryEdgeTypePropertyIndex::Iterable::~Iterable();
+      in_memory_edges_by_edge_type_property_.EdgeTypePropertyIndex::Iterable::~Iterable();
       break;
     case Type::BY_EDGE_PROPERTY_IN_MEMORY:
-      in_memory_edges_by_edge_property_.InMemoryEdgePropertyIndex::Iterable::~Iterable();
+      in_memory_edges_by_edge_property_.EdgePropertyIndex::Iterable::~Iterable();
       break;
   }
 }
@@ -101,36 +98,34 @@ EdgesIterable::Iterator EdgesIterable::end() {
   }
 }
 
-EdgesIterable::Iterator::Iterator(InMemoryEdgeTypeIndex::Iterable::Iterator it) : type_(Type::BY_EDGE_TYPE_IN_MEMORY) {
+EdgesIterable::Iterator::Iterator(EdgeTypeIndex::Iterable::Iterator it) : type_(Type::BY_EDGE_TYPE_IN_MEMORY) {
   // NOLINTNEXTLINE(hicpp-move-const-arg,performance-move-const-arg)
-  new (&in_memory_edges_by_edge_type_) InMemoryEdgeTypeIndex::Iterable::Iterator(std::move(it));
+  new (&in_memory_edges_by_edge_type_) EdgeTypeIndex::Iterable::Iterator(std::move(it));
 }
 
-EdgesIterable::Iterator::Iterator(InMemoryEdgeTypePropertyIndex::Iterable::Iterator it)
+EdgesIterable::Iterator::Iterator(EdgeTypePropertyIndex::Iterable::Iterator it)
     : type_(Type::BY_EDGE_TYPE_PROPERTY_IN_MEMORY) {
   // NOLINTNEXTLINE(hicpp-move-const-arg,performance-move-const-arg)
-  new (&in_memory_edges_by_edge_type_property_) InMemoryEdgeTypePropertyIndex::Iterable::Iterator(std::move(it));
+  new (&in_memory_edges_by_edge_type_property_) EdgeTypePropertyIndex::Iterable::Iterator(std::move(it));
 }
 
-EdgesIterable::Iterator::Iterator(InMemoryEdgePropertyIndex::Iterable::Iterator it)
-    : type_(Type::BY_EDGE_PROPERTY_IN_MEMORY) {
+EdgesIterable::Iterator::Iterator(EdgePropertyIndex::Iterable::Iterator it) : type_(Type::BY_EDGE_PROPERTY_IN_MEMORY) {
   // NOLINTNEXTLINE(hicpp-move-const-arg,performance-move-const-arg)
-  new (&in_memory_edges_by_edge_property_) InMemoryEdgePropertyIndex::Iterable::Iterator(std::move(it));
+  new (&in_memory_edges_by_edge_property_) EdgePropertyIndex::Iterable::Iterator(std::move(it));
 }
 
 EdgesIterable::Iterator::Iterator(const EdgesIterable::Iterator &other) : type_(other.type_) {
   switch (other.type_) {
     case Type::BY_EDGE_TYPE_IN_MEMORY:
-      new (&in_memory_edges_by_edge_type_)
-          InMemoryEdgeTypeIndex::Iterable::Iterator(other.in_memory_edges_by_edge_type_);
+      new (&in_memory_edges_by_edge_type_) EdgeTypeIndex::Iterable::Iterator(other.in_memory_edges_by_edge_type_);
       break;
     case Type::BY_EDGE_TYPE_PROPERTY_IN_MEMORY:
       new (&in_memory_edges_by_edge_type_property_)
-          InMemoryEdgeTypePropertyIndex::Iterable::Iterator(other.in_memory_edges_by_edge_type_property_);
+          EdgeTypePropertyIndex::Iterable::Iterator(other.in_memory_edges_by_edge_type_property_);
       break;
     case Type::BY_EDGE_PROPERTY_IN_MEMORY:
       new (&in_memory_edges_by_edge_property_)
-          InMemoryEdgePropertyIndex::Iterable::Iterator(other.in_memory_edges_by_edge_property_);
+          EdgePropertyIndex::Iterable::Iterator(other.in_memory_edges_by_edge_property_);
       break;
   }
 }
@@ -141,16 +136,15 @@ EdgesIterable::Iterator &EdgesIterable::Iterator::operator=(const EdgesIterable:
   type_ = other.type_;
   switch (other.type_) {
     case Type::BY_EDGE_TYPE_IN_MEMORY:
-      new (&in_memory_edges_by_edge_type_)
-          InMemoryEdgeTypeIndex::Iterable::Iterator(other.in_memory_edges_by_edge_type_);
+      new (&in_memory_edges_by_edge_type_) EdgeTypeIndex::Iterable::Iterator(other.in_memory_edges_by_edge_type_);
       break;
     case Type::BY_EDGE_TYPE_PROPERTY_IN_MEMORY:
       new (&in_memory_edges_by_edge_type_property_)
-          InMemoryEdgeTypePropertyIndex::Iterable::Iterator(other.in_memory_edges_by_edge_type_property_);
+          EdgeTypePropertyIndex::Iterable::Iterator(other.in_memory_edges_by_edge_type_property_);
       break;
     case Type::BY_EDGE_PROPERTY_IN_MEMORY:
       new (&in_memory_edges_by_edge_property_)
-          InMemoryEdgePropertyIndex::Iterable::Iterator(other.in_memory_edges_by_edge_property_);
+          EdgePropertyIndex::Iterable::Iterator(other.in_memory_edges_by_edge_property_);
       break;
   }
   return *this;
@@ -161,17 +155,17 @@ EdgesIterable::Iterator::Iterator(EdgesIterable::Iterator &&other) noexcept : ty
     case Type::BY_EDGE_TYPE_IN_MEMORY:
       new (&in_memory_edges_by_edge_type_)
           // NOLINTNEXTLINE(hicpp-move-const-arg,performance-move-const-arg)
-          InMemoryEdgeTypeIndex::Iterable::Iterator(std::move(other.in_memory_edges_by_edge_type_));
+          EdgeTypeIndex::Iterable::Iterator(std::move(other.in_memory_edges_by_edge_type_));
       break;
     case Type::BY_EDGE_TYPE_PROPERTY_IN_MEMORY:
       new (&in_memory_edges_by_edge_type_property_)
           // NOLINTNEXTLINE(hicpp-move-const-arg,performance-move-const-arg)
-          InMemoryEdgeTypePropertyIndex::Iterable::Iterator(std::move(other.in_memory_edges_by_edge_type_property_));
+          EdgeTypePropertyIndex::Iterable::Iterator(std::move(other.in_memory_edges_by_edge_type_property_));
       break;
     case Type::BY_EDGE_PROPERTY_IN_MEMORY:
       new (&in_memory_edges_by_edge_property_)
           // NOLINTNEXTLINE(hicpp-move-const-arg,performance-move-const-arg)
-          InMemoryEdgePropertyIndex::Iterable::Iterator(std::move(other.in_memory_edges_by_edge_property_));
+          EdgePropertyIndex::Iterable::Iterator(std::move(other.in_memory_edges_by_edge_property_));
       break;
   }
 }
@@ -183,17 +177,17 @@ EdgesIterable::Iterator &EdgesIterable::Iterator::operator=(EdgesIterable::Itera
     case Type::BY_EDGE_TYPE_IN_MEMORY:
       new (&in_memory_edges_by_edge_type_)
           // NOLINTNEXTLINE(hicpp-move-const-arg,performance-move-const-arg)
-          InMemoryEdgeTypeIndex::Iterable::Iterator(std::move(other.in_memory_edges_by_edge_type_));
+          EdgeTypeIndex::Iterable::Iterator(std::move(other.in_memory_edges_by_edge_type_));
       break;
     case Type::BY_EDGE_TYPE_PROPERTY_IN_MEMORY:
       new (&in_memory_edges_by_edge_type_property_)
           // NOLINTNEXTLINE(hicpp-move-const-arg,performance-move-const-arg)
-          InMemoryEdgeTypePropertyIndex::Iterable::Iterator(std::move(other.in_memory_edges_by_edge_type_property_));
+          EdgeTypePropertyIndex::Iterable::Iterator(std::move(other.in_memory_edges_by_edge_type_property_));
       break;
     case Type::BY_EDGE_PROPERTY_IN_MEMORY:
       new (&in_memory_edges_by_edge_property_)
           // NOLINTNEXTLINE(hicpp-move-const-arg,performance-move-const-arg)
-          InMemoryEdgePropertyIndex::Iterable::Iterator(std::move(other.in_memory_edges_by_edge_property_));
+          EdgePropertyIndex::Iterable::Iterator(std::move(other.in_memory_edges_by_edge_property_));
       break;
   }
   return *this;
@@ -204,13 +198,13 @@ EdgesIterable::Iterator::~Iterator() { Destroy(); }
 void EdgesIterable::Iterator::Destroy() noexcept {
   switch (type_) {
     case Type::BY_EDGE_TYPE_IN_MEMORY:
-      in_memory_edges_by_edge_type_.InMemoryEdgeTypeIndex::Iterable::Iterator::~Iterator();
+      in_memory_edges_by_edge_type_.EdgeTypeIndex::Iterable::Iterator::~Iterator();
       break;
     case Type::BY_EDGE_TYPE_PROPERTY_IN_MEMORY:
-      in_memory_edges_by_edge_type_property_.InMemoryEdgeTypePropertyIndex::Iterable::Iterator::~Iterator();
+      in_memory_edges_by_edge_type_property_.EdgeTypePropertyIndex::Iterable::Iterator::~Iterator();
       break;
     case Type::BY_EDGE_PROPERTY_IN_MEMORY:
-      in_memory_edges_by_edge_property_.InMemoryEdgePropertyIndex::Iterable::Iterator::~Iterator();
+      in_memory_edges_by_edge_property_.EdgePropertyIndex::Iterable::Iterator::~Iterator();
       break;
   }
 }

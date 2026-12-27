@@ -9,6 +9,7 @@
 // by the Apache License, Version 2.0, included in the file
 // licenses/APL.txt.
 
+#include <sys/resource.h>
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
@@ -26,6 +27,7 @@
 #include "gtest/gtest.h"
 #include "interpreter_faker.hpp"
 #include "license/license.hpp"
+#include "mg_procedure.h"
 #include "parameters/parameters.hpp"
 #include "query/auth_checker.hpp"
 #include "query/config.hpp"
@@ -33,6 +35,7 @@
 #include "query/interpreter.hpp"
 #include "query/interpreter_context.hpp"
 #include "query/metadata.hpp"
+#include "query/procedure/mg_procedure_impl.hpp"
 #include "query/stream.hpp"
 #include "query/typed_value.hpp"
 #include "query_common.hpp"
@@ -44,6 +47,7 @@
 #include "utils/logging.hpp"
 #include "utils/lru_cache.hpp"
 #include "utils/synchronized.hpp"
+#include "versioning/version_store.hpp"
 
 import memgraph.csv.parsing;
 
@@ -215,6 +219,154 @@ class MultiTenantTest : public ::testing::Test {
 
   std::optional<MinMemgraph> min_mg;
 };
+
+// SHOW BRANCHES FOR DATABASE lists the named database's branches (the caller's branch is not in it) and is prepared
+// against it: the Bolt layer authorizes the prepared query against its reported database.
+TEST_F(MultiTenantTest, ShowBranchesForDatabaseListsTheNamedDatabase) {
+  min_mg.reset();
+  config.experimental_versioning = true;
+  min_mg.emplace(config);
+  auto caller = this->NewInterpreter();
+  RunMtQuery(caller, "CREATE DATABASE db1", "Successfully created database db1");
+  ASSERT_TRUE(DBMS().Get("db1")->version_store()->CreateBranch("feature"));
+
+  const auto rows = RunQuery(caller, "SHOW BRANCHES FOR DATABASE db1");
+  ASSERT_EQ(rows.size(), 2U);
+  EXPECT_EQ(rows[0][0].ValueString(), "main");
+  EXPECT_FALSE(rows[0][2].ValueBool());
+  EXPECT_EQ(rows[1][0].ValueString(), "feature");
+  EXPECT_THROW(RunQuery(caller, "SHOW BRANCHES FOR DATABASE nope"), memgraph::query::QueryRuntimeException);
+  const auto listed = caller.interpreter.Prepare(
+      "SHOW BRANCHES FOR DATABASE db1", [](auto *) { return memgraph::storage::ExternalPropertyValue::map_t{}; }, {});
+  EXPECT_EQ(listed.db, "db1");
+}
+
+// FOR DATABASE names its own database, so it does not need the session's.
+TEST_F(MultiTenantTest, ShowBranchesForDatabaseWorksWithoutACurrentDatabase) {
+  min_mg.reset();
+  config.experimental_versioning = true;
+  min_mg.emplace(config);
+  auto caller = this->NewInterpreter();
+  RunMtQuery(caller, "CREATE DATABASE db1", "Successfully created database db1");
+  caller.interpreter.ResetDB();
+  EXPECT_EQ(RunQuery(caller, "SHOW BRANCHES FOR DATABASE db1").size(), 1U);
+}
+
+// A procedure called inside `caller`'s open transaction on branch `b` of `db1` runs its queries on that branch.
+class NestedQueryOnBranchTest : public MultiTenantTest {
+ protected:
+  void SetUp() override {
+    config.experimental_versioning = true;
+    config.durability.snapshot_wal_mode =
+        memgraph::storage::Config::Durability::SnapshotWalMode::PERIODIC_SNAPSHOT_WITH_WAL;
+    MultiTenantTest::SetUp();
+    procedure_context_.emplace(memgraph::query::InterpreterConfig{},
+                               &min_mg->settings,
+                               &min_mg->parameters,
+                               &DBMS(),
+                               &min_mg->repl_state,
+                               min_mg->system,
+                               nullptr,
+                               nullptr,
+                               nullptr);
+    ASSERT_TRUE(DBMS().New("db1").has_value());
+    db1_.emplace(DBMS().Get("db1"));
+    caller_.emplace(&min_mg->interpreter_context, *db1_);
+    RunQuery(*caller_, "CREATE BRANCH b");
+    RunQuery(*caller_, "USE BRANCH b");
+    RunQuery(*caller_, "BEGIN");
+    ctx_.user_or_role = memgraph::query::AllowEverythingAuthChecker{}.GenQueryUser(std::nullopt, {});
+    graph_.emplace(&*caller_->interpreter.current_db_.execution_db_accessor_,
+                   memgraph::storage::View::NEW,
+                   &ctx_,
+                   caller_->interpreter.current_db_.execution_db_accessor_->GetStorageMode());
+    ASSERT_EQ(mgp_map_make_empty(&memory_, &params_), mgp_error::MGP_ERROR_NO_ERROR);
+  }
+
+  void TearDown() override {
+    if (params_ != nullptr) mgp_map_destroy(params_);
+    if (caller_) caller_->interpreter.Abort();
+    graph_.reset();
+    caller_.reset();
+    if (procedure_context_) {
+      // A query that fails to prepare leaves its interpreter behind, still holding the database.
+      memgraph::query::InterpreterContextHolder::GetInstance().interpreters.WithLock([](auto &interpreters) {
+        for (auto *interpreter : interpreters) interpreter->ResetDB();
+        interpreters.clear();
+      });
+    }
+    procedure_context_.reset();
+    db1_.reset();
+    MultiTenantTest::TearDown();
+  }
+
+  // mgp_execute_query, then pulls every row.
+  mgp_error Nested(const char *query) {
+    mgp_execution_result *result = nullptr;
+    auto const error = mgp_execute_query(&*graph_, &memory_, query, params_, &result);
+    if (result == nullptr) return error;
+    mgp_map *row = nullptr;
+    while (mgp_pull_one(result, &*graph_, &memory_, &row) == mgp_error::MGP_ERROR_NO_ERROR && row != nullptr) {
+      mgp_map_destroy(row);
+    }
+    mgp_execution_result_destroy(result);
+    return error;
+  }
+
+  // The nested session's setup alone, whose message mgp_execute_query does not pass on.
+  void ExpectNestedSetupThrows(std::string_view message) {
+    try {
+      mgp_execution_result const result{&*graph_, mgp_execution_result::allocator_type{memory_.impl}};
+      ADD_FAILURE() << "the nested session was set up";
+    } catch (memgraph::query::QueryRuntimeException const &e) {
+      EXPECT_EQ(std::string_view{e.what()}, message);
+    }
+  }
+
+  int64_t CountOn(std::string_view branch, std::string_view label) {
+    auto session = InterpreterFaker{&min_mg->interpreter_context, DBMS().Get("db1")};
+    return RunQuery(
+               session,
+               "USING BRANCH " + std::string{branch} + " MATCH (n:" + std::string{label} + ") RETURN count(n)")[0][0]
+        .ValueInt();
+  }
+
+  std::optional<memgraph::query::InterpreterContextLifetimeControl> procedure_context_;
+  std::optional<memgraph::dbms::DatabaseAccess> db1_;
+  std::optional<InterpreterFaker> caller_;
+  memgraph::query::ExecutionContext ctx_;
+  std::optional<mgp_graph> graph_;
+  mgp_memory memory_{memgraph::utils::NewDeleteResource()};
+  mgp_map *params_{nullptr};
+};
+
+TEST_F(NestedQueryOnBranchTest, RunsOnTheCallersBranch) {
+  ASSERT_EQ(Nested("CREATE (:FromModule)"), mgp_error::MGP_ERROR_NO_ERROR);
+  EXPECT_EQ(CountOn("b", "FromModule"), 1);
+  EXPECT_EQ(CountOn("main", "FromModule"), 0);
+}
+
+TEST_F(NestedQueryOnBranchTest, BranchDroppedBeforeTheNestedQueryIsRefused) {
+  ASSERT_TRUE((*db1_)->version_store()->DropBranch("b"));
+  ExpectNestedSetupThrows("Branch 'b' no longer exists.");
+  EXPECT_NE(Nested("CREATE (:FromModule)"), mgp_error::MGP_ERROR_NO_ERROR);
+}
+
+TEST_F(NestedQueryOnBranchTest, BranchDroppedBetweenNestedQueriesRefusesTheNext) {
+  ASSERT_EQ(Nested("MATCH (n) RETURN count(n)"), mgp_error::MGP_ERROR_NO_ERROR);
+  ASSERT_TRUE((*db1_)->version_store()->DropBranch("b"));
+  ExpectNestedSetupThrows("Branch 'b' no longer exists.");
+  EXPECT_NE(Nested("CREATE (:FromModule)"), mgp_error::MGP_ERROR_NO_ERROR);
+}
+
+// The nested session finds its database by name: once the caller's database was dropped and another created under that
+// name, the name leads elsewhere.
+TEST_F(NestedQueryOnBranchTest, DatabaseRecreatedUnderTheCallerIsRefused) {
+  ASSERT_TRUE(DBMS().Delete("db1").has_value());
+  ASSERT_TRUE(DBMS().New("db1").has_value());
+  ExpectNestedSetupThrows("Database 'db1' changed while the procedure ran.");
+  EXPECT_NE(Nested("CREATE (:FromModule)"), mgp_error::MGP_ERROR_NO_ERROR);
+}
 
 TEST_F(MultiTenantTest, RenameNonExistingDB) {
   auto interpreter1 = this->NewInterpreter();
@@ -850,6 +1002,43 @@ TEST_F(MultiTenantTest, InvalidDatabaseNames) {
   UseDatabase(interpreter, "valid_src", "Using valid_src");
   ASSERT_NO_THROW(
       RenameDatabase(interpreter, "valid_src", "valid_dst", "Successfully renamed database valid_src to valid_dst"));
+}
+
+// '@' is reserved for Bolt's db="<database>@<branch>" only while versioning is on.
+TEST_F(MultiTenantTest, DatabaseNameWithAtIsReservedWhenVersioningIsOn) {
+  min_mg.reset();
+  config.experimental_versioning = true;
+  min_mg.emplace(config);
+  auto interpreter = this->NewInterpreter();
+  const auto refused = [](const std::string &name) {
+    return ::testing::ThrowsMessage<memgraph::query::QueryException>(
+        "Database name '" + name + "' is invalid: '@' is reserved for <database>@<branch> addressing.");
+  };
+  EXPECT_THAT([&] { RunMtQuery(interpreter, "CREATE DATABASE `a@b`"); }, refused("a@b"));
+  RunMtQuery(interpreter, "CREATE DATABASE at_db", "Successfully created database at_db");
+  EXPECT_THAT([&] { RenameDatabase(interpreter, "at_db", "`x@y`"); }, refused("x@y"));
+  EXPECT_THROW(DBMS().Get("a@b"), memgraph::dbms::UnknownDatabaseException);
+  EXPECT_NO_THROW(DBMS().Get("at_db"));
+  EXPECT_FALSE(DBMS().New("a@b").has_value()) << "system replication creates through the same funnel";
+}
+
+// '@' names created with versioning off abort a start with it on, all of them named.
+TEST_F(MultiTenantTest, StartupFailsOnDatabaseNameWithAtWhenVersioningIsOn) {
+  GTEST_FLAG_SET(death_test_style, "threadsafe");
+  ASSERT_TRUE(DBMS().New("old_a").has_value());
+  ASSERT_TRUE(DBMS().New("old_x").has_value());
+  ASSERT_TRUE(DBMS().Rename("old_a", "a@b").has_value());
+  ASSERT_TRUE(DBMS().Rename("old_x", "x@y").has_value());
+  min_mg.reset();
+  config.experimental_versioning = true;
+
+  ASSERT_DEATH(
+      {
+        rlimit no_core{};
+        setrlimit(RLIMIT_CORE, &no_core);
+        memgraph::dbms::DbmsHandler handler{config};
+      },
+      "Database name\\(s\\) 'a@b', 'x@y' contain '@'");
 }
 
 TEST_F(MultiTenantTest, RenameDatabaseConcurrency) {

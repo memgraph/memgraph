@@ -81,39 +81,7 @@ struct ActiveIndices {
     return std::make_shared<ActiveIndices>(std::move(next));
   }
 
-  bool CheckIndicesAreReady(IndicesCollection const &required_indices) const {
-    // label
-    for ([[maybe_unused]] auto const &label : required_indices.label_) {
-      if (!label_->IndexReady(label)) return false;
-    }
-
-    // label + properties
-    for (auto const &[label, properties] : required_indices.label_properties_) {
-      if (!label_properties_->IndexReady(label, properties)) return false;
-    }
-
-    // edge type
-    for (auto const edge_type : required_indices.edge_type_) {
-      if (!edge_type_->IndexReady(edge_type)) return false;
-    }
-
-    // edge type + property
-    for (auto const &[edge_type, property] : required_indices.edge_type_properties_) {
-      if (!edge_type_properties_->IndexReady(edge_type, property)) return false;
-    }
-
-    // edge property
-    for (auto const property : required_indices.edge_property_) {
-      if (!edge_property_->IndexReady(property)) return false;
-    }
-
-    // vertex property
-    for (auto const property : required_indices.vertex_property_) {
-      if (!vertex_property_->IndexReady(property)) return false;
-    }
-
-    return true;
-  }
+  bool CheckIndicesAreReady(IndicesCollection const &required_indices) const;
 
   std::shared_ptr<LabelIndexActiveIndices> label_;
   std::shared_ptr<LabelPropertyIndexActiveIndices> label_properties_;

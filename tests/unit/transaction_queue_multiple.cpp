@@ -32,7 +32,6 @@ constexpr int NUM_INTERPRETERS = 4, INSERTIONS = 4000;
 Tests rely on the fact that interpreters are sequentially added to running_interpreters to get transaction_id of its
 corresponding interpreter.
 */
-template <typename StorageType>
 class TransactionQueueMultipleTest : public ::testing::Test {
  protected:
   std::filesystem::path data_directory{std::filesystem::temp_directory_path() /
@@ -93,23 +92,19 @@ class TransactionQueueMultipleTest : public ::testing::Test {
   }
 };
 
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
-TYPED_TEST_SUITE(TransactionQueueMultipleTest, StorageTypes);
-
 // Tests whether admin can see transaction of superadmin
-TYPED_TEST(TransactionQueueMultipleTest, TerminateTransaction) {
+TEST_F(TransactionQueueMultipleTest, TerminateTransaction) {
   std::vector<std::atomic<bool>> started(NUM_INTERPRETERS);
   for (int i = 0; i < NUM_INTERPRETERS; i++) {
     started[i].store(false, std::memory_order_release);
   }
   auto thread_func = [this, &started](int thread_index) {
     try {
-      this->running_interpreters[thread_index]->Interpret("BEGIN");
+      running_interpreters[thread_index]->Interpret("BEGIN");
       started[thread_index].store(true, std::memory_order_release);
       // add try-catch block
       for (int j = 0; j < INSERTIONS; ++j) {
-        this->running_interpreters[thread_index]->Interpret("CREATE (:Person {prop: " + std::to_string(thread_index) +
-                                                            "})");
+        running_interpreters[thread_index]->Interpret("CREATE (:Person {prop: " + std::to_string(thread_index) + "})");
       }
     } catch (memgraph::query::HintedAbortError &e) {
     }
@@ -127,7 +122,7 @@ TYPED_TEST(TransactionQueueMultipleTest, TerminateTransaction) {
       std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
 
-    auto show_stream = this->main_interpreter.Interpret("SHOW TRANSACTIONS");
+    auto show_stream = main_interpreter.Interpret("SHOW TRANSACTIONS");
     ASSERT_EQ(show_stream.GetResults().size(), NUM_INTERPRETERS + 1);
     // All transactions should be "running" at this point
     for (const auto &row : show_stream.GetResults()) {
@@ -140,15 +135,15 @@ TYPED_TEST(TransactionQueueMultipleTest, TerminateTransaction) {
     int index_to_terminate = distr(gen);
     // Kill random transaction
     std::string run_trans_id =
-        std::to_string(this->running_interpreters[index_to_terminate]->interpreter.GetTransactionId().value());
+        std::to_string(running_interpreters[index_to_terminate]->interpreter.GetTransactionId().value());
     std::string esc_run_trans_id = "'" + run_trans_id + "'";
-    auto terminate_stream = this->main_interpreter.Interpret("TERMINATE TRANSACTIONS " + esc_run_trans_id);
+    auto terminate_stream = main_interpreter.Interpret("TERMINATE TRANSACTIONS " + esc_run_trans_id);
     // check result of killing
     ASSERT_EQ(terminate_stream.GetResults().size(), 1U);
     EXPECT_EQ(terminate_stream.GetResults()[0][0].ValueString(), run_trans_id);
     ASSERT_TRUE(terminate_stream.GetResults()[0][1].ValueBool());  // that the transaction is actually killed
     // test here show transactions — the terminated transaction should NOT show as "terminating"
-    auto show_stream_after_kill = this->main_interpreter.Interpret("SHOW TRANSACTIONS");
+    auto show_stream_after_kill = main_interpreter.Interpret("SHOW TRANSACTIONS");
     // The terminated transaction is now hidden.
     ASSERT_EQ(show_stream_after_kill.GetResults().size(), NUM_INTERPRETERS);
     // Verify the remaining transactions are NOT "terminating"
@@ -162,16 +157,16 @@ TYPED_TEST(TransactionQueueMultipleTest, TerminateTransaction) {
     // test the state of the database
     for (int i = 0; i < NUM_INTERPRETERS; ++i) {
       if (i != index_to_terminate) {
-        this->running_interpreters[i]->Interpret("COMMIT");
+        running_interpreters[i]->Interpret("COMMIT");
       }
       std::string fetch_query = "MATCH (n:Person) WHERE n.prop=" + std::to_string(i) + " RETURN n";
-      auto results_stream = this->main_interpreter.Interpret(fetch_query);
+      auto results_stream = main_interpreter.Interpret(fetch_query);
       if (i == index_to_terminate) {
         ASSERT_EQ(results_stream.GetResults().size(), 0);
       } else {
         ASSERT_EQ(results_stream.GetResults().size(), INSERTIONS);
       }
     }
-    this->main_interpreter.Interpret("MATCH (n) DETACH DELETE n");
+    main_interpreter.Interpret("MATCH (n) DETACH DELETE n");
   }
 }

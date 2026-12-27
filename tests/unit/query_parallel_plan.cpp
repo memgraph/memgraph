@@ -96,15 +96,10 @@ auto CheckPlan(memgraph::query::CypherQuery *query, AstStorage &storage, TChecke
   CheckPlan(planner.plan(), symbol_table, checker...);
 }
 
-template <class T>
 class TestPlanner : public ::testing::Test {
  public:
   AstStorage storage;
 };
-
-using PlannerTypes = ::testing::Types<Planner>;
-
-TYPED_TEST_SUITE(TestPlanner, PlannerTypes);
 
 namespace {
 struct LicenseWrapper {
@@ -122,14 +117,14 @@ void DeleteListContent(std::list<BaseOpChecker *> *list) {
 }
 }  // namespace
 
-TYPED_TEST(TestPlanner, ParallelExecutionAggregation) {
+TEST_F(TestPlanner, ParallelExecutionAggregation) {
   LicenseWrapper license_wrapper;
   // Test USING PARALLEL EXECUTION MATCH (n) RETURN count(*)
   FakeDbAccessor dba;
   auto count_agg = COUNT(nullptr, false);
   auto *query = PARALLEL_QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), RETURN(NEXPR("count", count_agg))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   CheckPlan(planner.plan(),
             symbol_table,
@@ -141,7 +136,7 @@ TYPED_TEST(TestPlanner, ParallelExecutionAggregation) {
             ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, CountWithFilter) {
+TEST_F(TestPlanner, CountWithFilter) {
   LicenseWrapper license_wrapper;
   // Test MATCH (n) WHERE n.p < 100 RETURN count(n)
   FakeDbAccessor dba;
@@ -151,7 +146,7 @@ TYPED_TEST(TestPlanner, CountWithFilter) {
                                             WHERE(LESS(PROPERTY_LOOKUP(dba, "n", prop_p), LITERAL(100))),
                                             RETURN(NEXPR("count", count_agg))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   CheckPlan(planner.plan(),
             symbol_table,
@@ -164,7 +159,7 @@ TYPED_TEST(TestPlanner, CountWithFilter) {
             ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, AvgWithAlias) {
+TEST_F(TestPlanner, AvgWithAlias) {
   LicenseWrapper license_wrapper;
   // Test MATCH (n) WITH n AS m RETURN avg(m.p)
   FakeDbAccessor dba;
@@ -173,7 +168,7 @@ TYPED_TEST(TestPlanner, AvgWithAlias) {
   auto *query =
       PARALLEL_QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), WITH(IDENT("n"), AS("m")), RETURN(NEXPR("avg", avg_agg))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   CheckPlan(planner.plan(),
             symbol_table,
@@ -186,7 +181,7 @@ TYPED_TEST(TestPlanner, AvgWithAlias) {
             ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, AvgCountFilter) {
+TEST_F(TestPlanner, AvgCountFilter) {
   LicenseWrapper license_wrapper;
   // Test MATCH (n) WHERE n.p < 100 RETURN avg(n.p), count(n)
   FakeDbAccessor dba;
@@ -197,7 +192,7 @@ TYPED_TEST(TestPlanner, AvgCountFilter) {
                                             WHERE(LESS(PROPERTY_LOOKUP(dba, "n", prop_p), LITERAL(100))),
                                             RETURN(NEXPR("avg", avg_agg), NEXPR("count", count_agg))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   CheckPlan(planner.plan(),
             symbol_table,
@@ -210,7 +205,7 @@ TYPED_TEST(TestPlanner, AvgCountFilter) {
             ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, MinMaxWithMatch) {
+TEST_F(TestPlanner, MinMaxWithMatch) {
   LicenseWrapper license_wrapper;
   // Test MATCH (n) WITH min(n.p) AS minp MATCH (m) RETURN max(m.p)
   FakeDbAccessor dba;
@@ -222,7 +217,7 @@ TYPED_TEST(TestPlanner, MinMaxWithMatch) {
                                             MATCH(PATTERN(NODE("m"))),
                                             RETURN(NEXPR("maxp", max_agg))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   CheckPlan(planner.plan(),
             symbol_table,
@@ -240,7 +235,7 @@ TYPED_TEST(TestPlanner, MinMaxWithMatch) {
             ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, MultiMatchCount) {
+TEST_F(TestPlanner, MultiMatchCount) {
   LicenseWrapper license_wrapper;
   // Test MATCH (n) MATCH (m) RETURN count(m)
   FakeDbAccessor dba;
@@ -248,7 +243,7 @@ TYPED_TEST(TestPlanner, MultiMatchCount) {
   auto *query = PARALLEL_QUERY(
       SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), MATCH(PATTERN(NODE("m"))), RETURN(NEXPR("count", count_agg))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   std::list<BaseOpChecker *> left_cartesian_ops{
       new ExpectScanParallel(), new ExpectParallelMerge(), new ExpectScanChunk()};
@@ -264,7 +259,7 @@ TYPED_TEST(TestPlanner, MultiMatchCount) {
   DeleteListContent(&right_cartesian_ops);
 }
 
-TYPED_TEST(TestPlanner, MultiMatchCreateCount) {
+TEST_F(TestPlanner, MultiMatchCreateCount) {
   LicenseWrapper license_wrapper;
   // Test MATCH (b), (t) CREATE () RETURN count(*)
   // Write operators should inhibit parallelization even with Cartesian joins
@@ -273,7 +268,7 @@ TYPED_TEST(TestPlanner, MultiMatchCreateCount) {
   auto *query = PARALLEL_QUERY(SINGLE_QUERY(
       MATCH(PATTERN(NODE("b")), PATTERN(NODE("t"))), CREATE(PATTERN(NODE("x"))), RETURN(NEXPR("count", count_agg))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   // Expect serial plan because CREATE inhibits parallelization
   // The path from Aggregate through CreateNode to Cartesian to ScanAll is NOT read-only
@@ -291,7 +286,7 @@ TYPED_TEST(TestPlanner, MultiMatchCreateCount) {
   DeleteListContent(&right_cartesian_ops);
 }
 
-TYPED_TEST(TestPlanner, MultiAgg) {
+TEST_F(TestPlanner, MultiAgg) {
   LicenseWrapper license_wrapper;
   // Test MATCH (n) RETURN min(n.p), max(n.p), count(n.p)
   FakeDbAccessor dba;
@@ -302,7 +297,7 @@ TYPED_TEST(TestPlanner, MultiAgg) {
   auto *query = PARALLEL_QUERY(SINGLE_QUERY(
       MATCH(PATTERN(NODE("n"))), RETURN(NEXPR("min", min_agg), NEXPR("max", max_agg), NEXPR("count", count_agg))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   // The pass sits with the aggregations inside the parallel region. Each thread builds its own
   // cursor chain, so the pass each one runs is its own.
@@ -317,7 +312,7 @@ TYPED_TEST(TestPlanner, MultiAgg) {
             ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, BranchedSubqueries) {
+TEST_F(TestPlanner, BranchedSubqueries) {
   LicenseWrapper license_wrapper;
   // Test MATCH (n) CALL { MATCH (m) RETURN min(m.p) AS minp } WITH n, minp CALL { MATCH (m) RETURN max(m.p) AS maxp }
   // RETURN *
@@ -334,7 +329,7 @@ TYPED_TEST(TestPlanner, BranchedSubqueries) {
                                   RETURN("*")));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   std::list<BaseOpChecker *> subquery1_plan{new ExpectScanParallel(),
                                             new ExpectParallelMerge(),
@@ -361,7 +356,7 @@ TYPED_TEST(TestPlanner, BranchedSubqueries) {
   DeleteListContent(&subquery2_plan);
 }
 
-TYPED_TEST(TestPlanner, NesetedSubqueries) {
+TEST_F(TestPlanner, NesetedSubqueries) {
   LicenseWrapper license_wrapper;
   // Test MATCH (n) CALL { MATCH (m) RETURN count(*) AS c } RETURN count(*)
   FakeDbAccessor dba;
@@ -374,7 +369,7 @@ TYPED_TEST(TestPlanner, NesetedSubqueries) {
                                   RETURN(count_n, AS("cn"))));
 
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   // Parallelize only the subquery (nested aggregation cannot be parallelized)
   std::list<BaseOpChecker *> subquery_plan{new ExpectScanParallel(),
@@ -393,7 +388,7 @@ TYPED_TEST(TestPlanner, NesetedSubqueries) {
   DeleteListContent(&subquery_plan);
 }
 
-TYPED_TEST(TestPlanner, MatchSetCount) {
+TEST_F(TestPlanner, MatchSetCount) {
   LicenseWrapper license_wrapper;
   // Test MATCH(n) SET n:A RETURN COUNT(n);
   FakeDbAccessor dba;
@@ -403,7 +398,7 @@ TYPED_TEST(TestPlanner, MatchSetCount) {
       PARALLEL_QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), SET("n", {"A"}), RETURN(NEXPR("count", count_agg))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
   auto acc = ExpectAccumulate({symbol_table.at(*n)});
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   // Expect serial plan because SET inhibits parallelization (path not read-only)
   CheckPlan(planner.plan(),
@@ -415,7 +410,7 @@ TYPED_TEST(TestPlanner, MatchSetCount) {
             ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, MatchSetWithMatchCount) {
+TEST_F(TestPlanner, MatchSetWithMatchCount) {
   LicenseWrapper license_wrapper;
   // Test MATCH(n) SET n:A WITH n MATCH(m) RETURN COUNT(*);
   FakeDbAccessor dba;
@@ -428,7 +423,7 @@ TYPED_TEST(TestPlanner, MatchSetWithMatchCount) {
                                             RETURN(NEXPR("count", count_agg))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
   auto acc = ExpectAccumulate({symbol_table.at(*n)});
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   CheckPlan(planner.plan(),
             symbol_table,
@@ -444,7 +439,7 @@ TYPED_TEST(TestPlanner, MatchSetWithMatchCount) {
             ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, ParallelExecutionIndexScan) {
+TEST_F(TestPlanner, ParallelExecutionIndexScan) {
   LicenseWrapper license_wrapper;
   // Test MATCH(n:Label)-[e:E]->() WHERE n.prop = 42 AND e.prop = true RETURN count(*);
   FakeDbAccessor dba;
@@ -466,7 +461,7 @@ TYPED_TEST(TestPlanner, ParallelExecutionIndexScan) {
 
   // No index
   {
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     CheckPlan(planner.plan(),
               symbol_table,
               ExpectScanParallel(),
@@ -483,7 +478,7 @@ TYPED_TEST(TestPlanner, ParallelExecutionIndexScan) {
   // Label index
   {
     dba.SetIndexCount(label, 1000);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     CheckPlan(planner.plan(),
               symbol_table,
               ExpectScanParallelByLabel(),
@@ -500,7 +495,7 @@ TYPED_TEST(TestPlanner, ParallelExecutionIndexScan) {
   // LabelProperty index (loses the node filter)
   {
     dba.SetIndexCount(label, node_property.second, 1000);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     CheckPlan(planner.plan(),
               symbol_table,
               ExpectScanParallelByLabelProperties(),
@@ -514,7 +509,7 @@ TYPED_TEST(TestPlanner, ParallelExecutionIndexScan) {
   }
 }
 
-TYPED_TEST(TestPlanner, ParallelExecutionEdgeIndexScan) {
+TEST_F(TestPlanner, ParallelExecutionEdgeIndexScan) {
   LicenseWrapper license_wrapper;
   // Test MATCH(n:Label)-[e:E]->() WHERE n.prop = 42 AND e.prop = true RETURN count(*);
   FakeDbAccessor dba;
@@ -532,7 +527,7 @@ TYPED_TEST(TestPlanner, ParallelExecutionEdgeIndexScan) {
 
   // No index
   {
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     CheckPlan(planner.plan(),
               symbol_table,
               ExpectScanParallel(),
@@ -548,7 +543,7 @@ TYPED_TEST(TestPlanner, ParallelExecutionEdgeIndexScan) {
   // EdgeType index (loses expand)
   {
     dba.SetIndexCount(edge_type, 1000);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     CheckPlan(planner.plan(),
               symbol_table,
               ExpectScanParallelByEdgeType(),
@@ -563,7 +558,7 @@ TYPED_TEST(TestPlanner, ParallelExecutionEdgeIndexScan) {
   // EdgeTypeProperty index with value filter (loses expand + the edge filter)
   {
     dba.SetIndexCount(edge_type, edge_property.second, 1000);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     CheckPlan(planner.plan(),
               symbol_table,
               ExpectScanParallelByEdgeTypeProperty(),
@@ -579,7 +574,7 @@ TYPED_TEST(TestPlanner, ParallelExecutionEdgeIndexScan) {
 // ORDER BY PARALLEL TESTS
 // ============================================================================
 
-TYPED_TEST(TestPlanner, ParallelExecutionOrderBy) {
+TEST_F(TestPlanner, ParallelExecutionOrderBy) {
   LicenseWrapper license_wrapper;
   // Test USING PARALLEL EXECUTION MATCH (n) RETURN n ORDER BY n.prop
   FakeDbAccessor dba;
@@ -588,7 +583,7 @@ TYPED_TEST(TestPlanner, ParallelExecutionOrderBy) {
   auto ret = RETURN(as_n, ORDER_BY(PROPERTY_LOOKUP(dba, "n", prop_p)));
   auto *query = PARALLEL_QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), ret));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   CheckPlan(planner.plan(),
             symbol_table,
@@ -600,7 +595,7 @@ TYPED_TEST(TestPlanner, ParallelExecutionOrderBy) {
             ExpectOrderByParallel());
 }
 
-TYPED_TEST(TestPlanner, ParallelExecutionOrderByWithFilter) {
+TEST_F(TestPlanner, ParallelExecutionOrderByWithFilter) {
   LicenseWrapper license_wrapper;
   // Test USING PARALLEL EXECUTION MATCH (n) WHERE n.p < 100 RETURN n ORDER BY n.p
   FakeDbAccessor dba;
@@ -610,7 +605,7 @@ TYPED_TEST(TestPlanner, ParallelExecutionOrderByWithFilter) {
   auto *query = PARALLEL_QUERY(
       SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), WHERE(LESS(PROPERTY_LOOKUP(dba, "n", prop_p), LITERAL(100))), ret));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   CheckPlan(planner.plan(),
             symbol_table,
@@ -623,7 +618,7 @@ TYPED_TEST(TestPlanner, ParallelExecutionOrderByWithFilter) {
             ExpectOrderByParallel());
 }
 
-TYPED_TEST(TestPlanner, ParallelExecutionOrderByMultipleProperties) {
+TEST_F(TestPlanner, ParallelExecutionOrderByMultipleProperties) {
   LicenseWrapper license_wrapper;
   // Test USING PARALLEL EXECUTION MATCH (n) RETURN n ORDER BY n.a, n.b DESC
   FakeDbAccessor dba;
@@ -633,7 +628,7 @@ TYPED_TEST(TestPlanner, ParallelExecutionOrderByMultipleProperties) {
   auto ret = RETURN(as_n, ORDER_BY(PROPERTY_LOOKUP(dba, "n", prop_a), PROPERTY_LOOKUP(dba, "n", prop_b)));
   auto *query = PARALLEL_QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), ret));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   CheckPlan(planner.plan(),
             symbol_table,
@@ -649,7 +644,7 @@ TYPED_TEST(TestPlanner, ParallelExecutionOrderByMultipleProperties) {
 // COMBINED AGGREGATION + ORDER BY PARALLEL TESTS
 // ============================================================================
 
-TYPED_TEST(TestPlanner, ParallelExecutionAggregationWithOrderBy) {
+TEST_F(TestPlanner, ParallelExecutionAggregationWithOrderBy) {
   LicenseWrapper license_wrapper;
   // Test USING PARALLEL EXECUTION MATCH (n) RETURN count(n) AS c ORDER BY c
   FakeDbAccessor dba;
@@ -657,7 +652,7 @@ TYPED_TEST(TestPlanner, ParallelExecutionAggregationWithOrderBy) {
   auto ret = RETURN(NEXPR("c", count_agg), ORDER_BY(IDENT("c")));
   auto *query = PARALLEL_QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), ret));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   // Aggregation gets parallelized, then ORDER BY follows (serial since only one row after aggregation)
   CheckPlan(planner.plan(),
@@ -671,7 +666,7 @@ TYPED_TEST(TestPlanner, ParallelExecutionAggregationWithOrderBy) {
             ExpectOrderBy());
 }
 
-TYPED_TEST(TestPlanner, ParallelExecutionAggregationGroupByWithOrderBy) {
+TEST_F(TestPlanner, ParallelExecutionAggregationGroupByWithOrderBy) {
   LicenseWrapper license_wrapper;
   // Test USING PARALLEL EXECUTION MATCH (n) RETURN n.type AS type, count(n) AS c ORDER BY c
   FakeDbAccessor dba;
@@ -681,7 +676,7 @@ TYPED_TEST(TestPlanner, ParallelExecutionAggregationGroupByWithOrderBy) {
   auto ret = RETURN(NEXPR("type", n_type), NEXPR("c", count_agg), ORDER_BY(IDENT("c")));
   auto *query = PARALLEL_QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), ret));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   auto aggr = ExpectAggregate({count_agg}, {n_type});
 
   // GROUP BY with aggregation, then ORDER BY on aggregated result
@@ -697,7 +692,7 @@ TYPED_TEST(TestPlanner, ParallelExecutionAggregationGroupByWithOrderBy) {
             ExpectOrderBy());
 }
 
-TYPED_TEST(TestPlanner, ParallelExecutionMinMaxWithOrderBy) {
+TEST_F(TestPlanner, ParallelExecutionMinMaxWithOrderBy) {
   LicenseWrapper license_wrapper;
   // Test USING PARALLEL EXECUTION MATCH (n) RETURN min(n.p) AS minp, max(n.p) AS maxp ORDER BY minp
   FakeDbAccessor dba;
@@ -707,7 +702,7 @@ TYPED_TEST(TestPlanner, ParallelExecutionMinMaxWithOrderBy) {
   auto ret = RETURN(NEXPR("minp", min_agg), NEXPR("maxp", max_agg), ORDER_BY(IDENT("minp")));
   auto *query = PARALLEL_QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), ret));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   CheckPlan(planner.plan(),
             symbol_table,
@@ -721,7 +716,7 @@ TYPED_TEST(TestPlanner, ParallelExecutionMinMaxWithOrderBy) {
             ExpectOrderBy());
 }
 
-TYPED_TEST(TestPlanner, ParallelExecutionSumGroupByWithOrderBy) {
+TEST_F(TestPlanner, ParallelExecutionSumGroupByWithOrderBy) {
   LicenseWrapper license_wrapper;
   // Test USING PARALLEL EXECUTION MATCH (n) RETURN n.category AS cat, sum(n.value) AS total ORDER BY total DESC
   FakeDbAccessor dba;
@@ -732,8 +727,11 @@ TYPED_TEST(TestPlanner, ParallelExecutionSumGroupByWithOrderBy) {
   auto ret = RETURN(NEXPR("cat", n_cat), NEXPR("total", sum_agg), ORDER_BY(IDENT("total")));
   auto *query = PARALLEL_QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), ret));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
-  auto aggr = ExpectAggregate({sum_agg}, {n_cat});
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
+  // Both properties of the record ride one read, so the grouping key reads that slot. This says
+  // what kind of expression the key is rather than which one.
+  auto reads_the_pass = IDENT("read_by_the_pass");
+  auto aggr = ExpectAggregate({sum_agg}, {reads_the_pass});
 
   // SUM with GROUP BY - aggregation is parallelized
   // ORDER BY on aggregate result is NOT parallelized (sort symbol not from scan)
@@ -742,13 +740,14 @@ TYPED_TEST(TestPlanner, ParallelExecutionSumGroupByWithOrderBy) {
             ExpectScanParallel(),
             ExpectParallelMerge(),
             ExpectScanChunk(),
+            ExpectPrefetchProperties("n", 2),
             aggr,
             ExpectAggregateParallel(),
             ExpectProduce(),
             ExpectOrderBy());
 }
 
-TYPED_TEST(TestPlanner, ParallelExecutionAvgGroupByWithOrderByAndLimit) {
+TEST_F(TestPlanner, ParallelExecutionAvgGroupByWithOrderByAndLimit) {
   LicenseWrapper license_wrapper;
   // Test USING PARALLEL EXECUTION MATCH (n) RETURN n.type AS t, avg(n.score) AS avg_score ORDER BY avg_score LIMIT 10
   FakeDbAccessor dba;
@@ -759,8 +758,11 @@ TYPED_TEST(TestPlanner, ParallelExecutionAvgGroupByWithOrderByAndLimit) {
   auto ret = RETURN(NEXPR("t", n_type), NEXPR("avg_score", avg_agg), ORDER_BY(IDENT("avg_score")), LIMIT(LITERAL(10)));
   auto *query = PARALLEL_QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), ret));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
-  auto aggr = ExpectAggregate({avg_agg}, {n_type});
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
+  // Both properties of the record ride one read, so the grouping key reads that slot. This says
+  // what kind of expression the key is rather than which one.
+  auto reads_the_pass = IDENT("read_by_the_pass");
+  auto aggr = ExpectAggregate({avg_agg}, {reads_the_pass});
 
   // AVG with GROUP BY - aggregation is parallelized
   // ORDER BY on aggregate result is NOT parallelized (sort symbol not from scan)
@@ -769,6 +771,7 @@ TYPED_TEST(TestPlanner, ParallelExecutionAvgGroupByWithOrderByAndLimit) {
             ExpectScanParallel(),
             ExpectParallelMerge(),
             ExpectScanChunk(),
+            ExpectPrefetchProperties("n", 2),
             aggr,
             ExpectAggregateParallel(),
             ExpectProduce(),
@@ -776,7 +779,7 @@ TYPED_TEST(TestPlanner, ParallelExecutionAvgGroupByWithOrderByAndLimit) {
             ExpectLimit());
 }
 
-TYPED_TEST(TestPlanner, ParallelExecutionGroupByWithOrderByOnGroupKey) {
+TEST_F(TestPlanner, ParallelExecutionGroupByWithOrderByOnGroupKey) {
   LicenseWrapper license_wrapper;
   // Test USING PARALLEL EXECUTION MATCH (n) RETURN n.type AS t, count(n) AS c ORDER BY t
   // Here ORDER BY is on the group key (n.type), which comes from the scan
@@ -787,7 +790,7 @@ TYPED_TEST(TestPlanner, ParallelExecutionGroupByWithOrderByOnGroupKey) {
   auto ret = RETURN(NEXPR("t", n_type), NEXPR("c", count_agg), ORDER_BY(IDENT("t")));
   auto *query = PARALLEL_QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), ret));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   auto aggr = ExpectAggregate({count_agg}, {n_type});
 
   // COUNT with GROUP BY - aggregation is parallelized
@@ -804,7 +807,7 @@ TYPED_TEST(TestPlanner, ParallelExecutionGroupByWithOrderByOnGroupKey) {
             ExpectOrderBy());
 }
 
-TYPED_TEST(TestPlanner, ParallelExecutionOrderByWithSkipLimit) {
+TEST_F(TestPlanner, ParallelExecutionOrderByWithSkipLimit) {
   LicenseWrapper license_wrapper;
   // Test USING PARALLEL EXECUTION MATCH (n) RETURN n ORDER BY n.p SKIP 5 LIMIT 10
   FakeDbAccessor dba;
@@ -813,7 +816,7 @@ TYPED_TEST(TestPlanner, ParallelExecutionOrderByWithSkipLimit) {
   auto ret = RETURN(as_n, ORDER_BY(PROPERTY_LOOKUP(dba, "n", prop_p)), SKIP(LITERAL(5)), LIMIT(LITERAL(10)));
   auto *query = PARALLEL_QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), ret));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   CheckPlan(planner.plan(),
             symbol_table,
@@ -827,7 +830,7 @@ TYPED_TEST(TestPlanner, ParallelExecutionOrderByWithSkipLimit) {
             ExpectLimit());
 }
 
-TYPED_TEST(TestPlanner, ParallelExecutionOrderByWithDeferredProjection) {
+TEST_F(TestPlanner, ParallelExecutionOrderByWithDeferredProjection) {
   LicenseWrapper license_wrapper;
   // Test USING PARALLEL EXECUTION MATCH (n) RETURN n.a AS a ORDER BY n.b LIMIT 10
   // With the projection deferred past the limit, OrderByParallel merges branches whose OrderBy
@@ -838,7 +841,7 @@ TYPED_TEST(TestPlanner, ParallelExecutionOrderByWithDeferredProjection) {
   auto ret = RETURN(PROPERTY_LOOKUP(dba, "n", a), AS("a"), ORDER_BY(PROPERTY_LOOKUP(dba, "n", b)), LIMIT(LITERAL(10)));
   auto *query = PARALLEL_QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), ret));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   CheckPlan(planner.plan(),
             symbol_table,
@@ -851,7 +854,7 @@ TYPED_TEST(TestPlanner, ParallelExecutionOrderByWithDeferredProjection) {
             ExpectProduce());
 }
 
-TYPED_TEST(TestPlanner, ParallelExecutionOrderByInSubquery) {
+TEST_F(TestPlanner, ParallelExecutionOrderByInSubquery) {
   LicenseWrapper license_wrapper;
   // Test MATCH (n) CALL { MATCH (m) RETURN m ORDER BY m.p } RETURN n, m
   // Only subquery should be parallelized
@@ -862,7 +865,7 @@ TYPED_TEST(TestPlanner, ParallelExecutionOrderByInSubquery) {
   auto *subquery = SINGLE_QUERY(MATCH(PATTERN(NODE("m"))), subquery_ret);
   auto *query = PARALLEL_QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), CALL_SUBQUERY(subquery), RETURN("n", "m")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   std::list<BaseOpChecker *> subquery_plan{new ExpectScanParallel(),
                                            new ExpectParallelMerge(),
@@ -875,7 +878,7 @@ TYPED_TEST(TestPlanner, ParallelExecutionOrderByInSubquery) {
   DeleteListContent(&subquery_plan);
 }
 
-TYPED_TEST(TestPlanner, ParallelExecutionAggregationAndOrderByInSubquery) {
+TEST_F(TestPlanner, ParallelExecutionAggregationAndOrderByInSubquery) {
   LicenseWrapper license_wrapper;
   // Test MATCH (n) CALL { MATCH (m) RETURN m.type AS t, count(*) AS c ORDER BY c } RETURN *
   FakeDbAccessor dba;
@@ -886,7 +889,7 @@ TYPED_TEST(TestPlanner, ParallelExecutionAggregationAndOrderByInSubquery) {
   auto *subquery = SINGLE_QUERY(MATCH(PATTERN(NODE("m"))), subquery_ret);
   auto *query = PARALLEL_QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), CALL_SUBQUERY(subquery), RETURN("n", "t", "c")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   // Subquery has aggregation (parallelized) and ORDER BY on aggregate result (not parallelized)
   std::list<BaseOpChecker *> subquery_plan{new ExpectScanParallel(),
@@ -901,7 +904,7 @@ TYPED_TEST(TestPlanner, ParallelExecutionAggregationAndOrderByInSubquery) {
   DeleteListContent(&subquery_plan);
 }
 
-TYPED_TEST(TestPlanner, ParallelExecutionOrderByAfterWrite) {
+TEST_F(TestPlanner, ParallelExecutionOrderByAfterWrite) {
   LicenseWrapper license_wrapper;
   // Test USING PARALLEL EXECUTION MATCH (n) SET n:A WITH n RETURN n ORDER BY n.p
   FakeDbAccessor dba;
@@ -912,7 +915,7 @@ TYPED_TEST(TestPlanner, ParallelExecutionOrderByAfterWrite) {
   auto *query = PARALLEL_QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"))), SET("n", {"A"}), WITH(ident_n, AS("n")), ret));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
   auto acc = ExpectAccumulate({symbol_table.at(*ident_n)});
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   // Write operation inhibits parallelization for the scan
   // ORDER BY is also NOT parallelized because the data flow is serial after Accumulate
@@ -926,7 +929,7 @@ TYPED_TEST(TestPlanner, ParallelExecutionOrderByAfterWrite) {
             ExpectOrderBy());
 }
 
-TYPED_TEST(TestPlanner, ConditionalBranchScanStaysSerial) {
+TEST_F(TestPlanner, ConditionalBranchScanStaysSerial) {
   LicenseWrapper license_wrapper;
   // USING PARALLEL EXECUTION MATCH (n) CALL (n) { WHEN true THEN MATCH (m) RETURN count(m) AS c ELSE RETURN 0 AS c }
   // RETURN n, c - a branch is reset per row and shares the caller's frame, so its scan stays serial.
@@ -937,7 +940,7 @@ TYPED_TEST(TestPlanner, ConditionalBranchScanStaysSerial) {
   auto *query = PARALLEL_QUERY(SINGLE_QUERY(
       MATCH(PATTERN(NODE("n"))), CALL_SUBQUERY_SCOPED(branches, std::vector<std::string>{"n"}), RETURN("n", "c")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   // Every operator below the CALL's Apply, through every branch.
   Apply *apply = nullptr;
@@ -960,7 +963,7 @@ std::vector<std::string> MainChain(LogicalOperator *root) {
   return names;
 }
 
-TYPED_TEST(TestPlanner, ConditionalBranchAggregateKeepsOuterScanSerial) {
+TEST_F(TestPlanner, ConditionalBranchAggregateKeepsOuterScanSerial) {
   LicenseWrapper license_wrapper;
   // USING PARALLEL EXECUTION MATCH (n) CALL (n) { WHEN true THEN <branch> ELSE RETURN 0 AS c } RETURN count(*) AS cn
   auto outer_chain = [this](SingleQuery *branch) {
@@ -970,7 +973,7 @@ TYPED_TEST(TestPlanner, ConditionalBranchAggregateKeepsOuterScanSerial) {
                                               CALL_SUBQUERY_SCOPED(branches, std::vector<std::string>{"n"}),
                                               RETURN(COUNT(nullptr, false), AS("cn"))));
     auto symbol_table = memgraph::query::MakeSymbolTable(query);
-    auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
     return MainChain(&planner.plan());
   };
   // RETURN 1 AS c: nothing in the branch conflicts.
@@ -1057,7 +1060,7 @@ TEST_F(ParallelConditionalOnMainChain, ConflictInABranchOrAFoldKeepsTheScanSeria
 // scan to parallelise has to be told that, because an operator it cannot read traces the
 // aggregation's symbols back to every symbol in scope below: after a clause that projects, that
 // includes what the earlier clause bound, and then no single scan binds them all.
-TYPED_TEST(TestPlanner, ParallelExecutionTracesAnAggregationPastAPass) {
+TEST_F(TestPlanner, ParallelExecutionTracesAnAggregationPastAPass) {
   LicenseWrapper license_wrapper;
   PrefetchPropertiesFlagGuard guard{true};
   // Test USING PARALLEL EXECUTION MATCH (a) WITH a MATCH (n) RETURN min(n.x), max(n.x)
@@ -1070,7 +1073,7 @@ TYPED_TEST(TestPlanner, ParallelExecutionTracesAnAggregationPastAPass) {
                                             MATCH(PATTERN(NODE("n"))),
                                             RETURN(NEXPR("minx", min_agg), NEXPR("maxx", max_agg))));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<TypeParam>(&dba, this->storage, symbol_table, query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
   // Each worker drives the chunked scan, so which symbol that scan binds says what was
   // parallelised: the match the aggregation reads, rather than the one row the clause before it

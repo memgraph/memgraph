@@ -28,6 +28,7 @@ find_package(antlr4-runtime REQUIRED)
 find_package(cppitertools REQUIRED)
 find_package(range-v3 REQUIRED)
 find_package(simdjson REQUIRED)
+find_package(uni-algo REQUIRED)
 
 find_program(ANTLR4_EXECUTABLE antlr4 REQUIRED)
 if(NOT ANTLR4_EXECUTABLE)
@@ -305,7 +306,12 @@ target_link_libraries(mg-query
     mg-cpp-api
     ctre::ctre
     simdjson::simdjson
+    uni-algo::uni-algo
 )
+
+if (MG_ENTERPRISE)
+    target_link_libraries(mg-query PUBLIC mg::versioning)
+endif()
 
 # Generate Antlr openCypher parser
 set(opencypher_frontend ${CMAKE_CURRENT_SOURCE_DIR}/frontend/opencypher)

@@ -24,19 +24,15 @@
 
 #include "test_utils.hpp"
 
-template <typename StorageType>
 class CypherType : public testing::Test {
  public:
   memgraph::storage::Config config = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
-  std::unique_ptr<memgraph::storage::Storage> db{new StorageType(config)};
+  std::unique_ptr<memgraph::storage::Storage> db{new memgraph::storage::InMemoryStorage(config)};
 
   void TearDown() override {}
 };
 
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
-TYPED_TEST_SUITE(CypherType, StorageTypes);
-
-TYPED_TEST(CypherType, PresentableNameSimpleTypes) {
+TEST_F(CypherType, PresentableNameSimpleTypes) {
   EXPECT_EQ(EXPECT_MGP_NO_ERROR(mgp_type *, mgp_type_any)->impl->GetPresentableName(), "ANY");
   EXPECT_EQ(EXPECT_MGP_NO_ERROR(mgp_type *, mgp_type_bool)->impl->GetPresentableName(), "BOOLEAN");
   EXPECT_EQ(EXPECT_MGP_NO_ERROR(mgp_type *, mgp_type_string)->impl->GetPresentableName(), "STRING");
@@ -57,7 +53,7 @@ TYPED_TEST(CypherType, PresentableNameSimpleTypes) {
   EXPECT_EQ(EXPECT_MGP_NO_ERROR(mgp_type *, mgp_type_enum)->impl->GetPresentableName(), "ENUM");
 }
 
-TYPED_TEST(CypherType, PresentableNameCompositeTypes) {
+TEST_F(CypherType, PresentableNameCompositeTypes) {
   mgp_type *any_type = EXPECT_MGP_NO_ERROR(mgp_type *, mgp_type_any);
   {
     auto *nullable_any = EXPECT_MGP_NO_ERROR(mgp_type *, mgp_type_nullable, any_type);
@@ -114,7 +110,7 @@ TYPED_TEST(CypherType, PresentableNameCompositeTypes) {
   }
 }
 
-TYPED_TEST(CypherType, NullSatisfiesType) {
+TEST_F(CypherType, NullSatisfiesType) {
   mgp_memory memory{memgraph::utils::NewDeleteResource()};
   {
     auto *mgp_null = EXPECT_MGP_NO_ERROR(mgp_value *, mgp_value_make_null, &memory);
@@ -173,7 +169,7 @@ static void CheckNotSatisfiesTypesAndListAndNullable(const mgp_value *mgp_val, c
   }
 }
 
-TYPED_TEST(CypherType, BoolSatisfiesType) {
+TEST_F(CypherType, BoolSatisfiesType) {
   mgp_memory memory{memgraph::utils::NewDeleteResource()};
   auto *mgp_bool = EXPECT_MGP_NO_ERROR(mgp_value *, mgp_value_make_bool, 1, &memory);
   const memgraph::query::TypedValue tv_bool(true);
@@ -194,7 +190,7 @@ TYPED_TEST(CypherType, BoolSatisfiesType) {
   mgp_value_destroy(mgp_bool);
 }
 
-TYPED_TEST(CypherType, IntSatisfiesType) {
+TEST_F(CypherType, IntSatisfiesType) {
   mgp_memory memory{memgraph::utils::NewDeleteResource()};
   auto *mgp_int = EXPECT_MGP_NO_ERROR(mgp_value *, mgp_value_make_int, 42, &memory);
   const memgraph::query::TypedValue tv_int(42);
@@ -215,7 +211,7 @@ TYPED_TEST(CypherType, IntSatisfiesType) {
   mgp_value_destroy(mgp_int);
 }
 
-TYPED_TEST(CypherType, DoubleSatisfiesType) {
+TEST_F(CypherType, DoubleSatisfiesType) {
   mgp_memory memory{memgraph::utils::NewDeleteResource()};
   auto *mgp_double = EXPECT_MGP_NO_ERROR(mgp_value *, mgp_value_make_double, 42, &memory);
   const memgraph::query::TypedValue tv_double(42.0);
@@ -236,7 +232,7 @@ TYPED_TEST(CypherType, DoubleSatisfiesType) {
   mgp_value_destroy(mgp_double);
 }
 
-TYPED_TEST(CypherType, StringSatisfiesType) {
+TEST_F(CypherType, StringSatisfiesType) {
   mgp_memory memory{memgraph::utils::NewDeleteResource()};
   auto *mgp_string = EXPECT_MGP_NO_ERROR(mgp_value *, mgp_value_make_string, "text", &memory);
   const memgraph::query::TypedValue tv_string("text");
@@ -257,7 +253,7 @@ TYPED_TEST(CypherType, StringSatisfiesType) {
   mgp_value_destroy(mgp_string);
 }
 
-TYPED_TEST(CypherType, MapSatisfiesType) {
+TEST_F(CypherType, MapSatisfiesType) {
   mgp_memory memory{memgraph::utils::NewDeleteResource()};
   auto *map = EXPECT_MGP_NO_ERROR(mgp_map *, mgp_map_make_empty, &memory);
   EXPECT_EQ(
@@ -286,8 +282,8 @@ TYPED_TEST(CypherType, MapSatisfiesType) {
   mgp_value_destroy(mgp_map_v);
 }
 
-TYPED_TEST(CypherType, VertexSatisfiesType) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(CypherType, VertexSatisfiesType) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   auto vertex = dba.InsertVertex();
   mgp_memory memory{memgraph::utils::NewDeleteResource()};
@@ -313,8 +309,8 @@ TYPED_TEST(CypherType, VertexSatisfiesType) {
   mgp_value_destroy(mgp_vertex_v);
 }
 
-TYPED_TEST(CypherType, EdgeSatisfiesType) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(CypherType, EdgeSatisfiesType) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   auto v1 = dba.InsertVertex();
   auto v2 = dba.InsertVertex();
@@ -341,8 +337,8 @@ TYPED_TEST(CypherType, EdgeSatisfiesType) {
   mgp_value_destroy(mgp_edge_v);
 }
 
-TYPED_TEST(CypherType, PathSatisfiesType) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(CypherType, PathSatisfiesType) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   auto v1 = dba.InsertVertex();
   auto v2 = dba.InsertVertex();
@@ -387,7 +383,7 @@ static std::vector<mgp_type *> MakeListTypes(const std::vector<mgp_type *> &elem
   return list_types;
 }
 
-TYPED_TEST(CypherType, EmptyListSatisfiesType) {
+TEST_F(CypherType, EmptyListSatisfiesType) {
   mgp_memory memory{memgraph::utils::NewDeleteResource()};
   auto *list = EXPECT_MGP_NO_ERROR(mgp_list *, mgp_list_make_empty, 0, &memory);
   auto *mgp_list_v = EXPECT_MGP_NO_ERROR(mgp_value *, mgp_value_make_list, list);
@@ -409,7 +405,7 @@ TYPED_TEST(CypherType, EmptyListSatisfiesType) {
   mgp_value_destroy(mgp_list_v);
 }
 
-TYPED_TEST(CypherType, ListOfIntSatisfiesType) {
+TEST_F(CypherType, ListOfIntSatisfiesType) {
   mgp_memory memory{memgraph::utils::NewDeleteResource()};
   static constexpr int64_t elem_count = 3;
   auto *list = EXPECT_MGP_NO_ERROR(mgp_list *, mgp_list_make_empty, elem_count, &memory);
@@ -440,7 +436,7 @@ TYPED_TEST(CypherType, ListOfIntSatisfiesType) {
   mgp_value_destroy(mgp_list_v);
 }
 
-TYPED_TEST(CypherType, ListOfIntAndBoolSatisfiesType) {
+TEST_F(CypherType, ListOfIntAndBoolSatisfiesType) {
   mgp_memory memory{memgraph::utils::NewDeleteResource()};
   static constexpr int64_t elem_count = 2;
   auto *list = EXPECT_MGP_NO_ERROR(mgp_list *, mgp_list_make_empty, elem_count, &memory);
@@ -478,7 +474,7 @@ TYPED_TEST(CypherType, ListOfIntAndBoolSatisfiesType) {
   mgp_value_destroy(mgp_list_v);
 }
 
-TYPED_TEST(CypherType, ListOfNullSatisfiesType) {
+TEST_F(CypherType, ListOfNullSatisfiesType) {
   mgp_memory memory{memgraph::utils::NewDeleteResource()};
   auto *list = EXPECT_MGP_NO_ERROR(mgp_list *, mgp_list_make_empty, 1, &memory);
   auto *mgp_list_v = EXPECT_MGP_NO_ERROR(mgp_value *, mgp_value_make_list, list);
@@ -521,7 +517,7 @@ TYPED_TEST(CypherType, ListOfNullSatisfiesType) {
   mgp_value_destroy(mgp_list_v);
 }
 
-TYPED_TEST(CypherType, Point2dSatisfiesType) {
+TEST_F(CypherType, Point2dSatisfiesType) {
   mgp_memory memory{memgraph::utils::NewDeleteResource()};
   mgp_point_2d *pt = nullptr;
   ASSERT_EQ(mgp_point_2d_make(1.0, 2.0, 4326, &memory, &pt), mgp_error::MGP_ERROR_NO_ERROR);
@@ -542,7 +538,7 @@ TYPED_TEST(CypherType, Point2dSatisfiesType) {
   mgp_value_destroy(mgp_pt_val);
 }
 
-TYPED_TEST(CypherType, Point3dSatisfiesType) {
+TEST_F(CypherType, Point3dSatisfiesType) {
   mgp_memory memory{memgraph::utils::NewDeleteResource()};
   mgp_point_3d *pt = nullptr;
   ASSERT_EQ(mgp_point_3d_make(1.0, 2.0, 3.0, 4979, &memory, &pt), mgp_error::MGP_ERROR_NO_ERROR);
@@ -562,7 +558,7 @@ TYPED_TEST(CypherType, Point3dSatisfiesType) {
   mgp_value_destroy(mgp_pt_val);
 }
 
-TYPED_TEST(CypherType, EnumSatisfiesType) {
+TEST_F(CypherType, EnumSatisfiesType) {
   mgp_memory memory{memgraph::utils::NewDeleteResource()};
   mgp_enum *e = nullptr;
   ASSERT_EQ(mgp_enum_make("Color", "Red", &memory, &e), mgp_error::MGP_ERROR_NO_ERROR);

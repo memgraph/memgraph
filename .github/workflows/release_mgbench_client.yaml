@@ -142,7 +142,7 @@ jobs:
           for t in "${REPO_TAG_ARM#*:}" "${REPO_TAG_AMD#*:}"; do
             url="https://hub.docker.com/v2/repositories/${DOCKER_ORGANIZATION_NAME}/${DOCKER_REPOSITORY_NAME}/tags/$t/"
             echo "Deleting tag → $t from $url"
-            curl -i -n -X DELETE -H "Authorization: JWT ${dockerhub_token}" \
+            curl -i -X DELETE -H "Authorization: JWT ${dockerhub_token}" \
               "https://hub.docker.com/v2/repositories/${DOCKER_ORGANIZATION_NAME}/${DOCKER_REPOSITORY_NAME}/tags/$t/"
           done
 

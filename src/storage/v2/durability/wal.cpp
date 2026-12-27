@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <functional>
 #include <range/v3/all.hpp>
 #include <tuple>
 #include <type_traits>
@@ -1102,6 +1103,22 @@ WalInfo ReadWalInfo(const std::filesystem::path &path) {
   return ScanWalDeltas(wal, version, std::move(header));
 }
 
+uint64_t ForEachWalTransaction(const std::filesystem::path &path, const WalInfo &info,
+                               const std::function<uint64_t(BaseDecoder &, uint64_t version)> &apply_txn) {
+  Decoder decoder;
+  const auto version = InitializeWalDecoder(decoder, path);
+  decoder.SetPosition(info.offset_deltas);
+  uint64_t consumed{0};
+  while (consumed < info.num_deltas) consumed += apply_txn(decoder, version);
+  if (consumed != info.num_deltas) {
+    throw RecoveryFailure("WAL file {} states {} deltas but {} were consumed; it ends mid-transaction",
+                          path.string(),
+                          info.num_deltas,
+                          consumed);
+  }
+  return consumed;
+}
+
 WalInfo ReadWalContents(const std::filesystem::path &path, std::optional<WalHeader> known_header) {
   Decoder wal;
   uint64_t version{};
@@ -1373,7 +1390,8 @@ std::optional<RecoveryInfo> LoadWal(
     utils::SkipListDb<Edge> *edges, NameIdMapper *name_id_mapper, std::atomic<uint64_t> *edge_count,
     SalientConfig::Items items, EnumStore *enum_store, SharedSchemaTracking *schema_info,
     std::function<std::optional<std::tuple<EdgeRef, EdgeTypeId, Vertex *, Vertex *>>(Gid)> find_edge,
-    memgraph::storage::ttl::TTL *ttl, memgraph::storage::DescriptionStore *description_store) {
+    memgraph::storage::ttl::TTL *ttl, memgraph::storage::DescriptionStore *description_store,
+    uint64_t const recovery_floor) {
   spdlog::info("Trying to load WAL file {}.", path);
 
   Decoder wal;
@@ -2227,7 +2245,7 @@ std::optional<RecoveryInfo> LoadWal(
   for (uint64_t i = 0; i < num_deltas; ++i) {
     // Read WAL delta header to find out the delta timestamp.
     if (auto delta_ts = ReadWalDeltaHeader(&wal);
-        (!last_applied_delta_timestamp || delta_ts > *last_applied_delta_timestamp)) {
+        delta_ts <= recovery_floor && (!last_applied_delta_timestamp || delta_ts > *last_applied_delta_timestamp)) {
       // This delta should be loaded.
       auto delta = ReadWalDeltaData(&wal, version);
       // We should always check if the delta is WalTransactionStart to update should_commit

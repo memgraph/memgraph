@@ -15,6 +15,7 @@
 #include <iterator>
 #include <optional>
 #include <ranges>
+#include <string>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -33,21 +34,27 @@ LabelTerm LabelTerm::Clone(AstStorage *storage) const {
     for (const auto &operand : operands) clones.push_back(operand.Clone(storage));
     return clones;
   };
-  return std::visit(utils::Overloaded{
-                        [&](const Label &leaf) { return LabelTerm{Label{storage->GetLabelIx(leaf.label.name)}}; },
-                        [&](const Dynamic &leaf) { return LabelTerm{Dynamic{leaf.expression->Clone(storage)}}; },
-                        [](const Wildcard &) { return LabelTerm{Wildcard{}}; },
-                        [&](const And &conjunction) { return LabelTerm{And{clone_all(conjunction.operands)}}; },
-                        [&](const Or &disjunction) { return LabelTerm{Or{clone_all(disjunction.operands)}}; },
-                        [&](const Not &negation) { return LabelTerm{Not{negation.operand->Clone(storage)}}; },
-                    },
-                    node);
+  return std::visit(
+      utils::Overloaded{
+          [&](const Label &leaf) { return LabelTerm{Label{storage->GetLabelIx(leaf.label.name)}}; },
+          [&](const Dynamic &leaf) {
+            return LabelTerm{Dynamic{.expression = leaf.expression->Clone(storage), .spelling = leaf.spelling}};
+          },
+          [](const Wildcard &) { return LabelTerm{Wildcard{}}; },
+          [&](const And &conjunction) { return LabelTerm{And{clone_all(conjunction.operands)}}; },
+          [&](const Or &disjunction) { return LabelTerm{Or{clone_all(disjunction.operands)}}; },
+          [&](const Not &negation) { return LabelTerm{Not{negation.operand->Clone(storage)}}; },
+      },
+      node);
 }
 
 std::optional<std::vector<QueryLabelType>> LabelTerm::Conjunction() const {
   auto leaf = [](const LabelTerm &term) -> std::optional<QueryLabelType> {
     if (const auto *label = term.As<Label>()) return label->label;
-    if (const auto *dynamic = term.As<Dynamic>()) return dynamic->expression;
+    // `$any` needs only one of its names, so a term that holds it is not a conjunction.
+    if (const auto *dynamic = term.As<Dynamic>(); dynamic && dynamic->RequiresEveryLabel()) {
+      return dynamic->expression;
+    }
     return std::nullopt;
   };
   if (auto single = leaf(*this)) return std::vector{*single};
@@ -88,6 +95,7 @@ LabelTerm Normalise(LabelTerm term, bool &changed) {
   if (!conjunction) return term;
 
   std::vector<LabelTerm> conjuncts;
+  conjuncts.reserve(conjunction->operands.size());
   for (auto &operand : conjunction->operands) {
     auto normal = Normalise(std::move(operand), changed);
     auto *nested = normal.As<LabelTerm::And>();
@@ -103,8 +111,31 @@ LabelTerm Normalise(LabelTerm term, bool &changed) {
 
 }  // namespace
 
+std::string LabelTerm::Dynamic::LookupText() const {
+  std::vector<std::string> parts;
+  const Expression *base = expression;
+  // `property_path_` holds the keys a lookup reads, and a lookup built from one key holds that one. Names
+  // come out innermost last, so the whole run is reversed once at the end.
+  while (const auto *lookup = utils::Downcast<const query::PropertyLookup>(base)) {
+    for (const auto &property : lookup->property_path_ | std::views::reverse) parts.push_back(property.name);
+    base = lookup->expression_;
+  }
+  const auto *identifier = utils::Downcast<const Identifier>(base);
+  if (identifier == nullptr) return {};
+  parts.push_back(identifier->name_);
+  return parts | std::views::reverse | std::views::join_with('.') | std::ranges::to<std::string>();
+}
+
 LabelsTest *LabelsTest::Make(AstStorage &storage, Expression *subject, LabelTerm term) {
-  if (auto labels = term.Conjunction()) return storage.Create<LabelsTest>(subject, *labels);
+  // A label named by an expression is evaluated per row, so the term is held whole.
+  if (term.HasDynamic()) {
+    return storage.Create<LabelsTest>(subject, std::move(term));
+  }
+  if (auto labels = term.Conjunction()) {
+    auto plain = *labels | std::views::transform([](const auto &label) { return std::get<LabelIx>(label); }) |
+                 std::ranges::to<std::vector>();
+    return storage.Create<LabelsTest>(subject, std::move(plain));
+  }
   if (IsLabelChoice(term)) {
     const auto &operands = term.As<LabelTerm::Or>()->operands;
     auto labels = std::vector<LabelIx>{};
@@ -135,7 +166,9 @@ std::vector<LabelsTest *> LabelsTest::Split(AstStorage &storage, const LabelsTes
   }
 
   std::vector<LabelsTest *> pieces;
+  pieces.reserve(conjunction->operands.size());
   std::vector<LabelTerm> rest;
+  rest.reserve(conjunction->operands.size());
   for (auto &conjunct : conjunction->operands) {
     if (IsLabelChoice(conjunct)) {
       pieces.push_back(Make(storage, test.expression_->Clone(&storage), std::move(conjunct)));

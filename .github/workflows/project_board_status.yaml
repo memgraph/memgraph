@@ -1,0 +1,184 @@
+name: "Project Board Status"
+
+on:
+  pull_request:
+    types: [enqueued, dequeued]
+
+# The newest event for a PR wins: an enqueue that is immediately followed by a
+# dequeue must not be able to overwrite the dequeue's status.
+concurrency:
+  group: project-board-status-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PROJECT_OWNER: memgraph
+  PROJECT_NUMBER: 37
+
+jobs:
+  SyncStatus:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Needs project write on the organization, which the job token cannot
+      # do. Nothing here writes to the repository.
+      GH_TOKEN: ${{ secrets.PROJECT_BOARD_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      ACTION: ${{ github.event.action }}
+    steps:
+      - name: Find the cards this pull request moves
+        run: |
+          # Which work the board tracks is the auto-add workflow's decision,
+          # so an issue that is not on it already stays off it.
+          gh api graphql \
+            -f owner="${GH_REPO%/*}" \
+            -f repo="${GH_REPO#*/}" \
+            -F pr="$PR_NUMBER" \
+            -f query='
+              query($owner: String!, $repo: String!, $pr: Int!) {
+                repository(owner: $owner, name: $repo) {
+                  pullRequest(number: $pr) {
+                    merged
+                    projectItems(first: 100, includeArchived: false) {
+                      pageInfo { hasNextPage }
+                      nodes {
+                        id
+                        project { number }
+                        status: fieldValueByName(name: "Status") {
+                          ... on ProjectV2ItemFieldSingleSelectValue { name }
+                        }
+                      }
+                    }
+                    closingIssuesReferences(first: 100) {
+                      pageInfo { hasNextPage }
+                      nodes {
+                        projectItems(first: 100, includeArchived: false) {
+                          pageInfo { hasNextPage }
+                          nodes {
+                            id
+                            project { number }
+                            status: fieldValueByName(name: "Status") {
+                              ... on ProjectV2ItemFieldSingleSelectValue { name }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }' > "$RUNNER_TEMP/pr.json"
+
+          pr=$(jq -c '.data.repository.pullRequest' "$RUNNER_TEMP/pr.json")
+
+          # One page holds every card any real pull request has. Moving the
+          # cards of a truncated list would leave the rest behind with the
+          # run reporting success, so a second page stops the job instead.
+          if [[ "$(jq -r '[ .projectItems.pageInfo.hasNextPage,
+                            .closingIssuesReferences.pageInfo.hasNextPage,
+                            (.closingIssuesReferences.nodes[]?
+                             .projectItems.pageInfo.hasNextPage) ]
+                          | any' <<< "$pr")" == "true" ]]; then
+            echo "::error::#$PR_NUMBER has more cards or closing issues than one page holds."
+            exit 1
+          fi
+
+          # An epic sits in Epics for as long as it is open and a person
+          # closes it, so the queue leaves those cards where they are.
+          jq -r --argjson num "$PROJECT_NUMBER" '
+            [ .projectItems.nodes[]?,
+              .closingIssuesReferences.nodes[]?.projectItems.nodes[]? ]
+            | map(select(.project.number == $num and .status.name != "Epics")
+                  | .id)
+            | unique
+            | .[]' <<< "$pr" > "$RUNNER_TEMP/item_ids.txt"
+
+          echo "Tracked cards: $(wc -l < "$RUNNER_TEMP/item_ids.txt")"
+
+          # The queue reports a dequeue when it merges a pull request as well
+          # as when it rejects one. The payload's merged flag can lag that
+          # merge, so the queried one decides.
+          merged=$(jq -r '.merged' <<< "$pr")
+          status=""
+          if [[ "$ACTION" == "enqueued" ]]; then
+            status="In merge queue"
+          elif [[ "$merged" == "true" ]]; then
+            # A merge also closes the issues the pull request names, and the
+            # project's Item closed workflow sets those cards to Done. Saying
+            # so here as well costs one call and leaves nothing stuck in the
+            # queue column when that workflow is off.
+            status="Done"
+          else
+            status="In review"
+          fi
+          echo "TARGET_STATUS=$status" >> "$GITHUB_ENV"
+
+      - name: Move the cards
+        if: ${{ env.TARGET_STATUS != '' }}
+        run: |
+          if [[ ! -s "$RUNNER_TEMP/item_ids.txt" ]]; then
+            echo "Nothing on board $PROJECT_NUMBER for #$PR_NUMBER."
+            exit 0
+          fi
+
+          gh api graphql \
+            -f org="$PROJECT_OWNER" \
+            -F num="$PROJECT_NUMBER" \
+            -f query='
+              query($org: String!, $num: Int!) {
+                organization(login: $org) {
+                  projectV2(number: $num) {
+                    id
+                    field(name: "Status") {
+                      ... on ProjectV2SingleSelectField {
+                        id
+                        options { id name }
+                      }
+                    }
+                  }
+                }
+              }' > "$RUNNER_TEMP/field.json"
+
+          project_id=$(jq -r '.data.organization.projectV2.id' "$RUNNER_TEMP/field.json")
+          field_id=$(jq -r '.data.organization.projectV2.field.id' "$RUNNER_TEMP/field.json")
+          option_id=$(jq -r --arg name "$TARGET_STATUS" \
+            '.data.organization.projectV2.field.options[] | select(.name == $name) | .id' \
+            "$RUNNER_TEMP/field.json")
+
+          if [[ -z "$option_id" || "$option_id" == "null" ]]; then
+            echo "::error::Board $PROJECT_NUMBER has no Status option named '$TARGET_STATUS'."
+            exit 1
+          fi
+
+          # Each card is moved on its own, so one card the API refuses does
+          # not strand the cards after it in the queue column. The run still
+          # goes red, naming the ones it could not move.
+          failed=0
+          while read -r item_id; do
+            if gh api graphql \
+              -f project="$project_id" \
+              -f item="$item_id" \
+              -f field="$field_id" \
+              -f option="$option_id" \
+              -f query='
+                mutation($project: ID!, $item: ID!, $field: ID!, $option: String!) {
+                  updateProjectV2ItemFieldValue(input: {
+                    projectId: $project,
+                    itemId: $item,
+                    fieldId: $field,
+                    value: { singleSelectOptionId: $option }
+                  }) { projectV2Item { id } }
+                }' > /dev/null
+            then
+              echo "$item_id -> $TARGET_STATUS"
+            else
+              echo "::error::could not move $item_id to $TARGET_STATUS"
+              failed=1
+            fi
+          done < "$RUNNER_TEMP/item_ids.txt"
+
+          exit "$failed"

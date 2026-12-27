@@ -228,7 +228,7 @@ class CypherMainVisitor : public antlropencypher::MemgraphCypherBaseVisitor {
   antlrcpp::Any visitReplicationQuery(MemgraphCypher::ReplicationQueryContext *ctx) override;
 
   /**
-   * @return EdgeImportMode*
+   * @return EdgeImportModeQuery*
    */
   antlrcpp::Any visitEdgeImportModeQuery(MemgraphCypher::EdgeImportModeQueryContext *ctx) override;
 
@@ -1371,6 +1371,36 @@ class CypherMainVisitor : public antlropencypher::MemgraphCypherBaseVisitor {
   antlrcpp::Any visitResumeDatabase(MemgraphCypher::ResumeDatabaseContext *ctx) override;
 
   /**
+   * @return Expression* -- PrimitiveLiteral, or ParameterLookup for a StringLiteral on a cached AST
+   */
+  antlrcpp::Any visitBranchName(MemgraphCypher::BranchNameContext *ctx) override;
+
+  /**
+   * @return VersioningQuery* (action=CREATE_BRANCH)
+   */
+  antlrcpp::Any visitCreateBranch(MemgraphCypher::CreateBranchContext *ctx) override;
+
+  /**
+   * @return VersioningQuery* (action=DROP_BRANCH)
+   */
+  antlrcpp::Any visitDropBranch(MemgraphCypher::DropBranchContext *ctx) override;
+
+  /**
+   * @return VersioningQuery* (action=USE_BRANCH)
+   */
+  antlrcpp::Any visitUseBranch(MemgraphCypher::UseBranchContext *ctx) override;
+
+  /**
+   * @return VersioningQuery* (action=SHOW_BRANCH)
+   */
+  antlrcpp::Any visitShowBranch(MemgraphCypher::ShowBranchContext *ctx) override;
+
+  /**
+   * @return VersioningQuery* (action=SHOW_BRANCHES)
+   */
+  antlrcpp::Any visitShowBranches(MemgraphCypher::ShowBranchesContext *ctx) override;
+
+  /**
    * @return UseDatabaseQuery*
    */
   antlrcpp::Any visitUseDatabase(MemgraphCypher::UseDatabaseContext *ctx) override;
@@ -1536,14 +1566,16 @@ class CypherMainVisitor : public antlropencypher::MemgraphCypherBaseVisitor {
   /// The labels one `labelName` leaf stands for. A `$param` bound to a list stands for several, read as a
   /// conjunction, which is what the colon form has always done with such a parameter.
   std::vector<QueryLabelType> LabelsFromLabelName(MemgraphCypher::LabelNameContext *ctx);
-  std::vector<LabelIx> LabelsFromLabelLeaf(MemgraphCypher::LabelLeafContext *ctx);
+  LabelTerm LabelTermFrom(MemgraphCypher::LabelLeafContext *ctx);
   std::vector<LabelIx> LabelsFromParameter(MemgraphCypher::ParameterContext *ctx);
 
   /// A `variable.prop` label, which only CREATE accepts.
   Expression *PropertyLookupLabel(MemgraphCypher::VariableContext *variable_ctx,
                                   const std::vector<MemgraphCypher::PropertyLookupContext *> &lookups);
-  Expression *DynamicLabelFrom(MemgraphCypher::DynamicLabelContext *ctx);
+  Expression *PropertyLookupLabelFrom(MemgraphCypher::PropertyLookupLabelContext *ctx);
   SubscriptOperator *DynamicPropertyTarget(MemgraphCypher::Expression2bContext *ctx);
+  /// The `$(x)`, `$all(x)` or `$any(x)` leaf; `PropertyLookupLabelFrom` reads the property-lookup `m.k` one.
+  LabelTerm RuntimeLabelFrom(MemgraphCypher::DynamicLabelLeafContext *ctx);
 
   /// Build the label term one parsed operator expression stands for, flattening nested `&`/`|` and
   /// dropping parentheses. Nothing else is simplified: `!!A` and `A&!A` survive as written.

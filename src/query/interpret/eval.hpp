@@ -21,6 +21,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -34,6 +35,7 @@
 #include "query/interpret/awesome_memgraph_functions.hpp"
 #include "query/interpret/frame.hpp"
 #include "query/interpret/property_as_value.hpp"
+#include "query/name_cache.hpp"
 #include "query/relations/comparability.hpp"
 #include "query/relations/equality.hpp"
 #include "query/typed_value.hpp"
@@ -47,22 +49,43 @@
 
 namespace memgraph::query {
 
-/// Test a label term against one already-fetched vertex. `has_label` answers for a single label and
-/// `has_any_label` for the `%` wildcard; both read the vertex the caller evaluated once.
-/// An `And` with no operands comes from a `$param` bound to an empty list and holds.
-template <typename HasLabel, typename HasAnyLabel>
-bool EvalLabelTerm(const LabelTerm &term, const HasLabel &has_label, const HasAnyLabel &has_any_label) {
-  auto holds = [&](const LabelTerm &operand) { return EvalLabelTerm(operand, has_label, has_any_label); };
+inline constexpr std::string_view kNotALabelName = "A dynamic label must be a STRING or a LIST of STRINGs, got";
+inline constexpr std::string_view kNullLabelName = "A dynamic label must be a STRING or a LIST of STRINGs, got null.";
+inline constexpr std::string_view kEmptyLabelName = "A dynamic label must not be empty.";
+
+/// Calls `fn` with each name a dynamic label value holds, or with nullopt for a null value. Any value that
+/// cannot name a label raises at once. Reads and writes share it.
+template <typename Fn>
+void ForEachDynamicLabelName(const TypedValue &value, const Fn &fn) {
+  if (value.IsNull()) {
+    fn(std::optional<std::string_view>{});
+  } else if (value.IsString()) {
+    fn(std::optional<std::string_view>{value.ValueString()});
+  } else if (value.IsList()) {
+    for (const auto &item : value.ValueList()) {
+      if (!item.IsString()) {
+        throw QueryRuntimeException("{} a LIST holding {}.", kNotALabelName, item.type());
+      }
+      fn(std::optional<std::string_view>{item.ValueString()});
+    }
+  } else {
+    throw QueryRuntimeException("{} {}.", kNotALabelName, value.type());
+  }
+}
+
+/// Test a label term against one vertex the caller fetched once: `has_label` answers for a label, `has_any_label`
+/// for the `%` wildcard and `has_dynamic` for a label named by an expression.
+template <typename HasLabel, typename HasAnyLabel, typename HasDynamic>
+bool EvalLabelTerm(const LabelTerm &term, const HasLabel &has_label, const HasAnyLabel &has_any_label,
+                   const HasDynamic &has_dynamic) {
+  auto holds = [&](const LabelTerm &operand) { return EvalLabelTerm(operand, has_label, has_any_label, has_dynamic); };
   return std::visit(
       utils::Overloaded{
           [&](const LabelTerm::Label &leaf) -> bool { return has_label(leaf.label); },
-          [](const LabelTerm::Dynamic &) -> bool {
-            throw QueryRuntimeException(
-                "A label named by an expression can only be written by CREATE, not matched or tested. For a "
-                "label whose name contains a dot, put the name in backticks.");
-          },
+          [&](const LabelTerm::Dynamic &leaf) -> bool { return has_dynamic(leaf); },
           [&](const LabelTerm::Wildcard &) -> bool { return has_any_label(); },
           [&](const LabelTerm::Not &negation) -> bool { return !holds(*negation.operand); },
+          // An `And` with no operands comes from a `$param` bound to an empty list, and holds.
           [&](const LabelTerm::And &conjunction) -> bool { return std::ranges::all_of(conjunction.operands, holds); },
           [&](const LabelTerm::Or &disjunction) -> bool { return std::ranges::any_of(disjunction.operands, holds); },
       },
@@ -354,6 +377,7 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
         symbol_table_(&context.symbol_table),
         ctx_(&context.evaluation_context),
         dba_(context.db_accessor),
+        names_(ResolverOf(context)),
         view_(view),
         frame_change_collector_(frame_change_collector),
         hops_counter_(hops_counter),
@@ -706,7 +730,8 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
           return TypedValue(EvalLabelTerm(
                                 *term,
                                 [&](const LabelIx &label) { return HasLabel(vertex, label); },
-                                [&] { return HasAnyLabel(vertex); }),
+                                [&] { return HasAnyLabel(vertex); },
+                                [&](const LabelTerm::Dynamic &leaf) { return HasDynamicLabels(vertex, leaf); }),
                             ctx_->memory);
         }
         const auto &cnf = *labels_test.Cnf();
@@ -837,6 +862,7 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
                                   function.function_name_);
     }
     FunctionContext function_ctx{.db_accessor = dba_,
+                                 .name_cache = names_.Cache(),
                                  .memory = ctx_->memory,
                                  .timestamp = ctx_->timestamp,
                                  .counters = &ctx_->counters,
@@ -1243,7 +1269,7 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
   template <class TRecordAccessor>
   TypedValue LazyPropertyValue(const TRecordAccessor &record_accessor, const std::string_view name) {
     auto raw = GetProperty<true>(record_accessor, name);
-    return MakePropertyValue(record_accessor, dba_->NameToProperty(name), std::move(raw));
+    return MakePropertyValue(record_accessor, names_.ToProperty(name), std::move(raw));
   }
 
   template <bool kCompact, class TRecordAccessor>
@@ -1276,7 +1302,7 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
   template <bool kCompact = false, class TRecordAccessor>
   storage::PropertyValue GetProperty(const TRecordAccessor &record_accessor, const std::string_view name) {
     RequireAccessor("Reading a property");
-    auto prop_id = dba_->NameToProperty(name);
+    auto prop_id = names_.ToProperty(name);
     if (!IsPropertyAllowed(record_accessor, prop_id)) return storage::PropertyValue{};
     auto maybe_prop = ReadProperty<kCompact>(record_accessor, view_, prop_id);
     if (maybe_prop == std::unexpected{storage::Error::NONEXISTENT_OBJECT}) {
@@ -1339,13 +1365,34 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
   // when returning an `OLD` view: `return old ? old : new`. That means that if the `OLD` view didn't exist, it
   // returned the NEW view. With this hack we simulate that behavior.
   // TODO: Remove once MERGE is reimplemented.
-  bool HasLabel(const VertexAccessor &vertex, const LabelIx &label) const {
-    auto result = vertex.HasLabel(view_, GetLabel(label));
+  bool HasLabel(const VertexAccessor &vertex, storage::LabelId label) const {
+    auto result = vertex.HasLabel(view_, label);
     if (result == std::unexpected{storage::Error::NONEXISTENT_OBJECT}) {
-      result = vertex.HasLabel(storage::View::NEW, GetLabel(label));
+      result = vertex.HasLabel(storage::View::NEW, label);
     }
     if (!result) ThrowLabelReadError(result.error());
     return *result;
+  }
+
+  bool HasLabel(const VertexAccessor &vertex, const LabelIx &label) const { return HasLabel(vertex, GetLabel(label)); }
+
+  /// Whether the vertex carries every label (`$()`, `$all`) or one label (`$any`) the leaf names on this row.
+  /// Every name is checked before the answer; a name no label has is one no vertex carries, and is not interned.
+  bool HasDynamicLabels(const VertexAccessor &vertex, const LabelTerm::Dynamic &leaf) {
+    // Symbol generation refuses this spelling in a read position, so a leaf reaching here came from a term
+    // built below it. Refusing holds it to the write-only contract instead of reading it as `$(m.k)` would.
+    if (leaf.IsPropertyLookup()) {
+      throw QueryRuntimeException("A label named by a property lookup can only be written by CREATE, SET and REMOVE.");
+    }
+    const bool all = leaf.RequiresEveryLabel();
+    std::optional<bool> decided;  // set by the first name that settles the answer
+    ForEachDynamicLabelName(leaf.expression->Accept(*this), [&](std::optional<std::string_view> name) {
+      if (!name || name->empty()) throw QueryRuntimeException(name ? kEmptyLabelName : kNullLabelName);
+      if (decided) return;
+      const auto label = dba_->NameToLabelIfExists(*name);
+      if ((label && HasLabel(vertex, *label)) != all) decided = !all;
+    });
+    return decided.value_or(all);
   }
 
   /// Whether the vertex carries any label, which is what `%` asks. The same MERGE hack applies.
@@ -1362,6 +1409,10 @@ class ExpressionEvaluator : public ExpressionVisitor<TypedValue> {
   const SymbolTable *symbol_table_;
   const EvaluationContext *ctx_;
   DbAccessor *dba_;
+  // Resolves a per-row name through the query's cache. The EvaluationContext above is
+  // a member of the same ExecutionContext, so holding that as well would be a second
+  // pointer into one object.
+  NameResolver names_;
   // which switching approach should be used when evaluating
   storage::View view_;
   FrameChangeCollector *frame_change_collector_;

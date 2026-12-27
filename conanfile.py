@@ -143,6 +143,7 @@ class Memgraph(ConanFile):
         self.requires("simdjson/4.2.2")
         self.requires("spdlog/1.17.0")
         self.requires("strong_type/v15")
+        self.requires("uni-algo/1.2.0")
         self.requires("usearch/2.21.4")
         self.requires("zlib/1.3.1", override=True)
         self.requires("prometheus-cpp/1.3.0")

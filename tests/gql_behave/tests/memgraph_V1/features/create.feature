@@ -196,3 +196,65 @@ Feature: Create
         Then the result should be:
             |        n       |
             | (:Node{p:'schema.assert'}) |
+
+    Scenario: CREATE with a dynamic label
+        Given an empty graph
+        And having executed:
+            """
+            CREATE (:A {n: 'a', l: 'A'})-[:R]->(:B {n: 'b', l: 'B'}), (:A:B {n: 'ab', l: 'C'}), (:C {n: 'c'})
+            """
+        When executing query:
+            """
+            MATCH (n {n: 'a'}) CREATE (m:$(n.l)) RETURN m:A AS t, size(labels(m)) AS s
+            """
+        Then the result should be:
+            | t    | s |
+            | true | 1 |
+
+    Scenario: CREATE with a static label and a dynamic list
+        Given an empty graph
+        And having executed:
+            """
+            CREATE (:A {n: 'a', l: 'A'})-[:R]->(:B {n: 'b', l: 'B'}), (:A:B {n: 'ab', l: 'C'}), (:C {n: 'c'})
+            """
+        When executing query:
+            """
+            WITH ['X', 'Y'] AS x CREATE (m:Z:$(x)) RETURN m:X AND m:Y AND m:Z AS t, size(labels(m)) AS s
+            """
+        Then the result should be:
+            | t    | s |
+            | true | 3 |
+
+    Scenario: CREATE with a repeated name or an empty list
+        Given an empty graph
+        When executing query:
+            """
+            CREATE (a:$(['X', 'X'])), (b:Z:$([])) RETURN labels(a) AS a, labels(b) AS b
+            """
+        Then the result should be:
+            | a     | b     |
+            | ['X'] | ['Z'] |
+
+    Scenario: CREATE with $all
+        Given an empty graph
+        When executing query:
+            """
+            WITH 'P' AS p CREATE (m:$(p):$all(['Q'])) RETURN m:P AND m:Q AS t, size(labels(m)) AS s
+            """
+        Then the result should be:
+            | t    | s |
+            | true | 2 |
+
+    Scenario: CREATE with a label from a pattern comprehension
+        Given an empty graph
+        And having executed:
+            """
+            CREATE (:A {n: 'a', l: 'A'})-[:R]->(:B {n: 'b', l: 'B'}), (:A:B {n: 'ab', l: 'C'}), (:C {n: 'c'})
+            """
+        When executing query:
+            """
+            MATCH (a {n: 'a'}) CREATE (:P)-[:R]->(m:$([(a)-->(x) | x.l])) RETURN labels(m) AS l
+            """
+        Then the result should be:
+            | l     |
+            | ['B'] |

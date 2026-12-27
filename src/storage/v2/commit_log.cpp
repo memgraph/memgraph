@@ -11,6 +11,10 @@
 
 #include "storage/v2/commit_log.hpp"
 
+#ifdef MG_ENTERPRISE
+#include <algorithm>
+#include <bit>
+#endif
 #include <cstddef>
 #include <limits>
 #include <mutex>
@@ -144,6 +148,55 @@ uint64_t CommitLog::OldestActive() {
   auto guard = std::lock_guard{lock_};
   return oldest_active_;
 }
+
+#ifdef MG_ENTERPRISE
+uint64_t CommitLog::OldestActiveSkipping(std::span<const uint64_t> const skip, uint64_t const from) {
+  auto guard = std::scoped_lock{lock_};
+
+  uint64_t id = FirstUnfinishedFrom(std::max(from, oldest_active_));
+  for (auto const skipped : skip) {
+    if (skipped < id) continue;
+    if (skipped > id) break;
+    // Strictly increasing, so the loop ends even when `id` lies past every block.
+    id = FirstUnfinishedFrom(id + 1);
+  }
+  return id;
+}
+
+uint64_t CommitLog::FirstUnfinishedFrom(uint64_t from) const {
+  DMG_ASSERT(from >= oldest_active_, "FirstUnfinishedFrom is only defined at or above oldest_active_");
+  if (!head_ || from >= next_start_) {
+    return from;  // No block tracks it: unfinished.
+  }
+  // Below head_start_ every id is finished.
+  from = std::max(from, head_start_);
+
+  Block const *current = head_;
+  auto current_start = head_start_;
+  while (current_start + kIdsInBlock <= from) {
+    current = current->next;
+    current_start += kIdsInBlock;
+  }
+  DMG_ASSERT(current, "from < next_start_ must lie in a tracked block");
+
+  auto field_idx = (from % kIdsInBlock) / kIdsInField;
+  auto mask = std::numeric_limits<uint64_t>::max() << (from % kIdsInField);
+  while (true) {
+    for (; field_idx < kBlockSize; ++field_idx) {
+      if (auto const open = ~current->field[field_idx] & mask; open != 0) {
+        return current_start + (field_idx * kIdsInField) + std::countr_zero(open);
+      }
+      mask = std::numeric_limits<uint64_t>::max();
+    }
+    current = current->next;
+    current_start += kIdsInBlock;
+    if (!current) {
+      return next_start_;
+    }
+    field_idx = 0;
+  }
+}
+#endif
 
 bool CommitLog::IsFinished(uint64_t const id) const {
   if (!head_) {
