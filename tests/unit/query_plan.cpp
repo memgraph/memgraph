@@ -3070,7 +3070,10 @@ std::vector<bool> AccumulatesAfterWriteCall(AstStorage &storage, std::string_vie
 constexpr std::string_view kW{"CALL mg.procedures() YIELD name AS v"};
 
 TEST_F(TestPlanner, WriteCallThenWithAccumulatesAndAdvances) {
-  for (auto const &query : {fmt::format("{} WITH v RETURN v", kW), fmt::format("{} WITH v WITH v RETURN v", kW)}) {
+  for (auto const &query : {fmt::format("{} WITH v RETURN v", kW),
+                            fmt::format("{} WITH v WITH v RETURN v", kW),
+                            fmt::format("{} ORDER BY v RETURN v", kW),
+                            fmt::format("{} SKIP 1 RETURN v", kW)}) {
     SCOPED_TRACE(query);
     EXPECT_EQ(AccumulatesAfterWriteCall(storage, query), std::vector<bool>{true});
   }
