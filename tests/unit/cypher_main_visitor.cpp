@@ -6807,8 +6807,8 @@ TEST_P(CypherMainVisitorTest, StandaloneClauseEndsUpdatePart) {
 
 static std::string AfterWriteProcedureMessage(std::string_view clause) {
   return fmt::format(
-      "{} can't follow a write procedure call. To continue the query after it, put the procedure call in CALL (*) {{ "
-      "... RETURN ... }} and add a WITH after it.",
+      "{} can't follow a write procedure call. Put the call in CALL (*) {{ ... RETURN ... }} and add a WITH after it, "
+      "so that later clauses see its writes.",
       clause);
 }
 
