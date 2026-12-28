@@ -558,8 +558,7 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
             for (const auto &sym : result_symbols) {
               context.bound_symbols.insert(sym);
             }
-            write_call_procedure_since_with =
-                write_call_procedure_since_with || call_proc->graph_access_ == GraphAccess::Write;
+            write_call_procedure_since_with |= call_proc->graph_access_ == GraphAccess::Write;
             input_op = std::make_unique<plan::CallProcedure>(std::move(input_op),
                                                              call_proc->procedure_name_,
                                                              call_proc->arguments_,
