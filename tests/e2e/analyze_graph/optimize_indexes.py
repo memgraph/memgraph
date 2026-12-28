@@ -11,6 +11,7 @@
 
 import sys
 
+import mgclient
 import pytest
 from common import connect, execute_and_fetch_all, memgraph
 
@@ -39,7 +40,6 @@ def multi_db(request, connect):
         "ANALYZE GRAPH DELETE STATISTICS",
         "ANALYZE GRAPH ON LABELS * DELETE STATISTICS",
         "ANALYZE GRAPH ON LABELS :Label DELETE STATISTICS",
-        "ANALYZE GRAPH ON LABELS :Label, :NONEXISTING DELETE STATISTICS",
     ],
 )
 def test_analyze_graph_delete_statistics(delete_query, multi_db):
@@ -98,12 +98,11 @@ def test_analyze_graph_delete_statistics(delete_query, multi_db):
         "ANALYZE GRAPH",
         "ANALYZE GRAPH ON LABELS *",
         "ANALYZE GRAPH ON LABELS :Label",
-        "ANALYZE GRAPH ON LABELS :Label, :NONEXISTING",
     ],
 )
 def test_analyze_full_graph(analyze_query, multi_db):
     """Tests analyzing full graph and choosing better index based on the smaller average group size.
-    It also tests querying based on labels and that nothing bad will happen by providing non-existing label.
+    It also tests querying based on labels by name.
     """
     cursor = multi_db.cursor()
     execute_and_fetch_all(cursor, "FOREACH (i IN range(1, 100) | CREATE (n:Label {id1: i}));")
@@ -155,9 +154,59 @@ def test_analyze_full_graph(analyze_query, multi_db):
     execute_and_fetch_all(cursor, "DROP INDEX ON :Label(id2);")
 
 
+@pytest.mark.parametrize("multi_db", [False, True], indirect=True)
+@pytest.mark.parametrize(
+    "analyze_query",
+    [
+        "ANALYZE GRAPH ON LABELS :NONEXISTING",
+        "ANALYZE GRAPH ON LABELS :Label, :NONEXISTING",
+        "ANALYZE GRAPH ON LABELS :NONEXISTING DELETE STATISTICS",
+        "ANALYZE GRAPH ON LABELS :Label, :NONEXISTING DELETE STATISTICS",
+    ],
+)
+def test_analyze_graph_missing_labels_rejected(analyze_query, multi_db):
+    """A label list that names a label without an index fails instead of silently contributing nothing.
+
+    The query reaches the client as an error naming the offending label, and the rejection happens before any
+    statistics are written or cleared, so the plan the analysis would have changed stays as it was.
+    """
+    cursor = multi_db.cursor()
+    execute_and_fetch_all(cursor, "FOREACH (i IN range(1, 100) | CREATE (n:Label {id1: i}));")
+    execute_and_fetch_all(cursor, "FOREACH (i IN range(1, 50) | CREATE (n:Label {id2: i % 5}));")
+    execute_and_fetch_all(cursor, "CREATE INDEX ON :Label(id1);")
+    execute_and_fetch_all(cursor, "CREATE INDEX ON :Label(id2);")
+    if "DELETE" in analyze_query:
+        # Give the rejected DELETE statistics to leave behind.
+        analyze_graph_results = execute_and_fetch_all(cursor, "ANALYZE GRAPH ON LABELS :Label")
+        assert len(analyze_graph_results) == 2
+
+    def explain():
+        return execute_and_fetch_all(
+            cursor, "EXPLAIN MATCH (n:Label) WHERE n.id1 IN [1, 2, 3] AND n.id2 IN [1, 2, 3] RETURN n;"
+        )
+
+    plan_before = explain()
+    with pytest.raises(mgclient.DatabaseError) as exc_info:
+        execute_and_fetch_all(cursor, analyze_query)
+    assert "NONEXISTING" in str(exc_info.value)
+    # No statistics were written or erased by the rejected statement, so the plan is unchanged.
+    assert explain() == plan_before
+
+    # The error is the normal post-authorization client error, never a transient one a driver would retry.
+    neo4j = pytest.importorskip("neo4j", reason="neo4j driver required for the Bolt error-type check")
+    from neo4j import GraphDatabase
+    from neo4j.exceptions import ClientError
+
+    with GraphDatabase.driver("bolt://localhost:7687", auth=None) as driver:
+        with pytest.raises(ClientError):
+            driver.execute_query("ANALYZE GRAPH ON LABELS :NONEXISTING")
+
+    execute_and_fetch_all(cursor, "DROP INDEX ON :Label(id1);")
+    execute_and_fetch_all(cursor, "DROP INDEX ON :Label(id2);")
+
+
 # Explicit index choosing tests
 # -----------------------------
-
 
 @pytest.mark.parametrize("multi_db", [False, True], indirect=True)
 def test_cardinality_different_avg_group_size_uniform_dist(multi_db):
