@@ -2069,6 +2069,7 @@ antlrcpp::Any CypherMainVisitor::visitSingleQuery(MemgraphCypher::SingleQueryCon
 
   // The WITH family, RETURN and CALL { ... } may follow a write procedure call; the other clauses may not.
   auto check_write_procedure = [&calls_write_procedure, &has_return](const std::string_view clause) {
+    // After a RETURN, the clause's own check gives the more accurate error.
     if (calls_write_procedure && !has_return) {
       throw SemanticException(
           "{} can't follow a write procedure call. Put the call in CALL (*) {{ ... RETURN ... }} and add a WITH after "
