@@ -6805,7 +6805,7 @@ TEST_P(CypherMainVisitorTest, StandaloneClauseEndsUpdatePart) {
             (std::vector<std::string>{"Unwind", "Create", "With", "Match", "Return"}));
 }
 
-std::string AfterWriteProcedureMessage(std::string_view clause) {
+static std::string AfterWriteProcedureMessage(std::string_view clause) {
   return fmt::format(
       "{} can't follow a write procedure call. To continue the query after it, put the procedure call in CALL (*) {{ "
       "... RETURN ... }} and add a WITH after it.",

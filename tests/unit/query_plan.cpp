@@ -3052,7 +3052,7 @@ struct AccumulateCollector final : public HierarchicalLogicalOperatorVisitor {
 std::vector<bool> AccumulatesAfterWriteCall(AstStorage &storage, std::string_view query_string) {
   memgraph::query::frontend::opencypher::Parser parser{std::string{query_string}};
   memgraph::query::Parameters parameters;
-  memgraph::query::frontend::ParsingContext context{.is_query_cached = false};
+  const memgraph::query::frontend::ParsingContext context{.is_query_cached = false};
   memgraph::query::frontend::CypherMainVisitor visitor{context, &storage, &parameters};
   visitor.visit(parser.tree());
   auto *query = memgraph::utils::Downcast<memgraph::query::CypherQuery>(visitor.query());
