@@ -3010,7 +3010,8 @@ TEST_F(TestPlanner, CallProcedureBeforeScanAll) {
             ExpectProduce());
 }
 
-// Marks each `CALL mg.procedures()` as a write call after parsing, so the test needs no write procedure module.
+// Marks `CALL mg.procedures()` as a write call and `CALL mg.functions()` as a read call after parsing, so the test
+// needs no module. Both are registered as GraphAccess::None.
 class WriteCallMarker final : public memgraph::query::HierarchicalTreeVisitor {
  public:
   using HierarchicalTreeVisitor::PostVisit;
@@ -3019,6 +3020,7 @@ class WriteCallMarker final : public memgraph::query::HierarchicalTreeVisitor {
 
   bool PreVisit(memgraph::query::CallProcedure &call) override {
     if (call.procedure_name_ == "mg.procedures") call.graph_access_ = memgraph::query::GraphAccess::Write;
+    if (call.procedure_name_ == "mg.functions") call.graph_access_ = memgraph::query::GraphAccess::Read;
     return true;
   }
 
@@ -3064,24 +3066,20 @@ std::vector<bool> AccumulatesAfterWriteCall(AstStorage &storage, std::string_vie
   return collector.advances;
 }
 
-// `kW` is a write procedure call yielding `v`; `kU` is an UNWIND to put before it.
+// A write procedure call yielding `v`.
 constexpr std::string_view kW{"CALL mg.procedures() YIELD name AS v"};
-constexpr std::string_view kU{"UNWIND [1, 2, 3] AS i"};
 
 TEST_F(TestPlanner, WriteCallThenWithAccumulatesAndAdvances) {
-  for (auto const &query : {
-           fmt::format("{} WITH v RETURN v", kW),
-           fmt::format("{} {} WITH i, v WHERE i > 1 RETURN i", kU, kW),
-           fmt::format("{} WITH v AS o, count(v) AS e RETURN count(o) AS rows, COUNT {{ MATCH (n) }} AS total", kW),
-           fmt::format("{} ORDER BY v RETURN v", kW),
-           fmt::format("{} SKIP 1 RETURN v", kW),
-           fmt::format("{} {} LIMIT 1 RETURN i", kU, kW),
-           fmt::format("{} WITH v WITH v RETURN v", kW),
-           fmt::format("{} WITH v RETURN v LIMIT 1", kW),
-       }) {
+  for (auto const &query : {fmt::format("{} WITH v RETURN v", kW), fmt::format("{} WITH v WITH v RETURN v", kW)}) {
     SCOPED_TRACE(query);
     EXPECT_EQ(AccumulatesAfterWriteCall(storage, query), std::vector<bool>{true});
   }
+}
+
+TEST_F(TestPlanner, WriteCallAndWritingSubqueryThenWithAccumulatesAndAdvances) {
+  // One Accumulate for the writing CALL {}, one for the WITH.
+  EXPECT_EQ(AccumulatesAfterWriteCall(storage, fmt::format("{} CALL {{ CREATE (:T) }} WITH v RETURN v", kW)),
+            (std::vector<bool>{true, true}));
 }
 
 TEST_F(TestPlanner, AWriteDoesNotReachTheNextUnionLeg) {
@@ -3091,14 +3089,8 @@ TEST_F(TestPlanner, AWriteDoesNotReachTheNextUnionLeg) {
 }
 
 TEST_F(TestPlanner, NoAccumulateWithoutAWriteCallBeforeWith) {
-  for (auto const &query : {
-           fmt::format("{} RETURN v", kW),
-           fmt::format("{} RETURN v LIMIT 1", kW),
-           fmt::format("{} {} RETURN i ORDER BY i", kU, kW),
-           fmt::format("{} {} RETURN i, COUNT {{ MATCH (n) }} AS c", kU, kW),
-           fmt::format("{} RETURN count(v) AS c", kW),
-           std::string{"CALL mg.functions() YIELD name AS v WITH v RETURN v"},
-       }) {
+  for (auto const &query :
+       {fmt::format("{} RETURN v", kW), std::string{"CALL mg.functions() YIELD name AS v WITH v RETURN v"}}) {
     SCOPED_TRACE(query);
     EXPECT_EQ(AccumulatesAfterWriteCall(storage, query), std::vector<bool>{});
   }

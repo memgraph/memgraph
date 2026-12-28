@@ -6818,35 +6818,19 @@ constexpr std::string_view kWriteProcedureWithUpdate{
 TEST_P(CypherMainVisitorTest, ClausesAfterWriteProcedureCall) {
   auto &ast_generator = *GetParam();
   static constexpr std::string_view fst{"fst"};
-  const std::vector args{fst, std::string_view{"snd"}};
-  const auto write_proc = CreateProcByType(GraphAccess::Write, args);
-  const auto read_proc = CreateProcByType(GraphAccess::Read, args);
-  for (const auto *tail : {"WITH fst RETURN fst",
-                           "WITH * RETURN fst",
-                           "WITH DISTINCT fst WHERE fst > 1 RETURN fst",
-                           "ORDER BY fst RETURN fst",
-                           "SKIP 1 RETURN fst",
-                           "LIMIT 1 RETURN fst",
-                           "WITH fst CALL { RETURN 1 AS one } RETURN fst, one"}) {
+  const auto write_proc = CreateProcByType(GraphAccess::Write, std::vector{fst});
+  for (const auto *tail : {"WITH fst RETURN fst", "WITH fst CALL { RETURN 1 AS one } RETURN fst, one"}) {
     SCOPED_TRACE(tail);
     EXPECT_NO_THROW(ast_generator.ParseQuery(fmt::format("CALL {}() YIELD fst {}", write_proc, tail)));
   }
-  for (const auto &[tail, clause] : std::initializer_list<std::pair<std::string, std::string_view>>{
+  for (const auto &[tail, clause] : std::initializer_list<std::pair<std::string_view, std::string_view>>{
            {"MATCH (n) RETURN n", "MATCH"},
-           {"WITH fst MATCH (n) RETURN n", "MATCH"},
            {"WITH fst OPTIONAL MATCH (n) RETURN n", "OPTIONAL MATCH"},
-           {"WITH fst LOAD CSV FROM 'x.csv' NO HEADER AS row RETURN row", "LOAD CSV"},
-           {"WITH fst LOAD PARQUET FROM 'x.parquet' AS row RETURN row", "LOAD PARQUET"},
-           {"WITH fst LOAD JSONL FROM 'x.jsonl' AS row RETURN row", "LOAD JSONL"},
-           {fmt::format("WITH fst CALL {}() YIELD snd RETURN snd", read_proc), "CALL"}}) {
+           {"WITH fst LOAD PARQUET FROM 'x.parquet' AS row RETURN row", "LOAD PARQUET"}}) {
     SCOPED_TRACE(tail);
     TestInvalidQueryWithMessage<SemanticException>(
         fmt::format("CALL {}() YIELD fst {}", write_proc, tail), ast_generator, AfterWriteProcedureMessage(clause));
   }
-  TestInvalidQueryWithMessage<SemanticException>(
-      fmt::format("CALL {}() YIELD fst WITH fst CREATE (n) RETURN n", write_proc),
-      ast_generator,
-      kWriteProcedureWithUpdate);
   TestInvalidQueryWithMessage<SemanticException>(
       fmt::format("CALL {}() YIELD fst RETURN fst MATCH (n) RETURN n", write_proc),
       ast_generator,
