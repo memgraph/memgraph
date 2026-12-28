@@ -533,22 +533,24 @@ TEST_F(QueryExecution, AWriteAboveAFilterLeavesItsReadsAloneWithFlagOn) {
   CHECK_A_WRITE_ABOVE_A_FILTER_LEAVES_ITS_READS_ALONE();
 }
 
-/// A slot stands in for a lookup only where that lookup would have read the same value, and a
-/// filter tests a row at an earlier view than a projection returns one at. Those answer differently
-/// for a record the query has already written, so a projection takes the record rather than a slot
-/// a predicate below it filled.
-#define CHECK_A_PROJECTION_DOES_NOT_TAKE_A_FILTERS_SLOT_ACROSS_A_WRITE()                                  \
-  do {                                                                                                    \
-    Execute("MATCH (n) DETACH DELETE n");                                                                 \
-    Execute("CREATE (a1 {id: 1}), (a2 {id: 2}), (b {p: 3}) CREATE (a1)-[:E]->(b) CREATE (a2)-[:E]->(b)"); \
-    /* The second path into b reaches it after the first path's write, which the projection returns  */   \
-    /* and the predicate below it never sees.                                                        */   \
-    auto rows = Execute(                                                                                  \
-        "MATCH (a)-[:E]->(b) WHERE a.id >= 1 AND b.p > 1 AND b.p < 10 "                                   \
-        "WITH b, b.p AS v SET b.p = 99 RETURN v ORDER BY v");                                             \
-    ASSERT_EQ(rows.size(), 2);                                                                            \
-    EXPECT_EQ(rows[0][0].ValueInt(), 3);                                                                  \
-    EXPECT_EQ(rows[1][0].ValueInt(), 99);                                                                 \
+/// A filter tests a record as the command found it. A projection that reads the record after an earlier row's write
+/// takes the record, not the slot that the filter filled.
+#define CHECK_A_PROJECTION_DOES_NOT_TAKE_A_FILTERS_SLOT_ACROSS_A_WRITE()                                           \
+  do {                                                                                                             \
+    auto const values = [this](std::string const &prefix) {                                                        \
+      Execute("MATCH (n) DETACH DELETE n");                                                                        \
+      Execute("CREATE (a1 {id: 1}), (a2 {id: 2}), (b {p: 3}) CREATE (a1)-[:E]->(b) CREATE (a2)-[:E]->(b)");        \
+      auto rows = Execute(prefix +                                                                                 \
+                          "MATCH (a)-[:E]->(b) WHERE a.id >= 1 AND b.p > 1 AND b.p < 10 "                          \
+                          "WITH b, b.p AS v SET b.p = 99 RETURN v ORDER BY v");                                    \
+      auto result = std::vector<int64_t>{};                                                                        \
+      for (auto const &row : rows) result.push_back(row[0].ValueInt());                                            \
+      return result;                                                                                               \
+    };                                                                                                             \
+    /* Nothing is buffered under a periodic commit, so the second row is projected after the first row's write. */ \
+    EXPECT_THAT(values("USING PERIODIC COMMIT 100 "), testing::ElementsAre(3, 99));                                \
+    /* Without one, a projection keeps its value past a later write, with or without the slot. */                  \
+    EXPECT_THAT(values(""), testing::ElementsAre(3, 3));                                                           \
   } while (false)
 
 /// Each stage of a read-modify-write chain reads what the stage before it wrote, so the value
