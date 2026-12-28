@@ -78,9 +78,9 @@ void ReplaceRelationshipEndpoint(mgp_list *args, mgp_graph *memgraph_graph, mgp_
     old_deleted = true;
 
     auto record = record_factory.NewRecord();
-    record.Insert(std::string(Refactor::kFromResult).c_str(), *new_relationship);
-    record.Insert(std::string(Refactor::kFromResultInput).c_str(), original_id);
-    record.Insert(std::string(Refactor::kFromResultOutput).c_str(), *new_relationship);
+    record.Insert(Refactor::kFromResult, *new_relationship);
+    record.Insert(Refactor::kResultInput, original_id);
+    record.Insert(Refactor::kResultOutput, *new_relationship);
   } catch (const std::exception &e) {
     if (fail_on_errors || old_deleted) {
       record_factory.SetErrorMessage(e.what());
@@ -95,8 +95,8 @@ void ReplaceRelationshipEndpoint(mgp_list *args, mgp_graph *memgraph_graph, mgp_
       }
     }
     auto record = record_factory.NewRecord();
-    record.Insert(std::string(Refactor::kFromResultInput).c_str(), original_id);
-    record.Insert(std::string(Refactor::kFromResultError).c_str(), std::string_view(e.what()));
+    record.Insert(Refactor::kResultInput, original_id);
+    record.Insert(Refactor::kResultError, std::string_view(e.what()));
   }
 }
 }  // namespace
@@ -185,8 +185,8 @@ void Refactor::InsertCloneNodesRecord(mgp_graph *graph, mgp_result *result, mgp_
   auto *record = mgp::result_new_record(result);
   if (record == nullptr) throw mg_exception::NotEnoughMemoryException();
 
-  mg_utility::InsertIntValueResult(record, std::string(kResultClonedNodeId).c_str(), cycle_id, memory);
-  mg_utility::InsertNodeValueResult(record, std::string(kResultNewNode).c_str(), node, memory);
+  mg_utility::InsertIntValueResult(record, kResultInput, cycle_id, memory);
+  mg_utility::InsertNodeValueResult(record, kResultOutput, node, memory);
   // `error` stays unset, which returns NULL.
 }
 
@@ -232,7 +232,7 @@ bool CheckIfStandin(const mgp::Node &node, const mgp::List &standin_nodes) {
 }
 
 void CloneNodesImpl(const std::vector<mgp::Node> &nodes, const mgp::List &standin_nodes, mgp::Graph &graph,
-                    const std::unordered_set<mgp::Value> &skip_props_searchable,
+                    const std::unordered_set<std::string_view> &skip_props_searchable,
                     std::map<mgp::Node, mgp::Node> &old_new_node_mirror, mgp_graph *memgraph_graph, mgp_result *result,
                     mgp_memory *memory) {
   for (const auto &node : nodes) {
@@ -246,7 +246,7 @@ void CloneNodesImpl(const std::vector<mgp::Node> &nodes, const mgp::List &standi
     }
 
     for (const auto &prop : node.Properties()) {
-      if (skip_props_searchable.empty() || !skip_props_searchable.contains(mgp::Value(prop.first))) {
+      if (!skip_props_searchable.contains(prop.first)) {
         new_node.SetProperty(prop.first, prop.second);
       }
     }
@@ -257,7 +257,7 @@ void CloneNodesImpl(const std::vector<mgp::Node> &nodes, const mgp::List &standi
 }
 
 void CloneRelsImpl(const std::vector<mgp::Relationship> &rels, const mgp::List &standin_nodes, mgp::Graph &graph,
-                   const std::unordered_set<mgp::Value> &skip_props_searchable,
+                   const std::unordered_set<std::string_view> &skip_props_searchable,
                    std::map<mgp::Node, mgp::Node> &old_new_node_mirror, mgp_graph * /*memgraph_graph*/,
                    mgp_result * /*result*/, mgp_memory * /*memory*/) {
   for (const auto &rel : rels) {
@@ -266,7 +266,7 @@ void CloneRelsImpl(const std::vector<mgp::Relationship> &rels, const mgp::List &
                                  GetStandinOrCopy(standin_nodes, rel.To(), old_new_node_mirror),
                                  rel.Type());
     for (const auto &prop : rel.Properties()) {
-      if (skip_props_searchable.empty() || !skip_props_searchable.contains(mgp::Value(prop.first))) {
+      if (!skip_props_searchable.contains(prop.first)) {
         new_relationship.SetProperty(prop.first, prop.second);
       }
     }
@@ -289,12 +289,14 @@ void Refactor::CloneNodesAndRels(mgp_graph *memgraph_graph, mgp_result *result, 
   }
   if (!config_map.At("skipProperties").IsNull()) {
     skip_props = config_map.At("skipProperties").ValueList();
-    if (!std::all_of(skip_props.begin(), skip_props.end(), [](const mgp::Value &key) { return key.IsString(); })) {
-      throw mgp::ValueException(
-          "Configuration map must consist of specific keys and values described in documentation.");
-    }
   }
-  const std::unordered_set<mgp::Value> skip_props_searchable{skip_props.begin(), skip_props.end()};
+  std::unordered_set<std::string_view> skip_props_searchable;
+  for (const auto &property_key : skip_props) {
+    if (!property_key.IsString()) {
+      throw mgp::ValueException("The skipProperties configuration entry must be a list of strings.");
+    }
+    skip_props_searchable.insert(property_key.ValueString());
+  }
 
   auto graph = mgp::Graph(memgraph_graph);
 
@@ -356,7 +358,7 @@ void Refactor::CloneSubgraph(mgp_list *args, mgp_graph *memgraph_graph, mgp_resu
       for (const auto &node : nodes_vector) {
         for (auto rel : node.OutRelationships()) {
           if (seen_nodes.contains(rel.To())) {
-            PushUnique(rels_vector, seen_rels, rel);
+            rels_vector.push_back(rel);
           }
         }
       }
@@ -507,9 +509,8 @@ void Refactor::Invert(mgp_list *args, mgp_graph *memgraph_graph, mgp_result *res
 
     auto relationship = InvertRel(graph, rel);
     auto record = record_factory.NewRecord();
-    record.Insert(std::string(kResultIdInvert).c_str(), relationship.Id().AsInt());
-    record.Insert(std::string(kResultRelationshipInvert).c_str(), relationship);
-    record.Insert(std::string(kResultErrorInvert).c_str(), "");
+    record.Insert(kResultInput, relationship.Id().AsInt());
+    record.Insert(kResultOutput, relationship);
   } catch (const std::exception &e) {
     record_factory.SetErrorMessage(e.what());
     return;
@@ -869,11 +870,10 @@ void Refactor::ExtractNode(mgp_list *args, mgp_graph *memgraph_graph, mgp_result
       graph.CreateRelationship(new_node, relationship.To(), out_type);
 
       auto record = record_factory.NewRecord();
-      record.Insert(std::string(kResultExtractNode1).c_str(), relationship.Id().AsInt());
+      record.Insert(kResultInput, relationship.Id().AsInt());
       graph.DeleteRelationship(relationship);
 
-      record.Insert(std::string(kResultExtractNode2).c_str(), new_node);
-      record.Insert(std::string(kResultExtractNode3).c_str(), "");
+      record.Insert(kResultOutput, new_node);
     };
 
     std::unordered_set<int64_t> ids;

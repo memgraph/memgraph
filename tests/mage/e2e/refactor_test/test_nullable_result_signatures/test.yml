@@ -1,7 +1,7 @@
 query: >
   CALL mg.procedures() YIELD name, signature
   WITH name, split(signature, ") :: ")[1] AS results
-  WHERE name IN ["refactor.clone_nodes", "refactor.clone_subgraph", "refactor.clone_subgraph_from_paths", "refactor.from", "refactor.to"]
+  WHERE name IN ["refactor.clone_nodes", "refactor.clone_subgraph", "refactor.clone_subgraph_from_paths", "refactor.extract_node", "refactor.from", "refactor.invert", "refactor.to"]
   RETURN name, results ORDER BY name
 output:
   - name: "refactor.clone_nodes"
@@ -10,7 +10,11 @@ output:
     results: "(error :: STRING?, input :: INTEGER, output :: NODE)"
   - name: "refactor.clone_subgraph_from_paths"
     results: "(error :: STRING?, input :: INTEGER, output :: NODE)"
+  - name: "refactor.extract_node"
+    results: "(error :: STRING?, input :: INTEGER, output :: NODE)"
   - name: "refactor.from"
     results: "(error :: STRING?, input :: INTEGER, output :: RELATIONSHIP?, relationship :: RELATIONSHIP?)"
+  - name: "refactor.invert"
+    results: "(error :: STRING?, input :: INTEGER, output :: RELATIONSHIP)"
   - name: "refactor.to"
     results: "(error :: STRING?, input :: INTEGER, output :: RELATIONSHIP?, relationship :: RELATIONSHIP?)"

@@ -42,14 +42,15 @@ constexpr const std::string_view kArgumentsCopyPropKeys = "copy_props_list";
 
 constexpr const std::string_view kResultCategorize = "status";
 
+/* results shared by clone_*, from, to, invert and extract_node */
+constexpr const char *kResultInput = "input";
+constexpr const char *kResultOutput = "output";
+constexpr const char *kResultError = "error";
 /* clone_nodes constants */
 constexpr const char *kProcedureCloneNodes = "clone_nodes";
 constexpr const char *kArgumentsNodesToClone = "nodes";
 constexpr const char *kArgumentsCloneRels = "withRelationships";
 constexpr const char *kArgumentsSkipPropClone = "skipProperties";
-constexpr const char *kResultClonedNodeId = "input";
-constexpr const char *kResultNewNode = "output";
-constexpr const char *kResultCloneNodeError = "error";
 
 /* clone_subgraph_from_paths constants */
 constexpr const char *kProcedureCSFP = "clone_subgraph_from_paths";
@@ -70,9 +71,6 @@ constexpr const char *kFromArg1 = "relationship";
 constexpr const char *kFromArg2 = "new_from";
 constexpr const char *kFromArg3 = "config";
 constexpr const char *kFromResult = "relationship";
-constexpr const char *kFromResultInput = "input";
-constexpr const char *kFromResultOutput = "output";
-constexpr const char *kFromResultError = "error";
 
 /* to constants */
 constexpr const char *kProcedureTo = "to";
@@ -80,9 +78,6 @@ constexpr const char *kToArg1 = "relationship";
 constexpr const char *kToArg2 = "new_to";
 constexpr const char *kToArg3 = "config";
 constexpr const char *kToResult = "relationship";
-constexpr const char *kToResultInput = "input";
-constexpr const char *kToResultOutput = "output";
-constexpr const char *kToResultError = "error";
 
 /* rename_label constants */
 constexpr std::string_view kProcedureRenameLabel = "rename_label";
@@ -106,11 +101,8 @@ constexpr std::string_view kReturnIdCollapseNode = "id_collapsed";
 constexpr std::string_view kReturnRelationshipCollapseNode = "new_relationship";
 
 /*invert constants*/
-constexpr std::string_view kProcedureInvert = "invert";
-constexpr std::string_view kArgumentRelationship = "relationship";
-constexpr std::string_view kResultRelationshipInvert = "output";
-constexpr std::string_view kResultIdInvert = "input";
-constexpr std::string_view kResultErrorInvert = "error";
+constexpr const char *kProcedureInvert = "invert";
+constexpr const char *kArgumentRelationship = "relationship";
 
 /* normalize_as_boolean constants */
 constexpr std::string_view kProcedureNormalizeAsBoolean = "normalize_as_boolean";
@@ -120,14 +112,11 @@ constexpr std::string_view kNormalizeAsBooleanArg3 = "true_values";
 constexpr std::string_view kNormalizeAsBooleanArg4 = "false_values";
 
 /* extract_node constants */
-constexpr std::string_view kProcedureExtractNode = "extract_node";
-constexpr std::string_view kExtractNodeArg1 = "relationships";
-constexpr std::string_view kExtractNodeArg2 = "labels";
-constexpr std::string_view kExtractNodeArg3 = "outType";
-constexpr std::string_view kExtractNodeArg4 = "inType";
-constexpr std::string_view kResultExtractNode1 = "input";
-constexpr std::string_view kResultExtractNode2 = "output";
-constexpr std::string_view kResultExtractNode3 = "error";
+constexpr const char *kProcedureExtractNode = "extract_node";
+constexpr const char *kExtractNodeArg1 = "relationships";
+constexpr const char *kExtractNodeArg2 = "labels";
+constexpr const char *kExtractNodeArg3 = "outType";
+constexpr const char *kExtractNodeArg4 = "inType";
 
 /* delete_and_reconnect constants */
 constexpr std::string_view kProcedureDeleteAndReconnect = "delete_and_reconnect";

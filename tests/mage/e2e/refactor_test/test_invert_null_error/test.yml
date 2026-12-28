@@ -1,0 +1,10 @@
+query: >
+  MATCH ()-[r:REL]->()
+  CALL refactor.invert(r) YIELD output, error
+  RETURN startNode(output).id AS from_id, endNode(output).id AS to_id, output.w AS w, error;
+
+output:
+  - from_id: 2
+    to_id: 1
+    w: 1
+    error: null

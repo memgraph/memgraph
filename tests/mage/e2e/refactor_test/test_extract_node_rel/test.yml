@@ -1,24 +1,28 @@
 query: >
   MATCH ()-[rel]->() CALL refactor.extract_node(rel,
-  ["NewLabel"],"OutRelationship", "InRelationship") YIELD output RETURN output ORDER BY output.id ASC
+  ["NewLabel"],"OutRelationship", "InRelationship") YIELD output, error RETURN output, error ORDER BY output.id ASC
 output:
   - output:
       labels:
         - NewLabel
       properties:
         id: 1
+    error: null
   - output:
       labels:
         - NewLabel
       properties:
         id: 2
+    error: null
   - output:
       labels:
         - NewLabel
       properties:
         id: 3
+    error: null
   - output:
       labels:
         - NewLabel
       properties:
         id: 4
+    error: null

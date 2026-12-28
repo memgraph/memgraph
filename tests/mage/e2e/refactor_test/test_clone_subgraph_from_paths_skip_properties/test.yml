@@ -1,6 +1,7 @@
 query: >
   MATCH p = (a:Node {id: 'a'})-[:REL]->(b:Node {id: 'b'})
-  CALL refactor.clone_subgraph_from_paths([p], {skipProperties: ['id']})
+  MATCH q = (b)
+  CALL refactor.clone_subgraph_from_paths([q, p], {skipProperties: ['id']})
   YIELD output, error
   RETURN output, error;
 
@@ -9,11 +10,11 @@ output:
         labels:
           - Node
         properties:
-          name: A
+          name: B
     error: null
   - output:
         labels:
           - Node
         properties:
-          name: B
+          name: A
     error: null
