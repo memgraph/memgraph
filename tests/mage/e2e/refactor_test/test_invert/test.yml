@@ -1,0 +1,14 @@
+query: >
+  MATCH ()-[r:REL]->()
+  WITH r, id(r) AS original_id
+  CALL refactor.invert(r) YIELD input, output, error
+  RETURN input = original_id AS input_is_original, id(output) = original_id AS same_relationship,
+         startNode(output).id AS from_id, endNode(output).id AS to_id, output.w AS w, error;
+
+output:
+  - input_is_original: true
+    same_relationship: false
+    from_id: 2
+    to_id: 1
+    w: 1
+    error: null
