@@ -57,6 +57,19 @@ Feature: ProcedureCall
             | 'mg.procedures' |
         And no side effects
 
+    Scenario: WITH aggregates the rows of a write procedure
+        When executing query:
+            """
+            UNWIND ['a', 'a', 'b'] AS s
+            CALL example_c.write_procedure(s) YIELD created_vertex AS v
+            WITH v.new_property AS p, count(v) AS c
+            RETURN p, c
+            """
+        Then the result should be:
+            | p   | c |
+            | 'a' | 2 |
+            | 'b' | 1 |
+
     Scenario: WITH LIMIT after a write procedure runs every call
         When executing query:
             """
