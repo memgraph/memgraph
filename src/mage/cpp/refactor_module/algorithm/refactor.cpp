@@ -506,10 +506,11 @@ void Refactor::Invert(mgp_list *args, mgp_graph *memgraph_graph, mgp_result *res
   try {
     auto graph = mgp::Graph(memgraph_graph);
     mgp::Relationship rel = arguments[0].ValueRelationship();
+    const auto original_id = rel.Id().AsInt();
 
     auto relationship = InvertRel(graph, rel);
     auto record = record_factory.NewRecord();
-    record.Insert(kResultInput, relationship.Id().AsInt());
+    record.Insert(kResultInput, original_id);
     record.Insert(kResultOutput, relationship);
   } catch (const std::exception &e) {
     record_factory.SetErrorMessage(e.what());
