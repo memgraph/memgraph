@@ -6825,6 +6825,40 @@ TEST_P(CypherMainVisitorTest, StandaloneClauseEndsUpdatePart) {
             (std::vector<std::string>{"Unwind", "Create", "With", "Match", "Return"}));
 }
 
+namespace {
+std::string AfterWriteProcedureMessage(std::string_view clause) {
+  return fmt::format(
+      "{} can't follow a write procedure call. Put the call in CALL (*) {{ ... RETURN ... }} and add a WITH after it, "
+      "so that later clauses see its writes.",
+      clause);
+}
+
+constexpr std::string_view kWriteProcedureWithUpdate{
+    "Write procedures cannot be used in queries that contains any update clauses!"};
+}  // namespace
+
+TEST_P(CypherMainVisitorTest, ClausesAfterWriteProcedureCall) {
+  auto &ast_generator = *GetParam();
+  static constexpr std::string_view fst{"fst"};
+  const auto write_proc = CreateProcByType(GraphAccess::Write, std::vector{fst});
+  for (const auto *tail : {"WITH fst RETURN fst", "WITH fst CALL { RETURN 1 AS one } RETURN fst, one"}) {
+    SCOPED_TRACE(tail);
+    EXPECT_NO_THROW(ast_generator.ParseQuery(fmt::format("CALL {}() YIELD fst {}", write_proc, tail)));
+  }
+  for (const auto &[tail, clause] : std::initializer_list<std::pair<std::string_view, std::string_view>>{
+           {"MATCH (n) RETURN n", "MATCH"},
+           {"WITH fst OPTIONAL MATCH (n) RETURN n", "OPTIONAL MATCH"},
+           {"WITH fst LOAD PARQUET FROM 'x.parquet' AS row RETURN row", "LOAD PARQUET"}}) {
+    SCOPED_TRACE(tail);
+    TestInvalidQueryWithMessage<SemanticException>(
+        fmt::format("CALL {}() YIELD fst {}", write_proc, tail), ast_generator, AfterWriteProcedureMessage(clause));
+  }
+  TestInvalidQueryWithMessage<SemanticException>(
+      fmt::format("CALL {}() YIELD fst RETURN fst MATCH (n) RETURN n", write_proc),
+      ast_generator,
+      "MATCH can't be put after RETURN clause or after an update.");
+}
+
 TEST_P(CypherMainVisitorTest, CallProcedureMultipleQueryPartsAfter) {
   auto &ast_generator = *GetParam();
   static constexpr std::string_view fst{"fst"};
@@ -6849,18 +6883,15 @@ TEST_P(CypherMainVisitorTest, CallProcedureMultipleQueryPartsAfter) {
       {
         SCOPED_TRACE("Write proc");
         const auto query_str = fmt::format(kQueryWithWith, write_proc, fst, snd, fst, snd, fst);
-        TestInvalidQueryWithMessage<SemanticException>(
-            query_str,
-            ast_generator,
-            "WITH can't be put after calling a writeable procedure, only RETURN clause can be put after.");
+        TestInvalidQueryWithMessage<SemanticException>(query_str, ast_generator, AfterWriteProcedureMessage("UNWIND"));
       }
       {
         SCOPED_TRACE("Write proc, standalone ORDER BY");
-        TestInvalidQueryWithMessage<SemanticException>(
-            fmt::format("CALL {}() YIELD {},{} ORDER BY {} RETURN {}", write_proc, fst, snd, fst, fst),
-            ast_generator,
-            "ORDER BY, SKIP and LIMIT can't be put after calling a writeable procedure, only RETURN clause can be put "
-            "after.");
+        const auto query_str =
+            fmt::format("CALL {}() YIELD {},{} ORDER BY {} RETURN {}", write_proc, fst, snd, fst, fst);
+        const auto *query = dynamic_cast<CypherQuery *>(ast_generator.ParseQuery(query_str));
+        ASSERT_NE(query, nullptr);
+        check_parsed_call_proc(*query, write_proc, GraphAccess::Write, 3);
       }
       {
         SCOPED_TRACE("Read proc");
@@ -6885,10 +6916,7 @@ TEST_P(CypherMainVisitorTest, CallProcedureMultipleQueryPartsAfter) {
       {
         SCOPED_TRACE("Write proc");
         const auto query_str = fmt::format(kQueryWithoutWith, write_proc, fst, snd, fst);
-        TestInvalidQueryWithMessage<SemanticException>(
-            query_str,
-            ast_generator,
-            "UNWIND can't be put after calling a writeable procedure, only RETURN clause can be put after.");
+        TestInvalidQueryWithMessage<SemanticException>(query_str, ast_generator, AfterWriteProcedureMessage("UNWIND"));
       }
       {
         SCOPED_TRACE("Read proc");
@@ -6909,10 +6937,7 @@ TEST_P(CypherMainVisitorTest, CallProcedureMultipleQueryPartsAfter) {
       {
         SCOPED_TRACE("Write proc");
         const auto query_str = fmt::format(kQueryWithWith, write_proc, fst, snd, fst, snd, fst);
-        TestInvalidQueryWithMessage<SemanticException>(
-            query_str,
-            ast_generator,
-            "WITH can't be put after calling a writeable procedure, only RETURN clause can be put after.");
+        TestInvalidQueryWithMessage<SemanticException>(query_str, ast_generator, kWriteProcedureWithUpdate);
       }
       {
         SCOPED_TRACE("Read proc");
@@ -6929,10 +6954,7 @@ TEST_P(CypherMainVisitorTest, CallProcedureMultipleQueryPartsAfter) {
       {
         SCOPED_TRACE("Write proc");
         const auto query_str = fmt::format(kQueryWithoutWith, write_proc, fst, snd, fst);
-        TestInvalidQueryWithMessage<SemanticException>(
-            query_str,
-            ast_generator,
-            "Update clause can't be put after calling a writeable procedure, only RETURN clause can be put after.");
+        TestInvalidQueryWithMessage<SemanticException>(query_str, ast_generator, kWriteProcedureWithUpdate);
       }
       {
         SCOPED_TRACE("Read proc");
@@ -6989,8 +7011,7 @@ TEST_P(CypherMainVisitorTest, CallProcedureMultipleQueryPartsBefore) {
     {
       SCOPED_TRACE("Write proc");
       const auto query_str = fmt::format(kQueryWithWriteQueryPart, write_proc, fst, snd, fst);
-      TestInvalidQueryWithMessage<SemanticException>(
-          query_str, ast_generator, "Write procedures cannot be used in queries that contains any update clauses!");
+      TestInvalidQueryWithMessage<SemanticException>(query_str, ast_generator, kWriteProcedureWithUpdate);
     }
     {
       SCOPED_TRACE("Read proc");
@@ -7026,18 +7047,12 @@ TEST_P(CypherMainVisitorTest, CallProcedureMultipleProcedures) {
   {
     SCOPED_TRACE("Write then read");
     const auto query_str = fmt::format("CALL {}() YIELD * CALL {}() YIELD * RETURN *", write_proc, read_proc);
-    TestInvalidQueryWithMessage<SemanticException>(
-        query_str,
-        ast_generator,
-        "CALL can't be put after calling a writeable procedure, only RETURN clause can be put after.");
+    TestInvalidQueryWithMessage<SemanticException>(query_str, ast_generator, AfterWriteProcedureMessage("CALL"));
   }
   {
     SCOPED_TRACE("Write twice");
     const auto query_str = fmt::format("CALL {}() YIELD * CALL {}() YIELD * RETURN *", write_proc, write_proc);
-    TestInvalidQueryWithMessage<SemanticException>(
-        query_str,
-        ast_generator,
-        "CALL can't be put after calling a writeable procedure, only RETURN clause can be put after.");
+    TestInvalidQueryWithMessage<SemanticException>(query_str, ast_generator, AfterWriteProcedureMessage("CALL"));
   }
 }
 
