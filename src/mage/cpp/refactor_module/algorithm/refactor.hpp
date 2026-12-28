@@ -43,46 +43,46 @@ constexpr const std::string_view kArgumentsCopyPropKeys = "copy_props_list";
 constexpr const std::string_view kResultCategorize = "status";
 
 /* clone_nodes constants */
-constexpr const std::string_view kProcedureCloneNodes = "clone_nodes";
-constexpr const std::string_view kArgumentsNodesToClone = "nodes";
-constexpr const std::string_view kArgumentsCloneRels = "withRelationships";
-constexpr const std::string_view kArgumentsSkipPropClone = "skipProperties";
-constexpr const std::string_view kResultClonedNodeId = "input";
-constexpr const std::string_view kResultNewNode = "output";
-constexpr const std::string_view kResultCloneNodeError = "error";
+constexpr const char *kProcedureCloneNodes = "clone_nodes";
+constexpr const char *kArgumentsNodesToClone = "nodes";
+constexpr const char *kArgumentsCloneRels = "withRelationships";
+constexpr const char *kArgumentsSkipPropClone = "skipProperties";
+constexpr const char *kResultClonedNodeId = "input";
+constexpr const char *kResultNewNode = "output";
+constexpr const char *kResultCloneNodeError = "error";
 
 /* clone_subgraph_from_paths constants */
-constexpr const std::string_view kProcedureCSFP = "clone_subgraph_from_paths";
-constexpr const std::string_view kArgumentsPath = "paths";
-constexpr const std::string_view kArgumentsConfigMap = "config";
+constexpr const char *kProcedureCSFP = "clone_subgraph_from_paths";
+constexpr const char *kArgumentsPath = "paths";
+constexpr const char *kArgumentsConfigMap = "config";
 
 /* clone_subgraph constants */
-constexpr const std::string_view kProcedureCloneSubgraph = "clone_subgraph";
-constexpr const std::string_view kArgumentsNodes = "nodes";
-constexpr const std::string_view kArgumentsRels = "rels";
+constexpr const char *kProcedureCloneSubgraph = "clone_subgraph";
+constexpr const char *kArgumentsNodes = "nodes";
+constexpr const char *kArgumentsRels = "rels";
 
 /* from/to shared config key */
 constexpr const std::string_view kConfigFailOnErrors = "failOnErrors";
 
 /* from constants */
-constexpr const std::string_view kProcedureFrom = "from";
-constexpr const std::string_view kFromArg1 = "relationship";
-constexpr const std::string_view kFromArg2 = "new_from";
-constexpr const std::string_view kFromArg3 = "config";
-constexpr const std::string_view kFromResult = "relationship";
-constexpr const std::string_view kFromResultInput = "input";
-constexpr const std::string_view kFromResultOutput = "output";
-constexpr const std::string_view kFromResultError = "error";
+constexpr const char *kProcedureFrom = "from";
+constexpr const char *kFromArg1 = "relationship";
+constexpr const char *kFromArg2 = "new_from";
+constexpr const char *kFromArg3 = "config";
+constexpr const char *kFromResult = "relationship";
+constexpr const char *kFromResultInput = "input";
+constexpr const char *kFromResultOutput = "output";
+constexpr const char *kFromResultError = "error";
 
 /* to constants */
-constexpr const std::string_view kProcedureTo = "to";
-constexpr const std::string_view kToArg1 = "relationship";
-constexpr const std::string_view kToArg2 = "new_to";
-constexpr const std::string_view kToArg3 = "config";
-constexpr const std::string_view kToResult = "relationship";
-constexpr const std::string_view kToResultInput = "input";
-constexpr const std::string_view kToResultOutput = "output";
-constexpr const std::string_view kToResultError = "error";
+constexpr const char *kProcedureTo = "to";
+constexpr const char *kToArg1 = "relationship";
+constexpr const char *kToArg2 = "new_to";
+constexpr const char *kToArg3 = "config";
+constexpr const char *kToResult = "relationship";
+constexpr const char *kToResultInput = "input";
+constexpr const char *kToResultOutput = "output";
+constexpr const char *kToResultError = "error";
 
 /* rename_label constants */
 constexpr std::string_view kProcedureRenameLabel = "rename_label";
