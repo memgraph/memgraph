@@ -13,6 +13,7 @@
 #include <concepts>
 #include <range/v3/all.hpp>
 #include "metrics/prometheus_metrics.hpp"
+#include "query/plan/bounded_sort.hpp"
 #include "query/plan/operator_evaluation.hpp"
 #include "query/relations/comparability.hpp"
 #include "query/relations/equality.hpp"
@@ -8604,6 +8605,11 @@ class OrderByCursor : public Cursor {
  public:
   friend class OrderByParallelCursor;
 
+  // The immediate Limit has already checked its expression for this execution.
+  void SetLimit(size_t limit) {
+    if (!parallel_execution_ && limit > 0) limit_ = limit;
+  }
+
   OrderByCursor(const OrderBy &self, utils::MemoryResource *mem, metrics::DatabaseMetricHandles &metric_handles,
                 bool parallel_execution = false)
       : self_(self),
@@ -8626,22 +8632,39 @@ class OrderByCursor : public Cursor {
       utils::pmr::vector<utils::pmr::vector<TypedValue>> order_by(query_mem);  // Cached for parallel merge
       utils::pmr::vector<utils::pmr::vector<TypedValue>> output(query_mem);    // Cached, query memory
 
+      utils::pmr::vector<size_t> heap(query_mem);
+      utils::pmr::vector<TypedValue> order_by_elem(query_mem);
       while (input_cursor_->Pull(frame, context)) {
         // collect the order_by elements
-        utils::pmr::vector<TypedValue> order_by_elem(query_mem);
+        order_by_elem.clear();
         order_by_elem.reserve(self_.order_by_.size());
         for (auto const &expression_ptr : self_.order_by_) {
           order_by_elem.emplace_back(expression_ptr->Accept(evaluator));
         }
-        order_by.emplace_back(std::move(order_by_elem));
+        // The integer/null prefix has a total order. Once K better keys
+        // precede a row it cannot enter the result, even if later keys
+        // require the general sort. Never prune potentially unorderable keys.
+        std::optional<size_t> slot;
+        if (limit_) {
+          if (!std::ranges::all_of(order_by_elem, [](const auto &v) { return v.IsInt() || v.IsNull(); })) {
+            limit_.reset();
+          } else if (order_by.size() == *limit_) {
+            slot = detail::ReplaceWorst(heap, order_by, order_by_elem, self_.compare_.lex_cmp());
+            if (!slot) continue;
+          }
+        }
+        if (!slot) {
+          order_by.emplace_back(std::move(order_by_elem));
+          output.emplace_back(utils::pmr::vector<TypedValue>(query_mem));
+        }
 
-        // collect the output elements
-        utils::pmr::vector<TypedValue> output_elem(query_mem);
+        // Keep the output in the same slot as its key.
+        auto &output_elem = slot ? output[*slot] : output.back();
+        output_elem.clear();
         output_elem.reserve(self_.output_symbols_.size());
         for (const Symbol &output_sym : self_.output_symbols_) {
           output_elem.emplace_back(frame[output_sym]);
         }
-        output.emplace_back(std::move(output_elem));
       }
 
       // sorting with range zip
@@ -8687,6 +8710,7 @@ class OrderByCursor : public Cursor {
   void Reset() override {
     input_cursor_->Reset();
     did_pull_all_ = false;
+    limit_.reset();
     cache_.clear();
     cache_it_ = cache_.begin();
     if (parallel_execution_) {
@@ -8697,6 +8721,7 @@ class OrderByCursor : public Cursor {
 
  private:
   const OrderBy &self_;
+  std::optional<size_t> limit_;
   const UniqueCursorPtr input_cursor_;
   bool did_pull_all_{false};
   bool parallel_execution_{false};
@@ -13300,6 +13325,10 @@ bool Limit::LimitCursor::Pull(Frame &frame, ExecutionContext &context) {
                                 utils::SharedQuota::WorkersToBatch(*self_.parallel_execution_));
     } else {
       shared_quota_.emplace(static_cast<uint64_t>(limit_));
+      // A Skip or any other intervening cursor needs the original input.
+      if (auto *sort = dynamic_cast<OrderByCursor *>(input_cursor_.get())) {
+        sort->SetLimit(static_cast<size_t>(limit_));
+      }
     }
   }
 
