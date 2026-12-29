@@ -236,7 +236,7 @@ void LabelPropertyIndexAbortProcessor::CollectOnLabelRemoval(LabelId label, Vert
   const auto &it = lookup->l2p.find(label);
   if (it == lookup->l2p.end()) return;
 
-  auto dedup = std::set<LabelPropertyIndex::IndexInfo>{};
+  auto dedup = std::set<LabelPropertyIndexInfo>{};
   for (const auto &[property, index_info] : it->second) {
     for (auto const &info : index_info) {
       dedup.insert(info);

@@ -12,8 +12,10 @@
 #include "query/db_accessor.hpp"
 #include <cppitertools/filter.hpp>
 #include <cppitertools/imap.hpp>
+#include <memory>
 #include "query/graph.hpp"
 #include "query/virtual_graph.hpp"
+#include "storage/v2/exceptions.hpp"
 #include "storage/v2/id_types.hpp"
 #include "storage/v2/indices/point_index.hpp"
 #include "storage/v2/indices/text_index.hpp"
@@ -21,8 +23,22 @@
 #include "storage/v2/indices/vector_edge_index.hpp"
 #include "storage/v2/indices/vector_index.hpp"
 #include "storage/v2/storage_mode.hpp"
+#include "versioning/refusals.hpp"
+#ifdef MG_ENTERPRISE
+#include <functional>
+#include <vector>
+#include "versioning/branch_engine.hpp"
+#include "versioning/branch_index_scan.hpp"
+#endif
 
 namespace memgraph::query {
+
+#ifdef MG_ENTERPRISE
+std::string DbAccessor::BranchDatabaseName() const { return branch_ctx_->main().name(); }
+
+DbAccessor::NameView DbAccessor::BranchDatabaseNameView() const { return branch_ctx_->main().name_view(); }
+#endif
+
 SubgraphDbAccessor::SubgraphDbAccessor(query::DbAccessor db_accessor, Graph *graph)
     : db_accessor_(db_accessor), graph_(graph) {}
 
@@ -175,46 +191,140 @@ namespace {
 /// Narrows an expansion to the edges `graph` holds, keeping it a range that builds its accessors
 /// when they are looked at.
 auto KeptIn(Graph const *graph) {
-  return [graph](storage::EdgesVertexAccessorResult &&result) -> ExpandedEdgesResult {
+  return [graph](ExpandedEdgesResult &&result) -> ExpandedEdgesResult {
     auto const &graph_edges = graph->edges();
-    auto kept = result.edges.Filtered(
-        [&graph_edges](storage::EdgeAccessor const &edge) { return graph_edges.contains(EdgeAccessor{edge}); });
-    return ExpandedEdgesResult{.edges = ExpandedEdges{std::move(kept)}, .expanded_count = result.expanded_count};
+    return ExpandedEdgesResult{
+        .edges = result.edges.Filtered([&graph_edges](EdgeAccessor const &edge) { return graph_edges.contains(edge); }),
+        .expanded_count = result.expanded_count};
   };
 }
 
 }  // namespace
 
 storage::Result<ExpandedEdgesResult> SubgraphVertexAccessor::OutEdges(storage::View view) const {
-  return impl_.impl_.OutEdges(view, {}).transform(KeptIn(graph_));
+  return impl_.OutEdges(view).transform(KeptIn(graph_));
 }
 
 storage::Result<ExpandedEdgesResult> SubgraphVertexAccessor::InEdges(storage::View view) const {
-  return impl_.impl_.InEdges(view, {}).transform(KeptIn(graph_));
+  return impl_.InEdges(view).transform(KeptIn(graph_));
 }
 
-bool DbAccessor::TextIndexExists(const std::string &index_name) const { return accessor_->TextIndexExists(index_name); }
+storage::Storage::Accessor &DbAccessor::SchemaAccessor() const {
+#ifdef MG_ENTERPRISE
+  if (branch_ctx_ != nullptr) return branch_ctx_->historical();
+#endif
+  return *accessor_;
+}
+
+#ifdef MG_ENTERPRISE
+std::optional<VertexAccessor> DbAccessor::BranchFindVertex(storage::Gid gid, storage::View view) {
+  auto maybe_vertex = branch_ctx_->ResolveVertex(gid, view);
+  if (maybe_vertex) return VertexAccessor(*maybe_vertex);
+  return std::nullopt;
+}
+
+std::optional<EdgeAccessor> DbAccessor::BranchFindEdge(storage::Gid gid, storage::View view) {
+  if (auto edge = branch_ctx_->ResolveEdge(gid, view)) return EdgeAccessor(*edge);
+  return std::nullopt;
+}
+
+std::optional<EdgeAccessor> DbAccessor::BranchFindEdge(storage::Gid edge_gid, storage::Gid from_vertex_gid,
+                                                       storage::View view) {
+  if (auto edge = branch_ctx_->ResolveEdge(edge_gid, from_vertex_gid, view)) return EdgeAccessor(*edge);
+  return std::nullopt;
+}
+
+VerticesIterable VerticesIterable::OfBranch(versioning::BranchContext &ctx, storage::View view) {
+  return VerticesIterable(versioning::ReopenableScan<storage::VertexAccessor>::Make(
+      [&ctx, view] { return versioning::ScanBranchVertices(ctx, view); }));
+}
+
+VerticesIterable VerticesIterable::OfBranch(versioning::BranchContext &ctx, storage::View view,
+                                            storage::LabelId label) {
+  return VerticesIterable(versioning::ReopenableScan<storage::VertexAccessor>::Make(
+      [&ctx, view, label] { return versioning::ScanBranchVertices(ctx, view, label); }));
+}
+
+VerticesIterable VerticesIterable::OfBranch(versioning::BranchContext &ctx, storage::View view, storage::LabelId label,
+                                            std::span<storage::PropertyPath const> properties,
+                                            std::span<storage::PropertyValueRange const> property_ranges,
+                                            storage::IndexOrder order) {
+  return VerticesIterable(versioning::ReopenableScan<storage::VertexAccessor>::Make(
+      versioning::OpenBranchLookup(ctx, view, label, properties, property_ranges, order)));
+}
+
+VerticesIterable VerticesIterable::OfBranch(versioning::BranchContext &ctx, storage::View view,
+                                            storage::PropertyId property) {
+  return VerticesIterable(versioning::ReopenableScan<storage::VertexAccessor>::Make(
+      [&ctx, view, property] { return versioning::ScanBranchVertices(ctx, view, property); }));
+}
+
+VerticesIterable VerticesIterable::OfBranch(versioning::BranchContext &ctx, storage::View view,
+                                            storage::PropertyId property,
+                                            std::optional<utils::Bound<storage::PropertyValue>> const &lower,
+                                            std::optional<utils::Bound<storage::PropertyValue>> const &upper) {
+  return VerticesIterable(
+      versioning::ReopenableScan<storage::VertexAccessor>::Make([&ctx, view, property, lower, upper] {
+        return versioning::ScanBranchVertices(ctx, view, property, lower, upper);
+      }));
+}
+
+VerticesIterable VerticesIterable::OfBranch(versioning::BranchContext &ctx, storage::View view,
+                                            storage::PropertyId property, storage::PropertyValueRange const &range) {
+  return VerticesIterable(versioning::ReopenableScan<storage::VertexAccessor>::Make(
+      [&ctx, view, property, range] { return versioning::ScanBranchVertices(ctx, view, property, range); }));
+}
+
+EdgesIterable EdgesIterable::OfBranch(versioning::BranchContext &ctx, storage::View view,
+                                      storage::EdgeTypeId edge_type) {
+  return EdgesIterable(versioning::ReopenableScan<storage::EdgeAccessor>::Make(
+      [&ctx, view, edge_type] { return versioning::ScanBranchEdges(ctx, view, edge_type); }));
+}
+
+EdgesIterable EdgesIterable::OfBranch(versioning::BranchContext &ctx, storage::View view, storage::EdgeTypeId edge_type,
+                                      storage::PropertyId property, storage::PropertyValueRange const &range) {
+  return EdgesIterable(
+      versioning::ReopenableScan<storage::EdgeAccessor>::Make([&ctx, view, edge_type, property, range] {
+        return versioning::ScanBranchEdges(ctx, view, edge_type, property, range);
+      }));
+}
+
+EdgesIterable EdgesIterable::OfBranch(versioning::BranchContext &ctx, storage::View view, storage::PropertyId property,
+                                      storage::PropertyValueRange const &range) {
+  return EdgesIterable(versioning::ReopenableScan<storage::EdgeAccessor>::Make(
+      [&ctx, view, property, range] { return versioning::ScanBranchEdges(ctx, view, property, range); }));
+}
+
+#endif
+
+bool DbAccessor::TextIndexExists(const std::string &index_name) const {
+  return SchemaAccessor().TextIndexExists(index_name);
+}
 
 std::vector<storage::TextSearchResult> DbAccessor::TextIndexSearch(const std::string &index_name,
                                                                    const std::string &search_query,
                                                                    text_search_mode search_mode,
                                                                    const storage::TextSearchConfig &config) const {
+  if (OnBranch()) throw storage::TextSearchException(versioning::kTextSearchOnBranch);
   return accessor_->TextIndexSearch(index_name, search_query, search_mode, config);
 }
 
 std::string DbAccessor::TextIndexAggregate(const std::string &index_name, const std::string &search_query,
                                            const std::string &aggregation_query) const {
+  if (OnBranch()) throw storage::TextSearchException(versioning::kTextSearchOnBranch);
   return accessor_->TextIndexAggregate(index_name, search_query, aggregation_query);
 }
 
 std::string DbAccessor::TextEdgeIndexAggregate(const std::string &index_name, const std::string &search_query,
                                                const std::string &aggregation_query) {
+  if (OnBranch()) throw storage::TextSearchException(versioning::kTextSearchOnBranch);
   return accessor_->TextEdgeIndexAggregate(index_name, search_query, aggregation_query);
 }
 
 std::vector<storage::TextEdgeSearchResult> DbAccessor::SearchEdgeTextIndex(
     const std::string &index_name, const std::string &search_query, text_search_mode search_mode,
     const storage::TextSearchConfig &config) const {
+  if (OnBranch()) throw storage::TextSearchException(versioning::kTextSearchOnBranch);
   return accessor_->SearchEdgeTextIndex(index_name, search_query, search_mode, config);
 }
 
@@ -224,20 +334,22 @@ bool DbAccessor::PointIndexExists(storage::LabelId label, storage::PropertyId pr
 
 std::vector<std::tuple<storage::VertexAccessor, double, double>> DbAccessor::VectorIndexSearchOnNodes(
     const std::string &index_name, uint64_t number_of_results, const std::vector<float> &vector) {
+  if (OnBranch()) throw storage::VectorSearchException(versioning::kVectorSearchOnBranch);
   return accessor_->VectorIndexSearchOnNodes(index_name, number_of_results, vector);
 }
 
 std::vector<std::tuple<storage::EdgeAccessor, double, double>> DbAccessor::VectorIndexSearchOnEdges(
     const std::string &index_name, uint64_t number_of_results, const std::vector<float> &vector) {
+  if (OnBranch()) throw storage::VectorSearchException(versioning::kVectorSearchOnBranch);
   return accessor_->VectorIndexSearchOnEdges(index_name, number_of_results, vector);
 }
 
 std::vector<storage::VectorIndexInfo> DbAccessor::ListAllVectorIndices() const {
-  return accessor_->ListAllVectorIndices();
+  return SchemaAccessor().ListAllVectorIndices();
 }
 
 std::vector<storage::VectorEdgeIndexInfo> DbAccessor::ListAllVectorEdgeIndices() const {
-  return accessor_->ListAllVectorEdgeIndices();
+  return SchemaAccessor().ListAllVectorEdgeIndices();
 }
 
 auto DbAccessor::PointVertices(storage::LabelId label, storage::PropertyId property,

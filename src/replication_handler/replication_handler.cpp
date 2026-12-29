@@ -21,6 +21,12 @@
 #include "storage/v2/inmemory/storage.hpp"
 #include "storage/v2/replication/enums.hpp"
 #include "utils/synchronized.hpp"
+#ifdef MG_ENTERPRISE
+#include "query/exceptions.hpp"
+
+#include <fmt/format.h>
+#include <fmt/ranges.h>
+#endif
 
 #include <spdlog/spdlog.h>
 
@@ -36,6 +42,23 @@ namespace rv = r::views;
 
 namespace {
 #ifdef MG_ENTERPRISE
+// Graph Versioning branches are not supported with replication in v1, and a replica never holds one: the replica role
+// is refused while any database (HOT or COLD) has branches. Empty when none (always, with versioning off).
+std::string BranchesBlockReplicaRole(dbms::DbmsHandler &dbms_handler, std::string_view action,
+                                     std::string_view remedy) {
+  auto const holders = dbms_handler.DatabasesWithBranches();
+  if (holders.empty()) return {};
+  return fmt::format(
+      "Cannot {} while branches exist: Graph Versioning branches are not supported with replication in v1. {} "
+      "Databases with branches: {}.",
+      action,
+      remedy,
+      fmt::join(holders, ", "));
+}
+
+constexpr std::string_view kSetReplicaAction = "set the replication role to REPLICA";
+constexpr std::string_view kDropBranchesRemedy = "Drop the branches first with DROP BRANCH, then retry.";
+
 void RecoverReplication(utils::Synchronized<ReplicationState, utils::RWSpinLock> &repl_state, system::System &system,
                         dbms::DbmsHandler &dbms_handler, auth::SynchedAuth &auth, parameters::Parameters &parameters) {
   /*
@@ -44,6 +67,14 @@ void RecoverReplication(utils::Synchronized<ReplicationState, utils::RWSpinLock>
 
   // Startup replication state (if recovered at startup)
   auto replica = [&dbms_handler, &repl_state, &auth, &system, &parameters](RoleReplicaData &data) {
+    if (auto const blocked = BranchesBlockReplicaRole(
+            dbms_handler,
+            "start as REPLICA",
+            "Start this instance as MAIN, drop the branches with DROP BRANCH, then set the REPLICA role again.");
+        !blocked.empty()) {
+      spdlog::critical("Starting as REPLICA with branches present. {}", blocked);
+      return false;
+    }
     return StartRpcServer(dbms_handler, repl_state, data, auth, system, parameters);
   };
 
@@ -245,6 +276,14 @@ bool ReplicationHandler::SetReplicationRoleMain() { return DoToMainPromotion({},
 bool ReplicationHandler::SetReplicationRoleReplica(const ReplicationServerConfig &config,
                                                    std::optional<utils::UUID> const &maybe_main_uuid) {
   try {
+#ifdef MG_ENTERPRISE
+    // Cheap early refusal, before waiting up to 2s per database for writers; re-checked under the lock below.
+    if (auto const blocked = BranchesBlockReplicaRole(dbms_handler_, kSetReplicaAction, kDropBranchesRemedy);
+        !blocked.empty()) {
+      spdlog::error("{}", blocked);
+      return false;
+    }
+#endif
     // Need to take read-only access to all databases so we have a guranteee all write txns are finished before demoting
     // to replica.
     std::vector<std::unique_ptr<storage::Storage::Accessor>> accs;
@@ -266,6 +305,14 @@ bool ReplicationHandler::SetReplicationRoleReplica(const ReplicationServerConfig
 
     auto locked_repl_state = repl_state_.TryLock();
 
+#ifdef MG_ENTERPRISE
+    if (auto const blocked = BranchesBlockReplicaRole(dbms_handler_, kSetReplicaAction, kDropBranchesRemedy);
+        !blocked.empty()) {
+      spdlog::error("{}", blocked);
+      return false;
+    }
+#endif
+
     dbms_handler_.ForEach([](dbms::DatabaseAccess db_acc) {
       // Pause TTL
       db_acc->ttl().Suspend();
@@ -280,6 +327,12 @@ bool ReplicationHandler::SetReplicationRoleReplica(const ReplicationServerConfig
 bool ReplicationHandler::TrySetReplicationRoleReplica(const ReplicationServerConfig &config) {
   try {
     auto locked_repl_state = repl_state_.TryLock();
+#ifdef MG_ENTERPRISE
+    if (auto const blocked = BranchesBlockReplicaRole(dbms_handler_, kSetReplicaAction, kDropBranchesRemedy);
+        !blocked.empty()) {
+      throw query::QueryRuntimeException("{}", blocked);
+    }
+#endif
     return SetReplicationRoleReplica_<false>(locked_repl_state, config);
   } catch (const utils::TryLockException & /* unused */) {
     return false;

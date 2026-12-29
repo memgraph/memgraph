@@ -20,6 +20,7 @@
 #include <boost/unordered/unordered_flat_map.hpp>
 #include "storage/v2/common_function_signatures.hpp"
 #include "storage/v2/durability/serialization.hpp"
+#include "storage/v2/durability/used_ids.hpp"
 #include "storage/v2/edge.hpp"
 #include "storage/v2/id_types.hpp"
 #include "storage/v2/indices/vector_index.hpp"
@@ -296,7 +297,7 @@ class VectorEdgeIndex {
   std::vector<std::pair<uint64_t, VectorEdgeTypeFilter const *>> GetIndicesByProperty(PropertyId property) const;
 
   /// @brief Serializes all vector edge indices to a durability encoder in one pass.
-  void SerializeAllVectorEdgeIndices(durability::BaseEncoder *encoder, std::unordered_set<uint64_t> &mapped_ids) const;
+  void SerializeAllVectorEdgeIndices(durability::BaseEncoder *encoder, durability::UsedIds &mapped_ids) const;
 
  private:
   /// @brief Sets up a new vector edge index structure without populating it.

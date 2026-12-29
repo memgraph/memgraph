@@ -13,6 +13,9 @@
 #pragma once
 
 #include <cstdint>
+#ifdef MG_ENTERPRISE
+#include <span>
+#endif
 
 #include "utils/memory.hpp"
 #include "utils/spin_lock.hpp"
@@ -59,6 +62,13 @@ class CommitLog final {
   /// Retrieve the oldest transaction still not marked as finished.
   uint64_t OldestActive();
 
+#ifdef MG_ENTERPRISE
+  /// The first id >= max(from, OldestActive()) that is neither finished nor in `skip`.
+  /// @param skip ascending, unique ids to pass over (live fork pins: unfinished by design, not readers)
+  /// @param from a lower bound the caller knows no unfinished, non-skipped id lies below
+  uint64_t OldestActiveSkipping(std::span<const uint64_t> skip, uint64_t from);
+#endif
+
   /**
    * Checks if txn is finished.
    * @param id Check if txn with id is finished
@@ -78,6 +88,11 @@ class CommitLog final {
   };
 
   void UpdateOldestActive();
+
+#ifdef MG_ENTERPRISE
+  /// First unfinished id >= from; `from` itself when no block tracks it. Caller holds lock_.
+  uint64_t FirstUnfinishedFrom(uint64_t from) const;
+#endif
 
   /// @throw std::bad_alloc
   Block *FindOrCreateBlock(uint64_t id);

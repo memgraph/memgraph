@@ -53,7 +53,7 @@ void AdvanceUntilValid_(auto &index_iterator, const auto &end, auto *&current_ve
 
 namespace memgraph::storage {
 
-bool InMemoryLabelIndex::RegisterIndex(LabelId label, ActiveIndicesUpdater const &updater) {
+bool LabelIndex::RegisterIndex(LabelId label, ActiveIndicesUpdater const &updater) {
   return index_.WithLock([&](std::shared_ptr<const IndexContainer> &index) {
     if (index->find(label) != index->cend()) return false;
     auto new_index = std::make_shared<IndexContainer>(*index);
@@ -75,7 +75,7 @@ bool InMemoryLabelIndex::RegisterIndex(LabelId label, ActiveIndicesUpdater const
   });
 }
 
-auto InMemoryLabelIndex::GetIndividualIndex(LabelId label) const -> std::shared_ptr<IndividualIndex> {
+auto LabelIndex::GetIndividualIndex(LabelId label) const -> std::shared_ptr<IndividualIndex> {
   return index_.WithReadLock(
       [&](std::shared_ptr<IndexContainer const> const &index) -> std::shared_ptr<IndividualIndex> {
         auto it1 = index->find(label);
@@ -85,14 +85,14 @@ auto InMemoryLabelIndex::GetIndividualIndex(LabelId label) const -> std::shared_
       });
 }
 
-auto InMemoryLabelIndex::PublishIndex(LabelId label, uint64_t commit_timestamp) -> bool {
+auto LabelIndex::PublishIndex(LabelId label, uint64_t commit_timestamp) -> bool {
   auto index = GetIndividualIndex(label);
   if (!index) return false;
   index->Publish(commit_timestamp, gauge_);
   return true;
 }
 
-void InMemoryLabelIndex::IndividualIndex::Publish(uint64_t commit_timestamp, metrics::GaugeHandle gauge) {
+void LabelIndex::IndividualIndex::Publish(uint64_t commit_timestamp, metrics::GaugeHandle gauge) {
   status.Commit(commit_timestamp);
   gauge_ = metrics::ScopedGauge{gauge.gauge};
 }
@@ -151,11 +151,11 @@ inline void TryInsertLabelIndex(Vertex &vertex, LabelId label, auto &&index_acce
   index_accessor.insert({&vertex, tx.start_timestamp});
 }
 
-auto InMemoryLabelIndex::PopulateIndex(
-    LabelId label, utils::SkipListDb<Vertex>::Accessor vertices,
-    const std::optional<durability::ParallelizedSchemaCreationInfo> &parallel_exec_info,
-    ActiveIndicesUpdater const &updater, ProgressCallback const &on_progress, Transaction const *tx,
-    CheckCancelFunction cancel_check) -> std::expected<void, IndexPopulateError> {
+auto LabelIndex::PopulateIndex(LabelId label, utils::SkipListDb<Vertex>::Accessor vertices,
+                               const std::optional<durability::ParallelizedSchemaCreationInfo> &parallel_exec_info,
+                               ActiveIndicesUpdater const &updater, ProgressCallback const &on_progress,
+                               Transaction const *tx, CheckCancelFunction cancel_check)
+    -> std::expected<void, IndexPopulateError> {
   auto index = GetIndividualIndex(label);
   if (!index) {
     MG_ASSERT(false, "It should not be possible to remove the index before populating it.");
@@ -192,14 +192,13 @@ auto InMemoryLabelIndex::PopulateIndex(
   return {};
 }
 
-auto InMemoryLabelIndex::GetActiveIndices() const -> std::shared_ptr<LabelIndex::ActiveIndices> {
+auto LabelIndex::GetActiveIndices() const -> std::shared_ptr<LabelIndex::ActiveIndices> {
   return std::make_shared<ActiveIndices>(index_.ReadCopy());
 }
 
-bool InMemoryLabelIndex::CreateIndexOnePass(
-    LabelId label, utils::SkipListDb<Vertex>::Accessor vertices,
-    const std::optional<durability::ParallelizedSchemaCreationInfo> &parallel_exec_info,
-    ActiveIndicesUpdater const &updater, ProgressCallback const &on_progress) {
+bool LabelIndex::CreateIndexOnePass(LabelId label, utils::SkipListDb<Vertex>::Accessor vertices,
+                                    const std::optional<durability::ParallelizedSchemaCreationInfo> &parallel_exec_info,
+                                    ActiveIndicesUpdater const &updater, ProgressCallback const &on_progress) {
   auto res = RegisterIndex(label, updater);
   if (!res) return false;
   auto res2 = PopulateIndex(label, std::move(vertices), parallel_exec_info, updater, on_progress);
@@ -211,16 +210,15 @@ bool InMemoryLabelIndex::CreateIndexOnePass(
   return PublishIndex(label, 0);
 }
 
-void InMemoryLabelIndex::ActiveIndices::UpdateOnAddLabel(LabelId added_label, Vertex *vertex_after_update,
-                                                         const Transaction &tx) {
+void LabelIndexActiveIndices::UpdateOnAddLabel(LabelId added_label, Vertex *vertex_after_update,
+                                               const Transaction &tx) {
   auto it = index_container_->find(added_label);
   if (it == index_container_->end()) return;
   auto acc = it->second->skiplist.access();
   acc.insert(Entry{vertex_after_update, tx.start_timestamp});
 }
 
-auto InMemoryLabelIndex::DropIndex(LabelId label, ActiveIndicesUpdater const &updater)
-    -> std::shared_ptr<IndividualIndex> {
+auto LabelIndex::DropIndex(LabelId label, ActiveIndicesUpdater const &updater) -> std::shared_ptr<IndividualIndex> {
   auto evicted = index_.WithLock([&](std::shared_ptr<IndexContainer const> &index) -> std::shared_ptr<IndividualIndex> {
     auto it = index->find(label);
     if (it == index->end()) [[unlikely]] {
@@ -237,9 +235,9 @@ auto InMemoryLabelIndex::DropIndex(LabelId label, ActiveIndicesUpdater const &up
   return evicted;
 }
 
-bool InMemoryLabelIndex::ActiveIndices::IndexExists(LabelId label) const { return index_container_->contains(label); }
+bool LabelIndexActiveIndices::IndexExists(LabelId label) const { return index_container_->contains(label); }
 
-bool InMemoryLabelIndex::ActiveIndices::IndexReady(LabelId label) const {
+bool LabelIndexActiveIndices::IndexReady(LabelId label) const {
   auto it = index_container_->find(label);
   if (it == index_container_->end()) [[unlikely]] {
     return false;
@@ -247,7 +245,7 @@ bool InMemoryLabelIndex::ActiveIndices::IndexReady(LabelId label) const {
   return it->second->status.IsReady();
 }
 
-std::vector<LabelId> InMemoryLabelIndex::ActiveIndices::ListIndices(uint64_t start_timestamp) const {
+std::vector<LabelId> LabelIndexActiveIndices::ListIndices(uint64_t start_timestamp) const {
   std::vector<LabelId> ret;
   ret.reserve(index_container_->size());
   for (const auto &item : *index_container_) {
@@ -256,8 +254,8 @@ std::vector<LabelId> InMemoryLabelIndex::ActiveIndices::ListIndices(uint64_t sta
   return ret;
 }
 
-uint64_t InMemoryLabelIndex::RemoveObsoleteEntries(Storage *storage, uint64_t oldest_active_start_timestamp,
-                                                   std::stop_token token, IndexArming const &arming) {
+uint64_t LabelIndex::RemoveObsoleteEntries(Storage *storage, uint64_t oldest_active_start_timestamp,
+                                           std::stop_token token, IndexArming const &arming) {
   CleanupAllIndices();
   auto maybe_stop = utils::ResettableCounter(2048);
   auto index_container = all_indices_.ReadCopy();
@@ -302,8 +300,7 @@ uint64_t InMemoryLabelIndex::RemoveObsoleteEntries(Storage *storage, uint64_t ol
       });
 }
 
-void InMemoryLabelIndex::ActiveIndices::AbortEntries(LabelIndex::AbortableInfo const &info,
-                                                     uint64_t exact_start_timestamp) {
+void LabelIndexActiveIndices::AbortEntries(LabelIndex::AbortableInfo const &info, uint64_t exact_start_timestamp) {
   for (auto const &[label, to_remove] : info) {
     auto it = index_container_->find(label);
     DMG_ASSERT(it != index_container_->end());
@@ -314,9 +311,9 @@ void InMemoryLabelIndex::ActiveIndices::AbortEntries(LabelIndex::AbortableInfo c
   }
 }
 
-InMemoryLabelIndex::Iterable::Iterable(utils::SkipListDb<InMemoryLabelIndex::Entry>::Accessor index_accessor,
-                                       utils::SkipListDb<Vertex>::ConstAccessor vertices_accessor, LabelId label,
-                                       View view, Storage *storage, Transaction *transaction, Gid max_gid)
+LabelIndex::Iterable::Iterable(utils::SkipListDb<LabelIndex::Entry>::Accessor index_accessor,
+                               utils::SkipListDb<Vertex>::ConstAccessor vertices_accessor, LabelId label, View view,
+                               Storage *storage, Transaction *transaction, Gid max_gid)
     : pin_accessor_(std::move(vertices_accessor)),
       index_accessor_(std::move(index_accessor)),
       label_(label),
@@ -325,8 +322,7 @@ InMemoryLabelIndex::Iterable::Iterable(utils::SkipListDb<InMemoryLabelIndex::Ent
       transaction_(transaction),
       max_gid_(max_gid) {}
 
-InMemoryLabelIndex::Iterable::Iterator::Iterator(Iterable *self,
-                                                 utils::SkipListDb<InMemoryLabelIndex::Entry>::Iterator index_iterator)
+LabelIndex::Iterable::Iterator::Iterator(Iterable *self, utils::SkipListDb<LabelIndex::Entry>::Iterator index_iterator)
     : self_(self),
       index_iterator_(index_iterator),
       current_vertex_accessor_(nullptr, self_->storage_, nullptr),
@@ -334,13 +330,13 @@ InMemoryLabelIndex::Iterable::Iterator::Iterator(Iterable *self,
   AdvanceUntilValid();
 }
 
-InMemoryLabelIndex::Iterable::Iterator &InMemoryLabelIndex::Iterable::Iterator::operator++() {
+LabelIndex::Iterable::Iterator &LabelIndex::Iterable::Iterator::operator++() {
   ++index_iterator_;
   AdvanceUntilValid();
   return *this;
 }
 
-void InMemoryLabelIndex::Iterable::Iterator::AdvanceUntilValid() {
+void LabelIndex::Iterable::Iterator::AdvanceUntilValid() {
   AdvanceUntilValid_(index_iterator_,
                      self_->index_accessor_.end(),
                      current_vertex_,
@@ -352,13 +348,13 @@ void InMemoryLabelIndex::Iterable::Iterator::AdvanceUntilValid() {
                      self_->max_gid_);
 }
 
-uint64_t InMemoryLabelIndex::ActiveIndices::ApproximateVertexCount(LabelId label) const {
+uint64_t LabelIndexActiveIndices::ApproximateVertexCount(LabelId label) const {
   auto it = index_container_->find(label);
   MG_ASSERT(it != index_container_->end(), "Index for label {} doesn't exist", label.AsUint());
   return it->second->skiplist.size();
 }
 
-void InMemoryLabelIndex::RunGC() {
+void LabelIndex::RunGC() {
   CleanupAllIndices();
   auto cpy = all_indices_.ReadCopy();
   for (auto &[index, _] : *cpy) {
@@ -366,8 +362,8 @@ void InMemoryLabelIndex::RunGC() {
   }
 }
 
-InMemoryLabelIndex::Iterable InMemoryLabelIndex::ActiveIndices::Vertices(LabelId label, View view, Storage *storage,
-                                                                         Transaction *transaction) {
+LabelIndex::Iterable LabelIndexActiveIndices::Vertices(LabelId label, View view, Storage *storage,
+                                                       Transaction *transaction) {
   DMG_ASSERT(storage->storage_mode_ == StorageMode::IN_MEMORY_TRANSACTIONAL ||
                  storage->storage_mode_ == StorageMode::IN_MEMORY_ANALYTICAL,
              "LabelIndex trying to access InMemory vertices from OnDisk!");
@@ -378,16 +374,16 @@ InMemoryLabelIndex::Iterable InMemoryLabelIndex::ActiveIndices::Vertices(LabelId
   return {it->second->skiplist.access(), std::move(vertices_acc), label, view, storage, transaction, max_gid};
 }
 
-InMemoryLabelIndex::Iterable InMemoryLabelIndex::ActiveIndices::Vertices(
-    LabelId label, utils::SkipListDb<Vertex>::ConstAccessor vertices_acc, View view, Storage *storage,
-    Transaction *transaction) {
+LabelIndex::Iterable LabelIndexActiveIndices::Vertices(LabelId label,
+                                                       utils::SkipListDb<Vertex>::ConstAccessor vertices_acc, View view,
+                                                       Storage *storage, Transaction *transaction) {
   const auto it = index_container_->find(label);
   MG_ASSERT(it != index_container_->end(), "Index for label {} doesn't exist", label.AsUint());
   const auto max_gid = Gid::FromUint(storage->vertex_id_.load(std::memory_order_acquire));
   return {it->second->skiplist.access(), std::move(vertices_acc), label, view, storage, transaction, max_gid};
 }
 
-InMemoryLabelIndex::ChunkedIterable InMemoryLabelIndex::ActiveIndices::ChunkedVertices(
+LabelIndex::ChunkedIterable LabelIndexActiveIndices::ChunkedVertices(
     LabelId label, utils::SkipListDb<Vertex>::ConstAccessor vertices_acc, View view, Storage *storage,
     Transaction *transaction, size_t num_chunks) {
   const auto it = index_container_->find(label);
@@ -397,12 +393,12 @@ InMemoryLabelIndex::ChunkedIterable InMemoryLabelIndex::ActiveIndices::ChunkedVe
       it->second->skiplist.access(), std::move(vertices_acc), label, view, storage, transaction, num_chunks, max_gid};
 }
 
-void InMemoryLabelIndex::SetIndexStats(const storage::LabelId &label, const storage::LabelIndexStats &stats) {
+void LabelIndex::SetIndexStats(const storage::LabelId &label, const storage::LabelIndexStats &stats) {
   auto locked_stats = stats_.Lock();
   locked_stats->insert_or_assign(label, stats);
 }
 
-std::optional<LabelIndexStats> InMemoryLabelIndex::GetIndexStats(const storage::LabelId &label) const {
+std::optional<LabelIndexStats> LabelIndex::GetIndexStats(const storage::LabelId &label) const {
   auto locked_stats = stats_.ReadLock();
   if (auto it = locked_stats->find(label); it != locked_stats->end()) {
     return it->second;
@@ -410,7 +406,7 @@ std::optional<LabelIndexStats> InMemoryLabelIndex::GetIndexStats(const storage::
   return {};
 }
 
-std::vector<LabelId> InMemoryLabelIndex::ClearIndexStats() {
+std::vector<LabelId> LabelIndex::ClearIndexStats() {
   std::vector<LabelId> deleted_indexes;
   auto locked_stats = stats_.Lock();
   deleted_indexes.reserve(locked_stats->size());
@@ -422,7 +418,7 @@ std::vector<LabelId> InMemoryLabelIndex::ClearIndexStats() {
 }
 
 // stats_ is a map with label as the key, so only one can exist at a time
-bool InMemoryLabelIndex::DeleteIndexStats(const storage::LabelId &label) {
+bool LabelIndex::DeleteIndexStats(const storage::LabelId &label) {
   auto locked_stats = stats_.Lock();
   for (auto it = locked_stats->cbegin(); it != locked_stats->cend(); ++it) {
     if (it->first == label) {
@@ -433,12 +429,12 @@ bool InMemoryLabelIndex::DeleteIndexStats(const storage::LabelId &label) {
   return false;
 }
 
-LabelIndex::AbortProcessor InMemoryLabelIndex::ActiveIndices::GetAbortProcessor() const {
+LabelIndex::AbortProcessor LabelIndexActiveIndices::GetAbortProcessor() const {
   std::call_once(indexed_labels_built_, [this] { indexed_labels_ = BuildIndexedLabels(); });
   return LabelIndex::AbortProcessor{indexed_labels_};
 }
 
-auto InMemoryLabelIndex::ActiveIndices::BuildIndexedLabels() const -> std::vector<LabelId> {
+auto LabelIndexActiveIndices::BuildIndexedLabels() const -> std::vector<LabelId> {
   std::vector<LabelId> res;
   res.reserve(index_container_->size());
   for (const auto &[label, _] : *index_container_) {
@@ -447,7 +443,7 @@ auto InMemoryLabelIndex::ActiveIndices::BuildIndexedLabels() const -> std::vecto
   return SortedUniqueIds(std::move(res));
 }
 
-void InMemoryLabelIndex::DropGraphClearIndices() {
+void LabelIndex::DropGraphClearIndices() {
   index_.WithLock([](auto &idx) { idx = std::make_shared<IndexContainer>(); });
   stats_->clear();
   all_indices_.WithLock([](std::shared_ptr<std::vector<AllIndicesEntry> const> &all_indices) {
@@ -455,15 +451,15 @@ void InMemoryLabelIndex::DropGraphClearIndices() {
   });
 }
 
-void InMemoryLabelIndex::CleanupAllIndices() {
+void LabelIndex::CleanupAllIndices() {
   storage::CleanupAllIndices(all_indices_, [](AllIndicesEntry const &e) { return e.index_.use_count(); });
 }
 
-void InMemoryLabelIndex::ChunkedIterable::Iterator::AdvanceUntilValid() {
+void LabelIndex::ChunkedIterable::Iterator::AdvanceUntilValid() {
   // NOTE: Using the skiplist end here to not store the end iterator in the class
   // The higher level != end will still be correct
   AdvanceUntilValid_(index_iterator_,
-                     utils::SkipListDb<InMemoryLabelIndex::Entry>::ChunkedIterator{},
+                     utils::SkipListDb<LabelIndex::Entry>::ChunkedIterator{},
                      current_vertex_,
                      current_vertex_accessor_,
                      self_->storage_,
@@ -473,10 +469,10 @@ void InMemoryLabelIndex::ChunkedIterable::Iterator::AdvanceUntilValid() {
                      self_->max_gid_);
 }
 
-InMemoryLabelIndex::ChunkedIterable::ChunkedIterable(
-    utils::SkipListDb<InMemoryLabelIndex::Entry>::Accessor index_accessor,
-    utils::SkipListDb<Vertex>::ConstAccessor vertices_accessor, LabelId label, View view, Storage *storage,
-    Transaction *transaction, size_t num_chunks, Gid max_gid)
+LabelIndex::ChunkedIterable::ChunkedIterable(utils::SkipListDb<LabelIndex::Entry>::Accessor index_accessor,
+                                             utils::SkipListDb<Vertex>::ConstAccessor vertices_accessor, LabelId label,
+                                             View view, Storage *storage, Transaction *transaction, size_t num_chunks,
+                                             Gid max_gid)
     : pin_accessor_(std::move(vertices_accessor)),
       index_accessor_(std::move(index_accessor)),
       label_(label),

@@ -34,7 +34,7 @@ function(mage_add_rust_module crate_dir lib_name)
         ${_src}/Cargo.toml
         ${CMAKE_CURRENT_SOURCE_DIR}/rsmgp-sys/Cargo.toml
         ${CMAKE_CURRENT_SOURCE_DIR}/rsmgp-sys/build.rs
-        ${CMAKE_CURRENT_SOURCE_DIR}/rsmgp-sys/mgp/mg_procedure.h)
+        ${CMAKE_SOURCE_DIR}/include/mg_procedure.h)
 
     add_custom_command(
         OUTPUT ${_dist}

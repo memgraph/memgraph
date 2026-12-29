@@ -255,3 +255,33 @@ Feature: Foreach
      | ({age: 2}) |
      | ({age: 3}) |
    And no side effects
+
+    Scenario: CREATE inside FOREACH with a label from a pattern comprehension
+        Given an empty graph
+        And having executed:
+            """
+            CREATE (:A {n: 'a', l: 'A'})-[:R]->(:B {n: 'b', l: 'B'}), (:A:B {n: 'ab', l: 'C'}), (:C {n: 'c'})
+            """
+        When executing query:
+            """
+            MATCH (a {n: 'a'}) FOREACH (i IN [1, 2] | CREATE (:$([(a)-->(x) | x.l + toString(i)]))) WITH DISTINCT a
+            MATCH (m) WHERE m:B1 OR m:B2 RETURN labels(m) AS l ORDER BY l
+            """
+        Then the result should be:
+            | l      |
+            | ['B1'] |
+            | ['B2'] |
+
+    Scenario: SET a dynamic label inside FOREACH
+        Given an empty graph
+        And having executed:
+            """
+            CREATE (:A {n: 'a', l: 'A'})-[:R]->(:B {n: 'b', l: 'B'}), (:A:B {n: 'ab', l: 'C'}), (:C {n: 'c'})
+            """
+        When executing query:
+            """
+            MATCH (n {n: 'c'}) FOREACH (x IN ['P', 'Q'] | SET n:$(x)) RETURN n:P AND n:Q AS t
+            """
+        Then the result should be:
+            | t    |
+            | true |

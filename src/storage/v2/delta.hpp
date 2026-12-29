@@ -268,7 +268,7 @@ struct Delta {
 
   // DELETE_DESERIALIZED_OBJECT is used to load data from disk committed by past txs.
   // Because of this object was created in past txs, we create timestamp by ourselves inside instead of having it from
-  // current tx. This timestamp we got from RocksDB timestamp stored in key.
+  // current tx.
   Delta(DeleteDeserializedObjectTag /*tag*/, uint64_t ts, std::optional<std::string_view> old_disk_key,
         utils::PageSlabMemoryResource *res)
       : commit_info(std::pmr::polymorphic_allocator<Delta>{res}.new_object<CommitInfo>(ts)),
@@ -390,6 +390,18 @@ struct Delta {
     } vertex_edge;
   };
 };
+
+#ifdef MG_ENTERPRISE
+// Before-image sentinel for a SET_PROPERTY delta whose old value was an explicit null (PropertyStore::SetExplicitNull),
+// as opposed to an absent key. Only the versioning overlay writer assigns it, after constructing the delta. Every stock
+// reader dereferences it as a plain Null; abort alone distinguishes it, to restore the explicit null instead of
+// erasing the key. Static storage: never slab-allocated, so GC and slab release must not (and do not) free or destroy
+// it (delta_container.hpp registers only vector-index before-images for destruction, and this one is Null).
+// Identity is its meaning: never write to it or move from it.
+inline pmr::PropertyValue kExplicitNullBeforeImage{};
+
+inline bool IsExplicitNullBeforeImage(pmr::PropertyValue const *value) { return value == &kExplicitNullBeforeImage; }
+#endif
 
 constexpr bool CanBeNonSequential(Delta::Action action) noexcept {
   return action == Delta::Action::REMOVE_IN_EDGE || action == Delta::Action::REMOVE_OUT_EDGE;

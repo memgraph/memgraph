@@ -77,8 +77,9 @@ utils::ResourceLockGuard AcquireGuardOrThrow(Storage *storage, StorageAccessType
 Storage::Storage(Config config, StorageMode storage_mode, PlanInvalidatorPtr invalidator,
                  metrics::DatabaseMetricHandles metric_handles, memory::ArenaPool *db_arena_pool,
                  utils::MemoryTracker *db_embedding_memory_tracker,
-                 std::function<std::unique_ptr<DatabaseProtector>()> database_protector_factory)
-    : name_id_mapper_(std::make_unique<NameIdMapper>()),
+                 std::function<std::unique_ptr<DatabaseProtector>()> database_protector_factory,
+                 std::shared_ptr<NameIdMapper> shared_name_id_mapper)
+    : name_id_mapper_(shared_name_id_mapper ? std::move(shared_name_id_mapper) : std::make_shared<NameIdMapper>()),
       config_(config),
       isolation_level_(config.transaction.isolation_level),
       storage_mode_(storage_mode),
@@ -147,6 +148,27 @@ Storage::Accessor::Accessor(Storage *storage, std::optional<IsolationLevel> over
 }
 
 void Storage::Accessor::TakeHold(LentHold hold) noexcept { guard_ = std::move(hold.guard); }
+#ifdef MG_ENTERPRISE
+Storage::Accessor::Accessor(HistoricalAccess /* tag */, Storage *storage,
+                            std::function<Transaction()> build_transaction,
+                            const std::optional<std::chrono::milliseconds> timeout)
+    : storage_(storage),
+      guard_(AcquireGuardOrThrow(storage, StorageAccessType::READ, timeout)),
+      transaction_(build_transaction()),
+      is_transaction_active_(true),
+      original_access_type_(StorageAccessType::READ) {}
+
+Storage::Accessor::Accessor(HistoricalAccess /* tag */, Storage *storage,
+                            std::function<Transaction()> build_transaction, LentHold hold)
+    : storage_(storage),
+      // The lender still owns the hold the transaction is built under; guard_ stays empty until TakeHold().
+      transaction_(build_transaction()),
+      is_transaction_active_(true),
+      original_access_type_(StorageAccessType::READ) {
+  MG_ASSERT(hold.guard.owns_lock() && hold.guard.mutex() == std::addressof(storage_->main_lock_),
+            "a borrower must be built on a held guard on its own storage's main_lock_");
+}
+#endif
 
 Storage::Accessor::Accessor(Accessor &&other) noexcept
     : storage_(other.storage_),
@@ -178,6 +200,16 @@ void Accessor::ReturnHold::operator()(Accessor *borrower) const {
   lender->guard_ = borrower->ReleaseGuard();
   delete borrower;
 }
+
+#ifdef MG_ENTERPRISE
+void Accessor::ReturnGuard::operator()(Accessor *borrower) const {
+  // Runs from a destructor, where a throw terminates, and ending the transaction allocates.
+  utils::MemoryTracker::OutOfMemoryExceptionBlocker const oom_blocker;
+  borrower->EndTransaction();
+  *lender = borrower->ReleaseGuard();
+  delete borrower;
+}
+#endif
 
 IsolationLevel Storage::GetIsolationLevel() const noexcept { return isolation_level_; }
 

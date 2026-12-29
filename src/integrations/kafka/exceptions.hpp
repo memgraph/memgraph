@@ -1,4 +1,4 @@
-// Copyright 2023 Memgraph Ltd.
+// Copyright 2026 Memgraph Ltd.
 //
 // Use of this software is governed by the Business Source License
 // included in the file licenses/BSL.txt; by using this file, you agree to be bound by the terms of the Business Source
@@ -36,6 +36,15 @@ class SettingCustomConfigFailed : public ConsumerFailedToInitializeException {
             consumer_name,
             fmt::format(R"(failed to set custom config ("{}": "{}"), because of error {})", key, value, error)) {}
   SPECIALIZE_GET_EXCEPTION_NAME(SettingCustomConfigFailed)
+};
+
+class CustomConfigNotAllowed : public ConsumerFailedToInitializeException {
+ public:
+  CustomConfigNotAllowed(const std::string_view consumer_name, const std::string_view key,
+                         const std::string_view reason)
+      : ConsumerFailedToInitializeException(
+            consumer_name, fmt::format(R"(custom config "{}" is not allowed, because {})", key, reason)) {}
+  SPECIALIZE_GET_EXCEPTION_NAME(CustomConfigNotAllowed)
 };
 
 class ConsumerRunningException : public KafkaStreamException {

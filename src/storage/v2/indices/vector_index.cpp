@@ -435,10 +435,9 @@ std::vector<VectorIndexSpec> VectorIndex::ListIndices() const {
   return result;
 }
 
-void VectorIndex::SerializeAllVectorIndices(durability::BaseEncoder *encoder,
-                                            std::unordered_set<uint64_t> &mapped_ids) const {
+void VectorIndex::SerializeAllVectorIndices(durability::BaseEncoder *encoder, durability::UsedIds &mapped_ids) const {
   auto write_mapping = [&](auto mapping) {
-    mapped_ids.insert(mapping.AsUint());
+    mapped_ids.Insert(mapping);
     encoder->WriteUint(mapping.AsUint());
   };
 

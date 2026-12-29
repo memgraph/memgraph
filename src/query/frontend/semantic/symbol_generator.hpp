@@ -15,7 +15,10 @@
 
 #pragma once
 
+#include <cstdint>
 #include <optional>
+#include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -79,10 +82,6 @@ class SymbolGenerator : public HierarchicalTreeVisitor {
   bool PostVisit(Foreach &) override;
   bool PostVisit(SetProperty & /*set_property*/) override;
   bool PostVisit(RemoveProperty & /*remove_property*/) override;
-  bool PreVisit(SetLabels &) override;
-  bool PostVisit(SetLabels & /*set_labels*/) override;
-  bool PreVisit(RemoveLabels &) override;
-  bool PostVisit(RemoveLabels & /*remove_labels*/) override;
   bool PreVisit(Delete & /*delete*/) override;
 
   // Expressions
@@ -116,6 +115,7 @@ class SymbolGenerator : public HierarchicalTreeVisitor {
   bool PostVisit(Pattern &) override;
   bool PreVisit(NodeAtom &) override;
   bool PostVisit(NodeAtom &) override;
+  bool PreVisit(LabelsTest &) override;
   bool PreVisit(EdgeAtom &) override;
   bool PostVisit(EdgeAtom &) override;
   bool PreVisit(PatternComprehension &) override;
@@ -153,8 +153,6 @@ class SymbolGenerator : public HierarchicalTreeVisitor {
     bool in_reduce{false};
     bool in_call_subquery{false};
     bool has_return{false};
-    bool in_set_labels{false};
-    bool in_remove_labels{false};
     bool in_pattern_comprehension{false};
     bool in_list_comprehension{false};
     /// Nesting depth of expressions that bind a per-element identifier and evaluate a body once per element: a list
@@ -180,6 +178,10 @@ class SymbolGenerator : public HierarchicalTreeVisitor {
     // Match. Identifiers created by naming vertices, edges and paths are *not*
     // stored in here.
     std::vector<Identifier *> identifiers_in_match;
+    // Visiting a node's dynamic label expressions: names resolve as in an expression (MATCH defers them).
+    bool in_label_leaf{false};
+    // Names a pattern inside this MATCH's label leaves declares; `PostVisit(Match &)` refuses one the MATCH binds.
+    std::vector<std::string> names_declared_in_label_leaves;
     std::unordered_set<std::string> prev_return_names{};
     std::unordered_set<std::string> curr_return_names{};
     bool has_periodic_commit{false};
@@ -229,6 +231,11 @@ class SymbolGenerator : public HierarchicalTreeVisitor {
   void VisitReturnBody(ReturnBody &body, Where *where = nullptr);
 
   void VisitWithIdentifiers(std::vector<Expression *>, const std::vector<Identifier *> &);
+  // A pattern declares `ident`: report a user-declared one to every enclosing MATCH whose label leaf holds it, clear
+  // its `user_declared_` if `mark_undeclared` (a filter then does not wait for it), and create its symbol.
+  Symbol DeclareInPattern(Identifier &ident, Symbol::Type type, bool shadows_outer_name, bool mark_undeclared);
+  // Whether a label leaf sees `name` now: above the `CALL {}` floor, with a body's WITH and import rules.
+  bool LabelLeafSees(const std::string &name) const;
 
   SymbolTable *symbol_table_;
 
@@ -237,9 +244,12 @@ class SymbolGenerator : public HierarchicalTreeVisitor {
   std::unordered_map<std::string, Identifier *> predefined_identifiers_;
   std::vector<Scope> scopes_;
   Scope global_scope_;
-  // Symbols the CREATE clause being visited declares. A pattern comprehension inside it may not reference one -
-  // see Visit(Identifier &). CREATE pushes no scope of its own, so this cannot be derived from `scopes_`.
-  std::unordered_set<Symbol> create_clause_symbols_;
+  // When the CREATE or MERGE operator writes a symbol its pattern holds. `kWithNode`: with the next node atom, which
+  // is the node itself or, for an edge, the node after it in the pattern.
+  enum class Written : uint8_t { kWithNode, kWithPattern, kYes };
+  // Symbols the CREATE clause, or the MERGE pattern, being visited writes. Neither pushes a scope, so this cannot be
+  // derived from `scopes_`. A label may not read an unwritten one, nor a comprehension a declared one.
+  std::unordered_map<Symbol, Written> written_pattern_symbols_;
   // Open subquery bodies, outermost first. External means created before the body, not visible outside it:
   // `CALL (v) {}` imports `v` without creating a symbol, so `v` keeps its outer position.
   std::vector<OpenSubquery> open_subqueries_;

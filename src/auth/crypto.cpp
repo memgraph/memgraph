@@ -223,10 +223,16 @@ auto ExtractSalt(std::string_view salt_durable) -> std::optional<std::array<char
 
 bool IsSalted(std::string_view hash) { return hash.size() == SHA_LENGTH + SALT_SIZE_DURABLE; }
 
+/// Compares without letting the time taken reveal how many leading characters matched,
+/// which would otherwise let a caller recover the stored hash one character at a time.
+bool EqualsConstantTime(std::string_view const lhs, std::string_view const rhs) {
+  return lhs.size() == rhs.size() && CRYPTO_memcmp(lhs.data(), rhs.data(), lhs.size()) == 0;
+}
+
 bool VerifyPassword(std::string_view password, std::string_view hash, const uint64_t number_of_iterations) {
   if (hash.size() == SHA_LENGTH) [[unlikely]] {
     // Just SHA256
-    return HashPassword(password, number_of_iterations, {}) == hash;
+    return EqualsConstantTime(HashPassword(password, number_of_iterations, {}), hash);
   }
 
   if (!IsSalted(hash)) {
@@ -236,7 +242,7 @@ bool VerifyPassword(std::string_view password, std::string_view hash, const uint
   if (!salt) {
     return false;
   }
-  return HashPassword(password, number_of_iterations, {salt->data(), salt->size()}) == hash;
+  return EqualsConstantTime(HashPassword(password, number_of_iterations, {salt->data(), salt->size()}), hash);
 }
 
 }  // namespace

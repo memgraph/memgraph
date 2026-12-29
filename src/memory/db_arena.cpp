@@ -23,6 +23,7 @@
 #include <string_view>
 #include <utility>
 
+#include "memory/global_memory_control.hpp"
 #include "utils/logging.hpp"
 
 #if USE_JEMALLOC
@@ -357,6 +358,10 @@ ArenaPool::~ArenaPool() noexcept {
 
     // First release all the tcached memory back to the arenas, then purge them
     DestroyAllTcaches();
+
+    // Held until the default hooks are restored, so no background decay pass skips our purge or runs on
+    // through these hooks after the pool is gone.
+    const BackgroundThreadsPause pause;
 
     // All arenas in the pool share the single `hooks_` struct. If restoring the
     // default hooks fails for ANY arena, that arena keeps these hooks installed,

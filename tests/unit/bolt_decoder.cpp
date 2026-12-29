@@ -13,7 +13,10 @@
 
 #include "bolt_common.hpp"
 #include "bolt_testdata.hpp"
+#include "communication/bolt/v1/constants.hpp"
+#include "communication/bolt/v1/decoder/chunked_decoder_buffer.hpp"
 #include "communication/bolt/v1/decoder/decoder.hpp"
+#include "communication/buffer.hpp"
 #include "timezone_handler.hpp"
 
 using memgraph::communication::bolt::Value;
@@ -48,6 +51,8 @@ class TestDecoderBuffer {
   }
 
   void Clear() { buffer_.clear(); }
+
+  size_t Size() const { return buffer_.size(); }
 
  private:
   std::vector<uint8_t> buffer_;
@@ -216,6 +221,114 @@ TEST_F(BoltDecoder, List) {
     ASSERT_EQ(val.size(), 15);
     for (int j = 0; j < 15; ++j) EXPECT_EQ(val[j].ValueInt(), j);
   }
+}
+
+TEST_F(BoltDecoder, ListLengthExceedingBufferIsRejectedBeforeAllocating) {
+  TestDecoderBuffer buffer;
+  DecoderT decoder(buffer);
+  Value dv;
+
+  // A List32 marker and a count of 2^32-1, in five bytes, with nothing after it.
+  buffer.Write((const uint8_t *)"\xD6\xFF\xFF\xFF\xFF", 5);
+  ASSERT_EQ(decoder.ReadValue(&dv), false);
+}
+
+TEST_F(BoltDecoder, StringLengthExceedingBufferIsRejectedBeforeAllocating) {
+  TestDecoderBuffer buffer;
+  DecoderT decoder(buffer);
+  Value dv;
+
+  // A String32 marker and a length of 2^32-1, in five bytes, with nothing after it.
+  // Sizing first takes the length at its word and allocates up to 4 GiB in one call.
+  buffer.Write((const uint8_t *)"\xD2\xFF\xFF\xFF\xFF", 5);
+  ASSERT_EQ(decoder.ReadValue(&dv), false);
+}
+
+TEST_F(BoltDecoder, ListWithEnoughBytesButTooFewElementsIsRejected) {
+  TestDecoderBuffer buffer;
+  DecoderT decoder(buffer);
+  Value dv;
+
+  // An element can be wider than a byte, so a count the byte check admits can still run
+  // the buffer dry mid-element. Fourteen one-byte elements then an Int16 missing its
+  // second payload byte: sixteen bytes present against a declared fifteen, so the count
+  // passes the byte check and the read loop is what has to refuse it.
+  buffer.Write((const uint8_t *)"\xD4\x0F", 2);
+  for (uint8_t i = 0; i < 14; ++i) buffer.Write(&i, 1);
+  buffer.Write((const uint8_t *)"\xC9\x01", 2);
+
+  ASSERT_EQ(decoder.ReadValue(&dv), false);
+}
+
+TEST_F(BoltDecoder, MultiChunkListArrivingOverManyBufferLoadsIsNotRefused) {
+  // Driven through the real ChunkedDecoderBuffer. The stub the other tests use hands
+  // over a whole message at once, so it cannot tell a bound reading the reassembled
+  // message from one reading a single chunk.
+  using memgraph::communication::bolt::kChunkMaxDataSize;
+  constexpr uint32_t kElements = 100'000;
+
+  std::vector<uint8_t> message;
+  message.push_back(0xD6);  // List32
+  for (int shift = 24; shift >= 0; shift -= 8) {
+    message.push_back(static_cast<uint8_t>((kElements >> shift) & 0xFF));
+  }
+  for (uint32_t i = 0; i < kElements; ++i) {
+    message.push_back(static_cast<uint8_t>(i % 0x7F));  // one-byte tiny int
+  }
+
+  // Framed the way a client frames it: chunks no larger than kChunkMaxDataSize, then
+  // the zero-length end marker. A size well under the maximum keeps several chunks in
+  // flight without filling the raw buffer exactly.
+  constexpr size_t kChunkSize = 20'000;
+  static_assert(kChunkSize <= kChunkMaxDataSize);
+  std::vector<uint8_t> framed;
+  for (size_t offset = 0; offset < message.size();) {
+    auto const take = std::min<size_t>(kChunkSize, message.size() - offset);
+    framed.push_back(static_cast<uint8_t>((take >> 8) & 0xFF));
+    framed.push_back(static_cast<uint8_t>(take & 0xFF));
+    framed.insert(framed.end(), message.begin() + offset, message.begin() + offset + take);
+    offset += take;
+  }
+  framed.push_back(0);
+  framed.push_back(0);
+
+  // The session sizes the raw buffer to one chunk and refills it from the socket, so
+  // deliver the bytes in pieces the same way. The bound reads the decoder buffer's
+  // accumulator, which keeps every chunk taken so far, not the raw buffer.
+  memgraph::communication::Buffer raw;
+  raw.write_end()->Resize(memgraph::communication::bolt::kChunkWholeSize);
+
+  memgraph::communication::bolt::ChunkedDecoderBuffer<memgraph::communication::Buffer::ReadEnd> decoder_buffer(
+      *raw.read_end());
+  memgraph::communication::bolt::Decoder<decltype(decoder_buffer)> decoder(decoder_buffer);
+
+  constexpr size_t kSocketRead = 4096;
+  auto chunk_state = memgraph::communication::bolt::ChunkState::Partial;
+  size_t delivered = 0;
+  int loads = 0;
+  int whole_chunks = 0;
+  while (chunk_state != memgraph::communication::bolt::ChunkState::Done && delivered < framed.size()) {
+    auto const stream_buffer = raw.write_end()->GetBuffer();
+    auto const take = std::min({kSocketRead, stream_buffer.len, framed.size() - delivered});
+    ASSERT_GT(take, 0U) << "raw buffer full and nothing consumed, so no progress is possible";
+    memcpy(stream_buffer.data, framed.data() + delivered, take);
+    raw.write_end()->Written(take);
+    delivered += take;
+    ++loads;
+
+    for (chunk_state = decoder_buffer.GetChunk(); chunk_state == memgraph::communication::bolt::ChunkState::Whole;
+         chunk_state = decoder_buffer.GetChunk()) {
+      ++whole_chunks;
+    }
+  }
+  ASSERT_EQ(chunk_state, memgraph::communication::bolt::ChunkState::Done);
+  ASSERT_GT(whole_chunks, 1) << "one chunk only, so this tests nothing";
+  ASSERT_GT(loads, 2) << "arrived in one load, so the split is untested";
+
+  Value dv;
+  ASSERT_EQ(decoder.ReadValue(&dv), true);
+  ASSERT_EQ(dv.type(), Value::Type::List);
+  ASSERT_EQ(dv.ValueList().size(), kElements);
 }
 
 TEST_F(BoltDecoder, Map) {

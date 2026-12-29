@@ -35,11 +35,10 @@ using memgraph::query::test_common::ToIntList;
 using memgraph::query::test_common::ToIntMap;
 using testing::UnorderedElementsAre;
 
-template <typename StorageType>
 class QueryPlanTest : public testing::Test {
  public:
   memgraph::storage::Config config = memgraph::storage::Config{.salient = {.name = memgraph::dbms::kDefaultDB}};
-  std::unique_ptr<memgraph::storage::Storage> db = std::make_unique<StorageType>(config);
+  std::unique_ptr<memgraph::storage::Storage> db = std::make_unique<memgraph::storage::InMemoryStorage>(config);
   AstStorage storage;
 
   void TearDown() override { CleanStorageDirs(); }
@@ -79,11 +78,7 @@ class QueryPlanTest : public testing::Test {
   }
 };
 
-using StorageTypes = ::testing::Types<memgraph::storage::InMemoryStorage>;
-
-TYPED_TEST_SUITE(QueryPlanTest, StorageTypes);
-
-TYPED_TEST(QueryPlanTest, Accumulate) {
+TEST_F(QueryPlanTest, Accumulate) {
   // simulate the following two query execution on an empty db
   // CREATE ({x:0})-[:T]->({x:0})
   // MATCH (n)--(m) SET n.x = n.x + 1, m.x = m.x + 1 RETURN n.x, m.x
@@ -91,10 +86,10 @@ TYPED_TEST(QueryPlanTest, Accumulate) {
   // with accumulation we expect them to be [[2, 2], [2, 2]]
 
   auto check = [&](bool accumulate) {
-    this->db.reset(nullptr);
-    this->CleanStorageDirs();
-    this->db = std::make_unique<TypeParam>(this->config);
-    auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+    db.reset(nullptr);
+    CleanStorageDirs();
+    db = std::make_unique<memgraph::storage::InMemoryStorage>(config);
+    auto storage_dba = db->Access(memgraph::storage::WRITE);
     memgraph::query::DbAccessor dba(storage_dba.get());
     auto prop = dba.NameToProperty("x");
 
@@ -107,8 +102,8 @@ TYPED_TEST(QueryPlanTest, Accumulate) {
 
     SymbolTable symbol_table;
 
-    auto n = MakeScanAll(this->storage, symbol_table, "n");
-    auto r_m = MakeExpand(this->storage,
+    auto n = MakeScanAll(storage, symbol_table, "n");
+    auto r_m = MakeExpand(storage,
                           symbol_table,
                           n.op_,
                           n.sym_,
@@ -133,7 +128,7 @@ TYPED_TEST(QueryPlanTest, Accumulate) {
     auto n_p_ne = NEXPR("n.p", n_p)->MapTo(symbol_table.CreateSymbol("n_p_ne", true));
     auto m_p_ne = NEXPR("m.p", m_p)->MapTo(symbol_table.CreateSymbol("m_p_ne", true));
     auto produce = MakeProduce(last_op, n_p_ne, m_p_ne);
-    auto context = MakeContext(this->storage, symbol_table, &dba);
+    auto context = MakeContext(storage, symbol_table, &dba);
     auto results = CollectProduce(*produce, &context);
     std::vector<int> results_data;
     for (const auto &row : results)
@@ -148,22 +143,22 @@ TYPED_TEST(QueryPlanTest, Accumulate) {
   check(true);
 }
 
-TYPED_TEST(QueryPlanTest, AccumulateAdvance) {
+TEST_F(QueryPlanTest, AccumulateAdvance) {
   // we simulate 'CREATE (n) WITH n AS n MATCH (m) RETURN m'
   // to get correct results we need to advance the command
   auto check = [&](bool advance) {
-    this->db.reset();
-    this->CleanStorageDirs();
-    this->db = std::make_unique<TypeParam>(this->config);
-    auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+    db.reset();
+    CleanStorageDirs();
+    db = std::make_unique<memgraph::storage::InMemoryStorage>(config);
+    auto storage_dba = db->Access(memgraph::storage::WRITE);
     memgraph::query::DbAccessor dba(storage_dba.get());
     SymbolTable symbol_table;
     NodeCreationInfo node;
     node.symbol = symbol_table.CreateSymbol("n", true);
     auto create = std::make_shared<CreateNode>(nullptr, node);
     auto accumulate = std::make_shared<Accumulate>(create, std::vector<Symbol>{node.symbol}, advance);
-    auto match = MakeScanAll(this->storage, symbol_table, "m", accumulate);
-    auto context = MakeContext(this->storage, symbol_table, &dba);
+    auto match = MakeScanAll(storage, symbol_table, "m", accumulate);
+    auto context = MakeContext(storage, symbol_table, &dba);
     EXPECT_EQ(advance ? 1 : 0, PullAll(*match.op_, &context));
   };
   check(false);
@@ -171,12 +166,11 @@ TYPED_TEST(QueryPlanTest, AccumulateAdvance) {
 }
 
 /** Test fixture for all the aggregation ops in one return. */
-template <typename StorageType>
-class QueryPlanAggregateOps : public QueryPlanTest<StorageType> {
+class QueryPlanAggregateOps : public QueryPlanTest {
  protected:
-  std::unique_ptr<memgraph::storage::Storage::Accessor> storage_dba{this->db->Access(memgraph::storage::WRITE)};
+  std::unique_ptr<memgraph::storage::Storage::Accessor> storage_dba{db->Access(memgraph::storage::WRITE)};
   memgraph::query::DbAccessor dba{storage_dba.get()};
-  memgraph::storage::PropertyId prop = this->db->NameToProperty("prop");
+  memgraph::storage::PropertyId prop = db->NameToProperty("prop");
 
   SymbolTable symbol_table;
 
@@ -207,54 +201,48 @@ class QueryPlanAggregateOps : public QueryPlanTest<StorageType> {
                                                               Aggregation::Op::COLLECT_LIST,
                                                               Aggregation::Op::COLLECT_MAP}) {
     // match all nodes and perform aggregations
-    auto n = MakeScanAll(this->storage, symbol_table, "n");
+    auto n = MakeScanAll(storage, symbol_table, "n");
     auto n_p = PROPERTY_LOOKUP(dba, IDENT("n")->MapTo(n.sym_), prop);
 
     std::vector<Expression *> aggregation_expressions(ops.size(), n_p);
     std::vector<Expression *> group_bys;
     if (with_group_by) group_bys.push_back(n_p);
     aggregation_expressions[0] = nullptr;
-    auto produce =
-        this->MakeAggregationProduce(n.op_, symbol_table, aggregation_expressions, ops, group_bys, {}, distinct);
-    auto context = MakeContext(this->storage, symbol_table, &dba);
+    auto produce = MakeAggregationProduce(n.op_, symbol_table, aggregation_expressions, ops, group_bys, {}, distinct);
+    auto context = MakeContext(storage, symbol_table, &dba);
     return CollectProduce(*produce, &context);
   }
 };
 
-TYPED_TEST_SUITE(QueryPlanAggregateOps, StorageTypes);
-
-TYPED_TEST(QueryPlanAggregateOps, PutsANaNAtTheEndTheSortPutsItAt) {
+TEST_F(QueryPlanAggregateOps, PutsANaNAtTheEndTheSortPutsItAt) {
   // A NaN is the largest number a sort reads, so a column holding one has it
   // last and MAX reports it. A fold that asked whether one number is greater
   // than another would be told no in both directions, and would keep whichever
   // row the scan happened to reach first.
-  ASSERT_TRUE(this->dba.InsertVertex().SetProperty(this->prop, memgraph::storage::PropertyValue(5.0)).has_value());
-  ASSERT_TRUE(
-      this->dba.InsertVertex().SetProperty(this->prop, memgraph::storage::PropertyValue(std::nan(""))).has_value());
-  ASSERT_TRUE(this->dba.InsertVertex().SetProperty(this->prop, memgraph::storage::PropertyValue(1.0)).has_value());
-  this->dba.AdvanceCommand();
+  ASSERT_TRUE(dba.InsertVertex().SetProperty(prop, memgraph::storage::PropertyValue(5.0)).has_value());
+  ASSERT_TRUE(dba.InsertVertex().SetProperty(prop, memgraph::storage::PropertyValue(std::nan(""))).has_value());
+  ASSERT_TRUE(dba.InsertVertex().SetProperty(prop, memgraph::storage::PropertyValue(1.0)).has_value());
+  dba.AdvanceCommand();
 
   // The helper reads the first aggregation as `count(*)`, so the two this test
   // is about are the second and the third.
-  auto results =
-      this->AggregationResults(false, false, {Aggregation::Op::COUNT, Aggregation::Op::MIN, Aggregation::Op::MAX});
+  auto results = AggregationResults(false, false, {Aggregation::Op::COUNT, Aggregation::Op::MIN, Aggregation::Op::MAX});
   ASSERT_EQ(results.size(), 1);
 
   EXPECT_EQ(results[0][1].ValueDouble(), 1.0);
   EXPECT_TRUE(std::isnan(results[0][2].ValueDouble()));
 }
 
-TYPED_TEST(QueryPlanAggregateOps, ReadsAColumnOfUnlikeTypesInTheOrderASortWould) {
+TEST_F(QueryPlanAggregateOps, ReadsAColumnOfUnlikeTypesInTheOrderASortWould) {
   // Every pair of unlike types has a position, so a column mixing them has a
   // first and a last like any other. A boolean sorts below every number.
-  ASSERT_TRUE(this->dba.InsertVertex().SetProperty(this->prop, memgraph::storage::PropertyValue(1)).has_value());
-  ASSERT_TRUE(this->dba.InsertVertex().SetProperty(this->prop, memgraph::storage::PropertyValue(true)).has_value());
-  this->dba.AdvanceCommand();
+  ASSERT_TRUE(dba.InsertVertex().SetProperty(prop, memgraph::storage::PropertyValue(1)).has_value());
+  ASSERT_TRUE(dba.InsertVertex().SetProperty(prop, memgraph::storage::PropertyValue(true)).has_value());
+  dba.AdvanceCommand();
 
   // The helper reads the first aggregation as `count(*)`, so the two this test
   // is about are the second and the third.
-  auto results =
-      this->AggregationResults(false, false, {Aggregation::Op::COUNT, Aggregation::Op::MIN, Aggregation::Op::MAX});
+  auto results = AggregationResults(false, false, {Aggregation::Op::COUNT, Aggregation::Op::MIN, Aggregation::Op::MAX});
   ASSERT_EQ(results.size(), 1);
 
   ASSERT_EQ(results[0][1].type(), TypedValue::Type::Bool);
@@ -263,7 +251,7 @@ TYPED_TEST(QueryPlanAggregateOps, ReadsAColumnOfUnlikeTypesInTheOrderASortWould)
   EXPECT_EQ(results[0][2].ValueInt(), 1);
 }
 
-TYPED_TEST(QueryPlanAggregateOps, AnswersAColumnOfListsTheSameWhateverItsLength) {
+TEST_F(QueryPlanAggregateOps, AnswersAColumnOfListsTheSameWhateverItsLength) {
   // A list is ordered by what it holds, so a list holding a value a sort
   // refuses leaves the pair unplaced and MIN has no answer for the column. The
   // refusal has to come from the column rather than from a pair, because a fold
@@ -273,20 +261,18 @@ TYPED_TEST(QueryPlanAggregateOps, AnswersAColumnOfListsTheSameWhateverItsLength)
       memgraph::storage::PropertyValue{memgraph::storage::PropertyValue::map_t{}},
   }};
 
-  ASSERT_TRUE(this->dba.InsertVertex().SetProperty(this->prop, a_list_holding_a_map).has_value());
-  this->dba.AdvanceCommand();
-  EXPECT_THROW(this->AggregationResults(false, false, {Aggregation::Op::COUNT, Aggregation::Op::MIN}),
-               QueryRuntimeException);
+  ASSERT_TRUE(dba.InsertVertex().SetProperty(prop, a_list_holding_a_map).has_value());
+  dba.AdvanceCommand();
+  EXPECT_THROW(AggregationResults(false, false, {Aggregation::Op::COUNT, Aggregation::Op::MIN}), QueryRuntimeException);
 
-  ASSERT_TRUE(this->dba.InsertVertex().SetProperty(this->prop, a_list_holding_a_map).has_value());
-  this->dba.AdvanceCommand();
-  EXPECT_THROW(this->AggregationResults(false, false, {Aggregation::Op::COUNT, Aggregation::Op::MIN}),
-               QueryRuntimeException);
+  ASSERT_TRUE(dba.InsertVertex().SetProperty(prop, a_list_holding_a_map).has_value());
+  dba.AdvanceCommand();
+  EXPECT_THROW(AggregationResults(false, false, {Aggregation::Op::COUNT, Aggregation::Op::MIN}), QueryRuntimeException);
 }
 
-TYPED_TEST(QueryPlanAggregateOps, WithData) {
-  this->AddData();
-  auto results = this->AggregationResults(false, false);
+TEST_F(QueryPlanAggregateOps, WithData) {
+  AddData();
+  auto results = AggregationResults(false, false);
 
   ASSERT_EQ(results.size(), 1);
   ASSERT_EQ(results[0].size(), 8);
@@ -336,39 +322,39 @@ TYPED_TEST(QueryPlanAggregateOps, WithData) {
   }
 }
 
-TYPED_TEST(QueryPlanAggregateOps, WithoutDataWithGroupBy) {
+TEST_F(QueryPlanAggregateOps, WithoutDataWithGroupBy) {
   {
-    auto results = this->AggregationResults(true, false, {Aggregation::Op::COUNT});
+    auto results = AggregationResults(true, false, {Aggregation::Op::COUNT});
     EXPECT_EQ(results.size(), 0);
   }
   {
-    auto results = this->AggregationResults(true, false, {Aggregation::Op::SUM});
+    auto results = AggregationResults(true, false, {Aggregation::Op::SUM});
     EXPECT_EQ(results.size(), 0);
   }
   {
-    auto results = this->AggregationResults(true, false, {Aggregation::Op::AVG});
+    auto results = AggregationResults(true, false, {Aggregation::Op::AVG});
     EXPECT_EQ(results.size(), 0);
   }
   {
-    auto results = this->AggregationResults(true, false, {Aggregation::Op::MIN});
+    auto results = AggregationResults(true, false, {Aggregation::Op::MIN});
     EXPECT_EQ(results.size(), 0);
   }
   {
-    auto results = this->AggregationResults(true, false, {Aggregation::Op::MAX});
+    auto results = AggregationResults(true, false, {Aggregation::Op::MAX});
     EXPECT_EQ(results.size(), 0);
   }
   {
-    auto results = this->AggregationResults(true, false, {Aggregation::Op::COLLECT_LIST});
+    auto results = AggregationResults(true, false, {Aggregation::Op::COLLECT_LIST});
     EXPECT_EQ(results.size(), 0);
   }
   {
-    auto results = this->AggregationResults(true, false, {Aggregation::Op::COLLECT_MAP});
+    auto results = AggregationResults(true, false, {Aggregation::Op::COLLECT_MAP});
     EXPECT_EQ(results.size(), 0);
   }
 }
 
-TYPED_TEST(QueryPlanAggregateOps, WithoutDataWithoutGroupBy) {
-  auto results = this->AggregationResults(false, false);
+TEST_F(QueryPlanAggregateOps, WithoutDataWithoutGroupBy) {
+  auto results = AggregationResults(false, false);
   ASSERT_EQ(results.size(), 1);
   ASSERT_EQ(results[0].size(), 8);
   // count(*)
@@ -393,11 +379,11 @@ TYPED_TEST(QueryPlanAggregateOps, WithoutDataWithoutGroupBy) {
   EXPECT_EQ(ToIntMap(results[0][7]).size(), 0);
 }
 
-TYPED_TEST(QueryPlanTest, AggregateGroupByValues) {
+TEST_F(QueryPlanTest, AggregateGroupByValues) {
   // Tests that distinct groups are aggregated properly for values of all types.
   // Also test the "remember" part of the Aggregation API as final results are
   // obtained via a property lookup of a remembered node.
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
 
   // a vector of memgraph::storage::PropertyValue to be set as property values on vertices
@@ -433,13 +419,12 @@ TYPED_TEST(QueryPlanTest, AggregateGroupByValues) {
   SymbolTable symbol_table;
 
   // match all nodes and perform aggregations
-  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto n = MakeScanAll(storage, symbol_table, "n");
   auto n_p = PROPERTY_LOOKUP(dba, IDENT("n")->MapTo(n.sym_), prop);
 
-  auto produce =
-      this->MakeAggregationProduce(n.op_, symbol_table, {n_p}, {Aggregation::Op::COUNT}, {n_p}, {n.sym_}, false);
+  auto produce = MakeAggregationProduce(n.op_, symbol_table, {n_p}, {Aggregation::Op::COUNT}, {n_p}, {n.sym_}, false);
 
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   auto results = CollectProduce(*produce, &context);
   ASSERT_EQ(results.size(), group_by_vals.size() - 2);
   std::unordered_set<TypedValue, TypedValue::Hash, TypedValue::BoolEqual> result_group_bys;
@@ -455,11 +440,11 @@ TYPED_TEST(QueryPlanTest, AggregateGroupByValues) {
       group_by_tvals.begin(), group_by_tvals.end() - 2, result_group_bys.begin(), TypedValue::BoolEqual{}));
 }
 
-TYPED_TEST(QueryPlanTest, AggregateMultipleGroupBy) {
+TEST_F(QueryPlanTest, AggregateMultipleGroupBy) {
   // in this test we have 3 different properties that have different values
   // for different records and assert that we get the correct combination
   // of values in our groups
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
 
   auto prop1 = dba.NameToProperty("prop1");
@@ -476,27 +461,27 @@ TYPED_TEST(QueryPlanTest, AggregateMultipleGroupBy) {
   SymbolTable symbol_table;
 
   // match all nodes and perform aggregations
-  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto n = MakeScanAll(storage, symbol_table, "n");
   auto n_p1 = PROPERTY_LOOKUP(dba, IDENT("n")->MapTo(n.sym_), prop1);
   auto n_p2 = PROPERTY_LOOKUP(dba, IDENT("n")->MapTo(n.sym_), prop2);
   auto n_p3 = PROPERTY_LOOKUP(dba, IDENT("n")->MapTo(n.sym_), prop3);
 
-  auto produce = this->MakeAggregationProduce(
+  auto produce = MakeAggregationProduce(
       n.op_, symbol_table, {n_p1}, {Aggregation::Op::COUNT}, {n_p1, n_p2, n_p3}, {n.sym_}, false);
 
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   auto results = CollectProduce(*produce, &context);
   EXPECT_EQ(results.size(), 2 * 3 * 5);
 }
 
-TYPED_TEST(QueryPlanTest, AggregateNoInput) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(QueryPlanTest, AggregateNoInput) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   SymbolTable symbol_table;
 
   auto two = LITERAL(2);
-  auto produce = this->MakeAggregationProduce(nullptr, symbol_table, {two}, {Aggregation::Op::COUNT}, {}, {}, false);
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto produce = MakeAggregationProduce(nullptr, symbol_table, {two}, {Aggregation::Op::COUNT}, {}, {}, false);
+  auto context = MakeContext(storage, symbol_table, &dba);
   auto results = CollectProduce(*produce, &context);
   EXPECT_EQ(1, results.size());
   EXPECT_EQ(1, results[0].size());
@@ -504,7 +489,7 @@ TYPED_TEST(QueryPlanTest, AggregateNoInput) {
   EXPECT_EQ(1, results[0][0].ValueInt());
 }
 
-TYPED_TEST(QueryPlanTest, AggregateCountEdgeCases) {
+TEST_F(QueryPlanTest, AggregateCountEdgeCases) {
   // tests for detected bugs in the COUNT aggregation behavior
   // ensure that COUNT returns correctly for
   //  - 0 vertices in database
@@ -513,20 +498,20 @@ TYPED_TEST(QueryPlanTest, AggregateCountEdgeCases) {
   //  - 2 vertices in database, property set on one
   //  - 2 vertices in database, property set on both
 
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   auto prop = dba.NameToProperty("prop");
 
   SymbolTable symbol_table;
 
-  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto n = MakeScanAll(storage, symbol_table, "n");
   auto n_p = PROPERTY_LOOKUP(dba, IDENT("n")->MapTo(n.sym_), prop);
 
   // returns -1 when there are no results
   // otherwise returns MATCH (n) RETURN count(n.prop)
   auto count = [&]() {
-    auto produce = this->MakeAggregationProduce(n.op_, symbol_table, {n_p}, {Aggregation::Op::COUNT}, {}, {}, false);
-    auto context = MakeContext(this->storage, symbol_table, &dba);
+    auto produce = MakeAggregationProduce(n.op_, symbol_table, {n_p}, {Aggregation::Op::COUNT}, {}, {}, false);
+    auto context = MakeContext(storage, symbol_table, &dba);
     auto results = CollectProduce(*produce, &context);
     if (results.size() == 0) return -1L;
     EXPECT_EQ(1, results.size());
@@ -564,13 +549,13 @@ TYPED_TEST(QueryPlanTest, AggregateCountEdgeCases) {
 // COUNT over a bare identifier, where the identifier is bound to Null for some rows. Null is
 // skipped by every aggregation, so a row whose identifier holds Null is not counted, and two
 // rows holding the same value are two counts unless DISTINCT says otherwise.
-TYPED_TEST(QueryPlanTest, AggregateCountIdentifierSkipsNull) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(QueryPlanTest, AggregateCountIdentifierSkipsNull) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   SymbolTable symbol_table;
 
   // UNWIND [1, Null, 2, Null, 2] AS x RETURN count(x), count(DISTINCT x)
-  auto input_expr = this->storage.template Create<PrimitiveLiteral>(
+  auto input_expr = storage.template Create<PrimitiveLiteral>(
       std::vector<memgraph::storage::ExternalPropertyValue>{memgraph::storage::ExternalPropertyValue(1),
                                                             memgraph::storage::ExternalPropertyValue(),
                                                             memgraph::storage::ExternalPropertyValue(2),
@@ -581,9 +566,9 @@ TYPED_TEST(QueryPlanTest, AggregateCountIdentifierSkipsNull) {
   auto unwind = std::make_shared<plan::Unwind>(nullptr, input_expr, x);
 
   auto count = [&](bool distinct) {
-    auto produce = this->MakeAggregationProduce(
+    auto produce = MakeAggregationProduce(
         unwind, symbol_table, {IDENT("x")->MapTo(x)}, {Aggregation::Op::COUNT}, {}, {}, distinct);
-    auto context = MakeContext(this->storage, symbol_table, &dba);
+    auto context = MakeContext(storage, symbol_table, &dba);
     auto results = CollectProduce(*produce, &context);
     EXPECT_EQ(1, results.size());
     EXPECT_EQ(TypedValue::Type::Int, results[0][0].type());
@@ -645,23 +630,23 @@ TYPED_TEST(QueryPlanTest, AggregateCollectKeepsNull) {
 // An aggregation with no grouping key holds on to its single accumulator rather than looking it
 // up per row. A reset clears the map that accumulator lives in, so the next pull has to build a
 // fresh one: accumulating through the old one would count the second pass on top of the first.
-TYPED_TEST(QueryPlanTest, AggregateNoGroupKeyStartsOverAfterReset) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(QueryPlanTest, AggregateNoGroupKeyStartsOverAfterReset) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   SymbolTable symbol_table;
 
   // UNWIND [1, 2, 3] AS x RETURN count(x)
-  auto input_expr = this->storage.template Create<PrimitiveLiteral>(
+  auto input_expr = storage.template Create<PrimitiveLiteral>(
       std::vector<memgraph::storage::ExternalPropertyValue>{memgraph::storage::ExternalPropertyValue(1),
                                                             memgraph::storage::ExternalPropertyValue(2),
                                                             memgraph::storage::ExternalPropertyValue(3)});
 
   auto x = symbol_table.CreateSymbol("x", true);
   auto unwind = std::make_shared<plan::Unwind>(nullptr, input_expr, x);
-  auto produce = this->MakeAggregationProduce(
-      unwind, symbol_table, {IDENT("x")->MapTo(x)}, {Aggregation::Op::COUNT}, {}, {}, false);
+  auto produce =
+      MakeAggregationProduce(unwind, symbol_table, {IDENT("x")->MapTo(x)}, {Aggregation::Op::COUNT}, {}, {}, false);
 
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   auto const result_symbol = context.symbol_table.at(*produce->named_expressions_[0]);
 
   Frame frame(context.symbol_table.max_position());
@@ -682,17 +667,17 @@ TYPED_TEST(QueryPlanTest, AggregateNoGroupKeyStartsOverAfterReset) {
 // SUM and AVG accumulate into the value they already hold, so the type of the running total has
 // to follow the same rules addition does: integers stay integers until a double joins them, and
 // from then on the total is a double whatever arrives after it.
-TYPED_TEST(QueryPlanTest, AggregateSumKeepsAdditionsTypeRules) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(QueryPlanTest, AggregateSumKeepsAdditionsTypeRules) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   SymbolTable symbol_table;
 
   auto sum_of = [&](std::vector<memgraph::storage::ExternalPropertyValue> values, Aggregation::Op op) {
-    auto input_expr = this->storage.template Create<PrimitiveLiteral>(std::move(values));
+    auto input_expr = storage.template Create<PrimitiveLiteral>(std::move(values));
     auto x = symbol_table.CreateSymbol("x", true);
     auto unwind = std::make_shared<plan::Unwind>(nullptr, input_expr, x);
-    auto produce = this->MakeAggregationProduce(unwind, symbol_table, {IDENT("x")->MapTo(x)}, {op}, {}, {}, false);
-    auto context = MakeContext(this->storage, symbol_table, &dba);
+    auto produce = MakeAggregationProduce(unwind, symbol_table, {IDENT("x")->MapTo(x)}, {op}, {}, {}, false);
+    auto context = MakeContext(storage, symbol_table, &dba);
     auto results = CollectProduce(*produce, &context);
     EXPECT_EQ(1, results.size());
     return results[0][0];
@@ -720,27 +705,26 @@ TYPED_TEST(QueryPlanTest, AggregateSumKeepsAdditionsTypeRules) {
   EXPECT_DOUBLE_EQ(mean.ValueDouble(), 1.5);
 }
 
-TYPED_TEST(QueryPlanTest, AggregateSumRejectsNonNumeric) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(QueryPlanTest, AggregateSumRejectsNonNumeric) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   SymbolTable symbol_table;
 
-  auto input_expr =
-      this->storage.template Create<PrimitiveLiteral>(std::vector<memgraph::storage::ExternalPropertyValue>{
-          memgraph::storage::ExternalPropertyValue(1), memgraph::storage::ExternalPropertyValue("not a number")});
+  auto input_expr = storage.template Create<PrimitiveLiteral>(std::vector<memgraph::storage::ExternalPropertyValue>{
+      memgraph::storage::ExternalPropertyValue(1), memgraph::storage::ExternalPropertyValue("not a number")});
   auto x = symbol_table.CreateSymbol("x", true);
   auto unwind = std::make_shared<plan::Unwind>(nullptr, input_expr, x);
   auto produce =
-      this->MakeAggregationProduce(unwind, symbol_table, {IDENT("x")->MapTo(x)}, {Aggregation::Op::SUM}, {}, {}, false);
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+      MakeAggregationProduce(unwind, symbol_table, {IDENT("x")->MapTo(x)}, {Aggregation::Op::SUM}, {}, {}, false);
+  auto context = MakeContext(storage, symbol_table, &dba);
   EXPECT_THROW(CollectProduce(*produce, &context), QueryRuntimeException);
 }
 
-TYPED_TEST(QueryPlanTest, AggregateFirstValueTypes) {
+TEST_F(QueryPlanTest, AggregateFirstValueTypes) {
   // testing exceptions that get emitted by the first-value
   // type check
 
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
 
   auto v1 = dba.InsertVertex();
@@ -752,14 +736,14 @@ TYPED_TEST(QueryPlanTest, AggregateFirstValueTypes) {
 
   SymbolTable symbol_table;
 
-  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto n = MakeScanAll(storage, symbol_table, "n");
   auto n_prop_string = PROPERTY_LOOKUP(dba, IDENT("n")->MapTo(n.sym_), prop_string);
   auto n_prop_int = PROPERTY_LOOKUP(dba, IDENT("n")->MapTo(n.sym_), prop_int);
   auto n_id = n_prop_string->expression_;
 
   auto aggregate = [&](Expression *expression, Aggregation::Op aggr_op) {
-    auto produce = this->MakeAggregationProduce(n.op_, symbol_table, {expression}, {aggr_op}, {}, {}, false);
-    auto context = MakeContext(this->storage, symbol_table, &dba);
+    auto produce = MakeAggregationProduce(n.op_, symbol_table, {expression}, {aggr_op}, {}, {}, false);
+    auto context = MakeContext(storage, symbol_table, &dba);
     CollectProduce(*produce, &context);
   };
 
@@ -787,12 +771,12 @@ TYPED_TEST(QueryPlanTest, AggregateFirstValueTypes) {
   aggregate(n_prop_int, Aggregation::Op::COLLECT_MAP);
 }
 
-TYPED_TEST(QueryPlanTest, AggregateTypes) {
+TEST_F(QueryPlanTest, AggregateTypes) {
   // testing exceptions that can get emitted by an aggregation
   // does not check all combinations that can result in an exception
   // (that logic is defined and tested by TypedValue)
 
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
 
   auto p1 = dba.NameToProperty("p1");  // has only string props
@@ -805,13 +789,13 @@ TYPED_TEST(QueryPlanTest, AggregateTypes) {
 
   SymbolTable symbol_table;
 
-  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto n = MakeScanAll(storage, symbol_table, "n");
   auto n_p1 = PROPERTY_LOOKUP(dba, IDENT("n")->MapTo(n.sym_), p1);
   auto n_p2 = PROPERTY_LOOKUP(dba, IDENT("n")->MapTo(n.sym_), p2);
 
   auto aggregate = [&](Expression *expression, Aggregation::Op aggr_op) {
-    auto produce = this->MakeAggregationProduce(n.op_, symbol_table, {expression}, {aggr_op}, {}, {}, false);
-    auto context = MakeContext(this->storage, symbol_table, &dba);
+    auto produce = MakeAggregationProduce(n.op_, symbol_table, {expression}, {aggr_op}, {}, {}, false);
+    auto context = MakeContext(storage, symbol_table, &dba);
     CollectProduce(*produce, &context);
   };
 
@@ -847,13 +831,12 @@ TYPED_TEST(QueryPlanTest, AggregateTypes) {
 
 #ifdef MG_ENTERPRISE
 /// Reading one restricted property by the two routes a query can take to it.
-template <typename StorageType>
-class QueryPlanPropertyPermission : public QueryPlanTest<StorageType> {
+class QueryPlanPropertyPermission : public QueryPlanTest {
  protected:
-  std::unique_ptr<memgraph::storage::Storage::Accessor> storage_dba{this->db->Access(memgraph::storage::WRITE)};
+  std::unique_ptr<memgraph::storage::Storage::Accessor> storage_dba{db->Access(memgraph::storage::WRITE)};
   memgraph::query::DbAccessor dba{storage_dba.get()};
-  memgraph::storage::LabelId label = this->db->NameToLabel("Item");
-  memgraph::storage::PropertyId prop = this->db->NameToProperty("value");
+  memgraph::storage::LabelId label = db->NameToLabel("Item");
+  memgraph::storage::PropertyId prop = db->NameToProperty("value");
 
   // A property restriction is only consulted under an enterprise licence; without one every read
   // is allowed, and these tests would pass while asserting nothing.
@@ -861,7 +844,7 @@ class QueryPlanPropertyPermission : public QueryPlanTest<StorageType> {
 
   void TearDown() override {
     memgraph::license::global_license_checker.DisableTesting();
-    QueryPlanTest<StorageType>::TearDown();
+    QueryPlanTest::TearDown();
   }
 
   /// Every vertex carries the label the restriction is keyed on, which is what lets the queries
@@ -900,18 +883,18 @@ class QueryPlanPropertyPermission : public QueryPlanTest<StorageType> {
   /// whether the aggregation saw any.
   std::vector<TypedValue> AggregatesThroughAggregation(memgraph::auth::User user) {
     SymbolTable symbol_table;
-    auto n = MakeScanAll(this->storage, symbol_table, "n");
+    auto n = MakeScanAll(storage, symbol_table, "n");
     auto n_p = PROPERTY_LOOKUP(dba, IDENT("n")->MapTo(n.sym_), prop);
-    auto produce = this->MakeAggregationProduce(n.op_,
-                                                symbol_table,
-                                                {n_p, n_p, n_p},
-                                                {Aggregation::Op::COUNT, Aggregation::Op::SUM, Aggregation::Op::MAX},
-                                                {},
-                                                {},
-                                                false);
+    auto produce = MakeAggregationProduce(n.op_,
+                                          symbol_table,
+                                          {n_p, n_p, n_p},
+                                          {Aggregation::Op::COUNT, Aggregation::Op::SUM, Aggregation::Op::MAX},
+                                          {},
+                                          {},
+                                          false);
 
     memgraph::glue::FineGrainedAuthChecker auth_checker{std::move(user), &dba};
-    auto context = MakeContextWithFineGrainedChecker(this->storage, symbol_table, &dba, &auth_checker);
+    auto context = MakeContextWithFineGrainedChecker(storage, symbol_table, &dba, &auth_checker);
     auto results = CollectProduce(*produce, &context);
     EXPECT_EQ(results.size(), 1);
     return results[0];
@@ -920,13 +903,13 @@ class QueryPlanPropertyPermission : public QueryPlanTest<StorageType> {
   /// `MATCH (n) RETURN n.value`, which reads the same property through a projection.
   std::vector<TypedValue> ValuesThroughProjection(memgraph::auth::User user) {
     SymbolTable symbol_table;
-    auto n = MakeScanAll(this->storage, symbol_table, "n");
+    auto n = MakeScanAll(storage, symbol_table, "n");
     auto n_p = PROPERTY_LOOKUP(dba, IDENT("n")->MapTo(n.sym_), prop);
     auto output = NEXPR("value", n_p)->MapTo(symbol_table.CreateSymbol("value", true));
     auto produce = std::make_shared<Produce>(n.op_, std::vector<NamedExpression *>{output});
 
     memgraph::glue::FineGrainedAuthChecker auth_checker{std::move(user), &dba};
-    auto context = MakeContextWithFineGrainedChecker(this->storage, symbol_table, &dba, &auth_checker);
+    auto context = MakeContextWithFineGrainedChecker(storage, symbol_table, &dba, &auth_checker);
     auto results = CollectProduce(*produce, &context);
     auto values = std::vector<TypedValue>{};
     for (auto const &row : results) values.emplace_back(row[0]);
@@ -934,56 +917,54 @@ class QueryPlanPropertyPermission : public QueryPlanTest<StorageType> {
   }
 };
 
-TYPED_TEST_SUITE(QueryPlanPropertyPermission, StorageTypes);
-
-TYPED_TEST(QueryPlanPropertyPermission, MasksARestrictedPropertyReadThroughAnAggregation) {
+TEST_F(QueryPlanPropertyPermission, MasksARestrictedPropertyReadThroughAnAggregation) {
   // A denied property reads as Null, so an aggregation over it sees no values at all and answers
   // as it would for a property no vertex carries: counting none of them, summing to zero, and
   // having no maximum. An aggregation reaches the property by a different path from a projection,
   // which is why the same restriction is asserted through both.
-  this->AddData();
+  AddData();
 
-  auto allowed = this->AggregatesThroughAggregation(this->Unrestricted());
+  auto allowed = AggregatesThroughAggregation(Unrestricted());
   ASSERT_EQ(allowed.size(), 3);
   EXPECT_EQ(allowed[0].ValueInt(), 3);
   EXPECT_EQ(allowed[1].ValueInt(), 6);
   EXPECT_EQ(allowed[2].ValueInt(), 3);
 
-  auto denied = this->AggregatesThroughAggregation(this->Restricted());
+  auto denied = AggregatesThroughAggregation(Restricted());
   ASSERT_EQ(denied.size(), 3);
   EXPECT_EQ(denied[0].ValueInt(), 0);
   EXPECT_EQ(denied[1].ValueInt(), 0);
   EXPECT_TRUE(denied[2].IsNull());
 }
 
-TYPED_TEST(QueryPlanPropertyPermission, MasksARestrictedPropertyReadThroughAProjection) {
+TEST_F(QueryPlanPropertyPermission, MasksARestrictedPropertyReadThroughAProjection) {
   // The same property by the route the aggregation is being compared against, so that a failure
   // says which of the two paths lost the restriction.
-  this->AddData();
+  AddData();
 
-  auto allowed = this->ValuesThroughProjection(this->Unrestricted());
+  auto allowed = ValuesThroughProjection(Unrestricted());
   ASSERT_EQ(allowed.size(), 3);
   EXPECT_THAT((std::vector{allowed[0].ValueInt(), allowed[1].ValueInt(), allowed[2].ValueInt()}),
               UnorderedElementsAre(1, 2, 3));
 
-  auto denied = this->ValuesThroughProjection(this->Restricted());
+  auto denied = ValuesThroughProjection(Restricted());
   ASSERT_EQ(denied.size(), 3);
   EXPECT_TRUE(denied[0].IsNull());
   EXPECT_TRUE(denied[1].IsNull());
   EXPECT_TRUE(denied[2].IsNull());
 }
 
-TYPED_TEST(QueryPlanPropertyPermission, CountsTheRowsItRefusesToShowTheValuesOf) {
+TEST_F(QueryPlanPropertyPermission, CountsTheRowsItRefusesToShowTheValuesOf) {
   // Masking a property hides the value, not the row. `count(*)` is answered without reading the
   // property at all, so it reports every row whether or not the reader may see what is in it.
-  this->AddData();
+  AddData();
 
   SymbolTable symbol_table;
-  auto n = MakeScanAll(this->storage, symbol_table, "n");
-  auto produce = this->MakeAggregationProduce(n.op_, symbol_table, {nullptr}, {Aggregation::Op::COUNT}, {}, {}, false);
+  auto n = MakeScanAll(storage, symbol_table, "n");
+  auto produce = MakeAggregationProduce(n.op_, symbol_table, {nullptr}, {Aggregation::Op::COUNT}, {}, {}, false);
 
-  memgraph::glue::FineGrainedAuthChecker auth_checker{this->Restricted(), &this->dba};
-  auto context = MakeContextWithFineGrainedChecker(this->storage, symbol_table, &this->dba, &auth_checker);
+  memgraph::glue::FineGrainedAuthChecker auth_checker{Restricted(), &dba};
+  auto context = MakeContextWithFineGrainedChecker(storage, symbol_table, &dba, &auth_checker);
   auto results = CollectProduce(*produce, &context);
 
   ASSERT_EQ(results.size(), 1);
@@ -991,21 +972,20 @@ TYPED_TEST(QueryPlanPropertyPermission, CountsTheRowsItRefusesToShowTheValuesOf)
 }
 #endif
 
-TYPED_TEST(QueryPlanTest, Unwind) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(QueryPlanTest, Unwind) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   SymbolTable symbol_table;
 
   // UNWIND [ [1, true, "x"], [], ["bla"] ] AS x UNWIND x as y RETURN x, y
-  auto input_expr =
-      this->storage.template Create<PrimitiveLiteral>(std::vector<memgraph::storage::ExternalPropertyValue>{
-          memgraph::storage::ExternalPropertyValue(
-              std::vector<memgraph::storage::ExternalPropertyValue>{memgraph::storage::ExternalPropertyValue(1),
-                                                                    memgraph::storage::ExternalPropertyValue(true),
-                                                                    memgraph::storage::ExternalPropertyValue("x")}),
-          memgraph::storage::ExternalPropertyValue(std::vector<memgraph::storage::ExternalPropertyValue>{}),
-          memgraph::storage::ExternalPropertyValue(
-              std::vector<memgraph::storage::ExternalPropertyValue>{memgraph::storage::ExternalPropertyValue("bla")})});
+  auto input_expr = storage.template Create<PrimitiveLiteral>(std::vector<memgraph::storage::ExternalPropertyValue>{
+      memgraph::storage::ExternalPropertyValue(
+          std::vector<memgraph::storage::ExternalPropertyValue>{memgraph::storage::ExternalPropertyValue(1),
+                                                                memgraph::storage::ExternalPropertyValue(true),
+                                                                memgraph::storage::ExternalPropertyValue("x")}),
+      memgraph::storage::ExternalPropertyValue(std::vector<memgraph::storage::ExternalPropertyValue>{}),
+      memgraph::storage::ExternalPropertyValue(
+          std::vector<memgraph::storage::ExternalPropertyValue>{memgraph::storage::ExternalPropertyValue("bla")})});
 
   auto x = symbol_table.CreateSymbol("x", true);
   auto unwind_0 = std::make_shared<plan::Unwind>(nullptr, input_expr, x);
@@ -1017,7 +997,7 @@ TYPED_TEST(QueryPlanTest, Unwind) {
   auto y_ne = NEXPR("y", IDENT("y")->MapTo(y))->MapTo(symbol_table.CreateSymbol("y_ne", true));
   auto produce = MakeProduce(unwind_1, x_ne, y_ne);
 
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   auto results = CollectProduce(*produce, &context);
   ASSERT_EQ(4, results.size());
   const std::vector<int> expected_x_card{3, 3, 3, 1};
@@ -1034,8 +1014,8 @@ TYPED_TEST(QueryPlanTest, Unwind) {
   }
 }
 
-TYPED_TEST(QueryPlanTest, CardinalityScale) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(QueryPlanTest, CardinalityScale) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   SymbolTable symbol_table;
 
@@ -1043,12 +1023,12 @@ TYPED_TEST(QueryPlanTest, CardinalityScale) {
   // binding nothing and evaluating no list.
   auto card_scale = std::make_shared<plan::CardinalityScale>(nullptr, 3);
 
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   EXPECT_EQ(PullAll(*card_scale, &context), 3);
 }
 
-TYPED_TEST(QueryPlanTest, CardinalityScaleRescalesPerInputRow) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(QueryPlanTest, CardinalityScaleRescalesPerInputRow) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   SymbolTable symbol_table;
 
@@ -1057,12 +1037,12 @@ TYPED_TEST(QueryPlanTest, CardinalityScaleRescalesPerInputRow) {
   auto outer = std::make_shared<plan::CardinalityScale>(nullptr, 2);
   auto inner = std::make_shared<plan::CardinalityScale>(outer, 3);
 
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   EXPECT_EQ(PullAll(*inner, &context), 6);
 }
 
-TYPED_TEST(QueryPlanTest, CardinalityScaleLargeScale) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(QueryPlanTest, CardinalityScaleLargeScale) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   SymbolTable symbol_table;
 
@@ -1070,11 +1050,11 @@ TYPED_TEST(QueryPlanTest, CardinalityScaleLargeScale) {
   constexpr int kSize = 1000000;
   auto card_scale = std::make_shared<plan::CardinalityScale>(nullptr, static_cast<size_t>(kSize));
 
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   EXPECT_EQ(PullAll(*card_scale, &context), kSize);
 }
 
-TYPED_TEST(QueryPlanTest, DeadUnwindPlanExecutesToScaledRows) {
+TEST_F(QueryPlanTest, DeadUnwindPlanExecutesToScaledRows) {
   // Full vertical slice: a plan_v2 e-graph for `UNWIND [1, 2, 3] AS x RETURN 2`
   // (x unused, list length known) extracts to a CardinalityScale plan that
   // executes to three rows, each yielding 2.
@@ -1098,7 +1078,7 @@ TYPED_TEST(QueryPlanTest, DeadUnwindPlanExecutesToScaledRows) {
   auto const &produce = dynamic_cast<plan::Produce const &>(*result.plan);
   ASSERT_NE(dynamic_cast<plan::CardinalityScale const *>(produce.input().get()), nullptr);
 
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   auto context = MakeContext(result.ast_storage, result.symbol_table, &dba);
   auto rows = CollectProduce(produce, &context);
@@ -1109,9 +1089,9 @@ TYPED_TEST(QueryPlanTest, DeadUnwindPlanExecutesToScaledRows) {
   }
 }
 
-TYPED_TEST(QueryPlanAggregateOps, WithDataDistinct) {
-  this->AddData();
-  auto results = this->AggregationResults(false, true);
+TEST_F(QueryPlanAggregateOps, WithDataDistinct) {
+  AddData();
+  auto results = AggregationResults(false, true);
 
   ASSERT_EQ(results.size(), 1);
   ASSERT_EQ(results[0].size(), 8);
@@ -1160,39 +1140,39 @@ TYPED_TEST(QueryPlanAggregateOps, WithDataDistinct) {
   }
 }
 
-TYPED_TEST(QueryPlanAggregateOps, WithoutDataWithDistinctAndWithGroupBy) {
+TEST_F(QueryPlanAggregateOps, WithoutDataWithDistinctAndWithGroupBy) {
   {
-    auto results = this->AggregationResults(true, true, {Aggregation::Op::COUNT});
+    auto results = AggregationResults(true, true, {Aggregation::Op::COUNT});
     EXPECT_EQ(results.size(), 0);
   }
   {
-    auto results = this->AggregationResults(true, true, {Aggregation::Op::SUM});
+    auto results = AggregationResults(true, true, {Aggregation::Op::SUM});
     EXPECT_EQ(results.size(), 0);
   }
   {
-    auto results = this->AggregationResults(true, true, {Aggregation::Op::AVG});
+    auto results = AggregationResults(true, true, {Aggregation::Op::AVG});
     EXPECT_EQ(results.size(), 0);
   }
   {
-    auto results = this->AggregationResults(true, true, {Aggregation::Op::MIN});
+    auto results = AggregationResults(true, true, {Aggregation::Op::MIN});
     EXPECT_EQ(results.size(), 0);
   }
   {
-    auto results = this->AggregationResults(true, true, {Aggregation::Op::MAX});
+    auto results = AggregationResults(true, true, {Aggregation::Op::MAX});
     EXPECT_EQ(results.size(), 0);
   }
   {
-    auto results = this->AggregationResults(true, true, {Aggregation::Op::COLLECT_LIST});
+    auto results = AggregationResults(true, true, {Aggregation::Op::COLLECT_LIST});
     EXPECT_EQ(results.size(), 0);
   }
   {
-    auto results = this->AggregationResults(true, true, {Aggregation::Op::COLLECT_MAP});
+    auto results = AggregationResults(true, true, {Aggregation::Op::COLLECT_MAP});
     EXPECT_EQ(results.size(), 0);
   }
 }
 
-TYPED_TEST(QueryPlanAggregateOps, WithoutDataWithDistinctAndWithoutGroupBy) {
-  auto results = this->AggregationResults(false, true);
+TEST_F(QueryPlanAggregateOps, WithoutDataWithDistinctAndWithoutGroupBy) {
+  auto results = AggregationResults(false, true);
   ASSERT_EQ(results.size(), 1);
   ASSERT_EQ(results[0].size(), 8);
   // count(*)
@@ -1217,11 +1197,11 @@ TYPED_TEST(QueryPlanAggregateOps, WithoutDataWithDistinctAndWithoutGroupBy) {
   EXPECT_EQ(ToIntMap(results[0][7]).size(), 0);
 }
 
-TYPED_TEST(QueryPlanTest, AggregateGroupByValuesWithDistinct) {
+TEST_F(QueryPlanTest, AggregateGroupByValuesWithDistinct) {
   // Tests that distinct groups are aggregated properly for values of all types.
   // Also test the "remember" part of the Aggregation API as final results are
   // obtained via a property lookup of a remembered node.
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
 
   // a vector of memgraph::storage::PropertyValue to be set as property values on vertices
@@ -1257,13 +1237,12 @@ TYPED_TEST(QueryPlanTest, AggregateGroupByValuesWithDistinct) {
   SymbolTable symbol_table;
 
   // match all nodes and perform aggregations
-  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto n = MakeScanAll(storage, symbol_table, "n");
   auto n_p = PROPERTY_LOOKUP(dba, IDENT("n")->MapTo(n.sym_), prop);
 
-  auto produce =
-      this->MakeAggregationProduce(n.op_, symbol_table, {n_p}, {Aggregation::Op::COUNT}, {n_p}, {n.sym_}, true);
+  auto produce = MakeAggregationProduce(n.op_, symbol_table, {n_p}, {Aggregation::Op::COUNT}, {n_p}, {n.sym_}, true);
 
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   auto results = CollectProduce(*produce, &context);
   ASSERT_EQ(results.size(), group_by_vals.size() - 2);
   std::unordered_set<TypedValue, TypedValue::Hash, TypedValue::BoolEqual> result_group_bys;
@@ -1282,11 +1261,11 @@ TYPED_TEST(QueryPlanTest, AggregateGroupByValuesWithDistinct) {
       group_by_tvals.begin(), group_by_tvals.end() - 2, result_group_bys.begin(), TypedValue::BoolEqual{}));
 }
 
-TYPED_TEST(QueryPlanTest, AggregateMultipleGroupByWithDistinct) {
+TEST_F(QueryPlanTest, AggregateMultipleGroupByWithDistinct) {
   // in this test we have 3 different properties that have different values
   // for different records and assert that we get the correct combination
   // of values in our groups
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
 
   auto prop1 = dba.NameToProperty("prop1");
@@ -1303,28 +1282,28 @@ TYPED_TEST(QueryPlanTest, AggregateMultipleGroupByWithDistinct) {
   SymbolTable symbol_table;
 
   // match all nodes and perform aggregations
-  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto n = MakeScanAll(storage, symbol_table, "n");
   auto n_p1 = PROPERTY_LOOKUP(dba, IDENT("n")->MapTo(n.sym_), prop1);
   auto n_p2 = PROPERTY_LOOKUP(dba, IDENT("n")->MapTo(n.sym_), prop2);
 
   auto produce =
-      this->MakeAggregationProduce(n.op_, symbol_table, {n_p1}, {Aggregation::Op::COUNT}, {n_p1, n_p2}, {n.sym_}, true);
+      MakeAggregationProduce(n.op_, symbol_table, {n_p1}, {Aggregation::Op::COUNT}, {n_p1, n_p2}, {n.sym_}, true);
 
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   auto results = CollectProduce(*produce, &context);
   for (const auto &row : results) {
     ASSERT_EQ(1, row[0].ValueInt());
   }
 }
 
-TYPED_TEST(QueryPlanTest, AggregateNoInputWithDistinct) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(QueryPlanTest, AggregateNoInputWithDistinct) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   SymbolTable symbol_table;
 
   auto two = LITERAL(2);
-  auto produce = this->MakeAggregationProduce(nullptr, symbol_table, {two}, {Aggregation::Op::COUNT}, {}, {}, true);
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto produce = MakeAggregationProduce(nullptr, symbol_table, {two}, {Aggregation::Op::COUNT}, {}, {}, true);
+  auto context = MakeContext(storage, symbol_table, &dba);
   auto results = CollectProduce(*produce, &context);
   EXPECT_EQ(1, results.size());
   EXPECT_EQ(1, results[0].size());
@@ -1332,7 +1311,7 @@ TYPED_TEST(QueryPlanTest, AggregateNoInputWithDistinct) {
   EXPECT_EQ(1, results[0][0].ValueInt());
 }
 
-TYPED_TEST(QueryPlanTest, AggregateCountEdgeCasesWithDistinct) {
+TEST_F(QueryPlanTest, AggregateCountEdgeCasesWithDistinct) {
   // tests for detected bugs in the COUNT aggregation behavior
   // ensure that COUNT returns correctly for
   //  - 0 vertices in database
@@ -1341,20 +1320,20 @@ TYPED_TEST(QueryPlanTest, AggregateCountEdgeCasesWithDistinct) {
   //  - 2 vertices in database, property set on one
   //  - 2 vertices in database, property set on both
 
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   auto prop = dba.NameToProperty("prop");
 
   SymbolTable symbol_table;
 
-  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto n = MakeScanAll(storage, symbol_table, "n");
   auto n_p = PROPERTY_LOOKUP(dba, IDENT("n")->MapTo(n.sym_), prop);
 
   // returns -1 when there are no results
   // otherwise returns MATCH (n) RETURN count(n.prop)
   auto count = [&]() {
-    auto produce = this->MakeAggregationProduce(n.op_, symbol_table, {n_p}, {Aggregation::Op::COUNT}, {}, {}, true);
-    auto context = MakeContext(this->storage, symbol_table, &dba);
+    auto produce = MakeAggregationProduce(n.op_, symbol_table, {n_p}, {Aggregation::Op::COUNT}, {}, {}, true);
+    auto context = MakeContext(storage, symbol_table, &dba);
     auto results = CollectProduce(*produce, &context);
     if (results.size() == 0) return -1L;
     EXPECT_EQ(1, results.size());
@@ -1389,11 +1368,11 @@ TYPED_TEST(QueryPlanTest, AggregateCountEdgeCasesWithDistinct) {
   EXPECT_EQ(1, count());
 }
 
-TYPED_TEST(QueryPlanTest, AggregateFirstValueTypesWithDistinct) {
+TEST_F(QueryPlanTest, AggregateFirstValueTypesWithDistinct) {
   // testing exceptions that get emitted by the first-value
   // type check
 
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
 
   auto v1 = dba.InsertVertex();
@@ -1405,14 +1384,14 @@ TYPED_TEST(QueryPlanTest, AggregateFirstValueTypesWithDistinct) {
 
   SymbolTable symbol_table;
 
-  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto n = MakeScanAll(storage, symbol_table, "n");
   auto n_prop_string = PROPERTY_LOOKUP(dba, IDENT("n")->MapTo(n.sym_), prop_string);
   auto n_prop_int = PROPERTY_LOOKUP(dba, IDENT("n")->MapTo(n.sym_), prop_int);
   auto n_id = n_prop_string->expression_;
 
   auto aggregate = [&](Expression *expression, Aggregation::Op aggr_op) {
-    auto produce = this->MakeAggregationProduce(n.op_, symbol_table, {expression}, {aggr_op}, {}, {}, true);
-    auto context = MakeContext(this->storage, symbol_table, &dba);
+    auto produce = MakeAggregationProduce(n.op_, symbol_table, {expression}, {aggr_op}, {}, {}, true);
+    auto context = MakeContext(storage, symbol_table, &dba);
     CollectProduce(*produce, &context);
   };
 
@@ -1440,12 +1419,12 @@ TYPED_TEST(QueryPlanTest, AggregateFirstValueTypesWithDistinct) {
   aggregate(n_prop_int, Aggregation::Op::COLLECT_MAP);
 }
 
-TYPED_TEST(QueryPlanTest, AggregateTypesWithDistinct) {
+TEST_F(QueryPlanTest, AggregateTypesWithDistinct) {
   // testing exceptions that can get emitted by an aggregation
   // does not check all combinations that can result in an exception
   // (that logic is defined and tested by TypedValue)
 
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
 
   auto p1 = dba.NameToProperty("p1");  // has only string props
@@ -1458,13 +1437,13 @@ TYPED_TEST(QueryPlanTest, AggregateTypesWithDistinct) {
 
   SymbolTable symbol_table;
 
-  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto n = MakeScanAll(storage, symbol_table, "n");
   auto n_p1 = PROPERTY_LOOKUP(dba, IDENT("n")->MapTo(n.sym_), p1);
   auto n_p2 = PROPERTY_LOOKUP(dba, IDENT("n")->MapTo(n.sym_), p2);
 
   auto aggregate = [&](Expression *expression, Aggregation::Op aggr_op) {
-    auto produce = this->MakeAggregationProduce(n.op_, symbol_table, {expression}, {aggr_op}, {}, {}, true);
-    auto context = MakeContext(this->storage, symbol_table, &dba);
+    auto produce = MakeAggregationProduce(n.op_, symbol_table, {expression}, {aggr_op}, {}, {}, true);
+    auto context = MakeContext(storage, symbol_table, &dba);
     CollectProduce(*produce, &context);
   };
 
@@ -1498,8 +1477,8 @@ TYPED_TEST(QueryPlanTest, AggregateTypesWithDistinct) {
   EXPECT_THROW(aggregate(n_p2, Aggregation::Op::SUM), QueryRuntimeException);
 }
 
-TYPED_TEST(QueryPlanTest, PrefetchPropertiesFillsSlotsInOnePass) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(QueryPlanTest, PrefetchPropertiesFillsSlotsInOnePass) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   auto prop_a = dba.NameToProperty("a");
   auto prop_b = dba.NameToProperty("b");
@@ -1510,7 +1489,7 @@ TYPED_TEST(QueryPlanTest, PrefetchPropertiesFillsSlotsInOnePass) {
   dba.AdvanceCommand();
 
   SymbolTable symbol_table;
-  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto n = MakeScanAll(storage, symbol_table, "n");
   auto prefetched_a_sym = symbol_table.CreateSymbol("cached_a", true);
   auto prefetched_b_sym = symbol_table.CreateSymbol("cached_b", true);
   auto prefetch = std::make_shared<PrefetchProperties>(
@@ -1523,7 +1502,7 @@ TYPED_TEST(QueryPlanTest, PrefetchPropertiesFillsSlotsInOnePass) {
   auto b_ne = NEXPR("b", IDENT("cached_b")->MapTo(prefetched_b_sym))->MapTo(symbol_table.CreateSymbol("b_ne", true));
   auto produce = MakeProduce(prefetch, a_ne, b_ne);
 
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   auto results = CollectProduce(*produce, &context);
   ASSERT_EQ(results.size(), 1);
   ASSERT_EQ(results[0].size(), 2);
@@ -1535,8 +1514,8 @@ TYPED_TEST(QueryPlanTest, PrefetchPropertiesFillsSlotsInOnePass) {
 // their names were first interned. A caller groups its properties by name, and the two orders
 // disagree whenever a name interned earlier sorts later, so the operator cannot assume it is handed
 // them in the order the read wants.
-TYPED_TEST(QueryPlanTest, PrefetchPropertiesFillsSlotsWhateverOrderTheyArriveIn) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(QueryPlanTest, PrefetchPropertiesFillsSlotsWhateverOrderTheyArriveIn) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   // Interned first, so it holds the lower id while sorting after the other.
   auto prop_zebra = dba.NameToProperty("zebra");
@@ -1549,7 +1528,7 @@ TYPED_TEST(QueryPlanTest, PrefetchPropertiesFillsSlotsWhateverOrderTheyArriveIn)
   dba.AdvanceCommand();
 
   SymbolTable symbol_table;
-  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto n = MakeScanAll(storage, symbol_table, "n");
   auto apple_sym = symbol_table.CreateSymbol("cached_apple", true);
   auto zebra_sym = symbol_table.CreateSymbol("cached_zebra", true);
   // Handed over in the order their names sort, which here is the reverse of the order the record
@@ -1566,7 +1545,7 @@ TYPED_TEST(QueryPlanTest, PrefetchPropertiesFillsSlotsWhateverOrderTheyArriveIn)
       NEXPR("zebra", IDENT("cached_zebra")->MapTo(zebra_sym))->MapTo(symbol_table.CreateSymbol("zebra_ne", true));
   auto produce = MakeProduce(prefetch, apple_ne, zebra_ne);
 
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   auto results = CollectProduce(*produce, &context);
   ASSERT_EQ(results.size(), 1);
   ASSERT_EQ(results[0].size(), 2);
@@ -1575,8 +1554,8 @@ TYPED_TEST(QueryPlanTest, PrefetchPropertiesFillsSlotsWhateverOrderTheyArriveIn)
 }
 
 #ifdef MG_ENTERPRISE
-TYPED_TEST(QueryPlanTest, PrefetchPropertiesDeniedPropertyIsNull) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(QueryPlanTest, PrefetchPropertiesDeniedPropertyIsNull) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   auto label = dba.NameToLabel("Person");
   auto prop_name = dba.NameToProperty("name");
@@ -1589,7 +1568,7 @@ TYPED_TEST(QueryPlanTest, PrefetchPropertiesDeniedPropertyIsNull) {
   dba.AdvanceCommand();
 
   SymbolTable symbol_table;
-  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto n = MakeScanAll(storage, symbol_table, "n");
   auto prefetched_name_sym = symbol_table.CreateSymbol("cached_name", true);
   auto prefetched_ssn_sym = symbol_table.CreateSymbol("cached_ssn", true);
   auto prefetch = std::make_shared<PrefetchProperties>(
@@ -1607,7 +1586,7 @@ TYPED_TEST(QueryPlanTest, PrefetchPropertiesDeniedPropertyIsNull) {
   // A property lookup the caller may not read evaluates to Null, so caching it must not hand the
   // real value back instead.
   memgraph::tests::StubPropertyFGAChecker<memgraph::query::DbAccessor> checker(&dba, {{"Person", "ssn"}});
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   context.auth_checker = &checker;
   auto results = CollectProduce(*produce, &context);
   ASSERT_EQ(results.size(), 1);
@@ -1616,8 +1595,8 @@ TYPED_TEST(QueryPlanTest, PrefetchPropertiesDeniedPropertyIsNull) {
   EXPECT_TRUE(results[0][1].IsNull());
 }
 
-TYPED_TEST(QueryPlanTest, PrefetchPropertiesWholeGroupDeniedIsNull) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(QueryPlanTest, PrefetchPropertiesWholeGroupDeniedIsNull) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   auto label = dba.NameToLabel("Person");
   auto prop_name = dba.NameToProperty("name");
@@ -1630,7 +1609,7 @@ TYPED_TEST(QueryPlanTest, PrefetchPropertiesWholeGroupDeniedIsNull) {
   dba.AdvanceCommand();
 
   SymbolTable symbol_table;
-  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto n = MakeScanAll(storage, symbol_table, "n");
   auto prefetched_name_sym = symbol_table.CreateSymbol("cached_name", true);
   auto prefetched_ssn_sym = symbol_table.CreateSymbol("cached_ssn", true);
   auto prefetch = std::make_shared<PrefetchProperties>(
@@ -1648,7 +1627,7 @@ TYPED_TEST(QueryPlanTest, PrefetchPropertiesWholeGroupDeniedIsNull) {
   // Every property of the group denied answers Null for each of them, and the row still arrives.
   memgraph::tests::StubPropertyFGAChecker<memgraph::query::DbAccessor> checker(&dba,
                                                                                {{"Person", "name"}, {"Person", "ssn"}});
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   context.auth_checker = &checker;
   auto results = CollectProduce(*produce, &context);
   ASSERT_EQ(results.size(), 1);
@@ -1657,8 +1636,8 @@ TYPED_TEST(QueryPlanTest, PrefetchPropertiesWholeGroupDeniedIsNull) {
   EXPECT_TRUE(results[0][1].IsNull());
 }
 
-TYPED_TEST(QueryPlanTest, PrefetchPropertiesWholeGroupDeniedNeverReadsTheRecord) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(QueryPlanTest, PrefetchPropertiesWholeGroupDeniedNeverReadsTheRecord) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   auto label = dba.NameToLabel("Person");
   auto prop_ssn = dba.NameToProperty("ssn");
@@ -1673,7 +1652,7 @@ TYPED_TEST(QueryPlanTest, PrefetchPropertiesWholeGroupDeniedNeverReadsTheRecord)
   ASSERT_TRUE(dba.RemoveVertex(&v).has_value());
 
   SymbolTable symbol_table;
-  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto n = MakeScanAll(storage, symbol_table, "n");
   auto prefetched_ssn_sym = symbol_table.CreateSymbol("cached_ssn", true);
   auto prefetch = std::make_shared<PrefetchProperties>(
       n.op_, n.sym_, std::vector<PrefetchedProperty>{{prop_ssn, prefetched_ssn_sym}}, memgraph::storage::View::NEW);
@@ -1684,7 +1663,7 @@ TYPED_TEST(QueryPlanTest, PrefetchPropertiesWholeGroupDeniedNeverReadsTheRecord)
   // The row's record is already deleted. A read the caller was never allowed to make must not be
   // what reports that, so a wholly denied group answers Null without reaching the record.
   memgraph::tests::StubPropertyFGAChecker<memgraph::query::DbAccessor> checker(&dba, {{"Person", "ssn"}});
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   context.auth_checker = &checker;
   auto results = CollectProduce(*produce, &context);
   ASSERT_EQ(results.size(), 1);
@@ -1692,13 +1671,72 @@ TYPED_TEST(QueryPlanTest, PrefetchPropertiesWholeGroupDeniedNeverReadsTheRecord)
   EXPECT_TRUE(results[0][0].IsNull());
 }
 
+// A pass owes the answer its lookups would have given, and what that is here is not obvious: the
+// record is gone, and only one of its properties is denied. Deciding whether a node's property may
+// be read means reading its labels, which a deleted node cannot answer, so the lookup of the
+// allowed property is refused permission rather than refused the record, and answers Null without
+// reporting the deletion. The pass has to land in the same place for the same reason.
+TEST_F(QueryPlanTest, PrefetchPropertiesOfADeletedRecordAnswersAsItsLookupsDo) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba(storage_dba.get());
+  auto label = dba.NameToLabel("Person");
+  auto prop_ssn = dba.NameToProperty("ssn");
+  auto prop_name = dba.NameToProperty("name");
+
+  auto v = dba.InsertVertex();
+  ASSERT_TRUE(v.AddLabel(label).has_value());
+  ASSERT_TRUE(v.SetProperty(prop_ssn, memgraph::storage::PropertyValue("secret")).has_value());
+  ASSERT_TRUE(v.SetProperty(prop_name, memgraph::storage::PropertyValue("ada")).has_value());
+  dba.AdvanceCommand();
+
+  // Removed without advancing the command, so the scan's own view still finds it while reading it
+  // refuses.
+  ASSERT_TRUE(dba.RemoveVertex(&v).has_value());
+
+  SymbolTable symbol_table;
+  auto n = MakeScanAll(storage, symbol_table, "n");
+  auto ssn_slot = symbol_table.CreateSymbol("cached_ssn", true);
+  auto name_slot = symbol_table.CreateSymbol("cached_name", true);
+  auto prefetch = std::make_shared<PrefetchProperties>(
+      n.op_,
+      n.sym_,
+      std::vector<PrefetchedProperty>{{prop_ssn, ssn_slot}, {prop_name, name_slot}},
+      memgraph::storage::View::NEW);
+  auto name_ne =
+      NEXPR("name", IDENT("cached_name")->MapTo(name_slot))->MapTo(symbol_table.CreateSymbol("name_ne", true));
+  auto produce = MakeProduce(prefetch, name_ne);
+
+  // Only the secret is denied, so the name is a read every row still makes of this record.
+  memgraph::tests::StubPropertyFGAChecker<memgraph::query::DbAccessor> checker(&dba, {{"Person", "ssn"}});
+
+  auto outcome_of = [&](auto const &plan) {
+    auto context = MakeContext(storage, symbol_table, &dba);
+    context.auth_checker = &checker;
+    try {
+      auto rows = CollectProduce(*plan, &context);
+      if (rows.empty()) return std::string{"<no rows>"};
+      return rows[0][0].IsNull() ? std::string{"null"} : std::string{rows[0][0].ValueString()};
+    } catch (QueryRuntimeException const &refused) {
+      return std::string{"refused"};
+    }
+  };
+
+  // The same read, made one lookup at a time, is what the pass has to answer as.
+  auto by_lookup = MakeScanAll(storage, symbol_table, "m");
+  auto *name_lookup = PROPERTY_LOOKUP(dba, IDENT("m")->MapTo(by_lookup.sym_), prop_name);
+  auto lookup_produce =
+      MakeProduce(by_lookup.op_, NEXPR("name", name_lookup)->MapTo(symbol_table.CreateSymbol("lookup_ne", true)));
+
+  EXPECT_EQ(outcome_of(produce), outcome_of(lookup_produce));
+}
+
 // Which labels a node has decides which of its properties the caller may read, and a command that
 // writes them leaves the two views disagreeing. A pass answers for the lookups of one operator, so
 // it owes that operator's own answer: the labels it reads have to come from the view it reads
 // values at. Reading them at any other view either masks a property the lookup would have returned
 // or returns one the lookup would have masked.
-TYPED_TEST(QueryPlanTest, PrefetchPropertiesAtTheOldViewAllowsWhatTheOldLabelsAllow) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(QueryPlanTest, PrefetchPropertiesAtTheOldViewAllowsWhatTheOldLabelsAllow) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   auto label = dba.NameToLabel("Person");
   auto prop_ssn = dba.NameToProperty("ssn");
@@ -1712,7 +1750,7 @@ TYPED_TEST(QueryPlanTest, PrefetchPropertiesAtTheOldViewAllowsWhatTheOldLabelsAl
   ASSERT_TRUE(v.AddLabel(label).has_value());
 
   SymbolTable symbol_table;
-  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto n = MakeScanAll(storage, symbol_table, "n");
   auto prefetched_ssn_sym = symbol_table.CreateSymbol("cached_ssn", true);
   auto prefetch = std::make_shared<PrefetchProperties>(
       n.op_, n.sym_, std::vector<PrefetchedProperty>{{prop_ssn, prefetched_ssn_sym}}, memgraph::storage::View::OLD);
@@ -1723,7 +1761,7 @@ TYPED_TEST(QueryPlanTest, PrefetchPropertiesAtTheOldViewAllowsWhatTheOldLabelsAl
   // The old view holds no label the restriction names, so a lookup here was going to read the
   // property.
   memgraph::tests::StubPropertyFGAChecker<memgraph::query::DbAccessor> checker(&dba, {{"Person", "ssn"}});
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   context.auth_checker = &checker;
   auto results = CollectProduce(*produce, &context);
   ASSERT_EQ(results.size(), 1);
@@ -1731,8 +1769,8 @@ TYPED_TEST(QueryPlanTest, PrefetchPropertiesAtTheOldViewAllowsWhatTheOldLabelsAl
   EXPECT_EQ(results[0][0].ValueString(), "secret");
 }
 
-TYPED_TEST(QueryPlanTest, PrefetchPropertiesAtTheOldViewDeniesWhatTheOldLabelsDeny) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(QueryPlanTest, PrefetchPropertiesAtTheOldViewDeniesWhatTheOldLabelsDeny) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   auto label = dba.NameToLabel("Person");
   auto prop_ssn = dba.NameToProperty("ssn");
@@ -1747,7 +1785,7 @@ TYPED_TEST(QueryPlanTest, PrefetchPropertiesAtTheOldViewDeniesWhatTheOldLabelsDe
   ASSERT_TRUE(v.RemoveLabel(label).has_value());
 
   SymbolTable symbol_table;
-  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto n = MakeScanAll(storage, symbol_table, "n");
   auto prefetched_ssn_sym = symbol_table.CreateSymbol("cached_ssn", true);
   auto prefetch = std::make_shared<PrefetchProperties>(
       n.op_, n.sym_, std::vector<PrefetchedProperty>{{prop_ssn, prefetched_ssn_sym}}, memgraph::storage::View::OLD);
@@ -1758,7 +1796,7 @@ TYPED_TEST(QueryPlanTest, PrefetchPropertiesAtTheOldViewDeniesWhatTheOldLabelsDe
   // The old view holds the label the restriction names, so a lookup here was going to answer Null
   // and the value the pass reads must not reach the row instead.
   memgraph::tests::StubPropertyFGAChecker<memgraph::query::DbAccessor> checker(&dba, {{"Person", "ssn"}});
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   context.auth_checker = &checker;
   auto results = CollectProduce(*produce, &context);
   ASSERT_EQ(results.size(), 1);
@@ -1769,11 +1807,11 @@ TYPED_TEST(QueryPlanTest, PrefetchPropertiesAtTheOldViewDeniesWhatTheOldLabelsDe
 // A relationship's permissions come from its type, which a deleted relationship still answers, so
 // here nothing fails before the group is read. Answering Null for the whole group is the only
 // thing keeping a read the caller was never allowed to make from reporting the deletion.
-TYPED_TEST(QueryPlanTest, PrefetchPropertiesWholeGroupDeniedOnADeletedEdge) {
+TEST_F(QueryPlanTest, PrefetchPropertiesWholeGroupDeniedOnADeletedEdge) {
   // An expansion on disk storage does not reach a relationship removed in this transaction, so the
   // row this needs cannot be produced there.
 
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   auto edge_type = dba.NameToEdgeType("Pays");
   auto prop_account = dba.NameToProperty("account");
@@ -1789,8 +1827,8 @@ TYPED_TEST(QueryPlanTest, PrefetchPropertiesWholeGroupDeniedOnADeletedEdge) {
   ASSERT_TRUE(dba.RemoveEdge(&edge).has_value());
 
   SymbolTable symbol_table;
-  auto n = MakeScanAll(this->storage, symbol_table, "n");
-  auto r_m = MakeExpand(this->storage,
+  auto n = MakeScanAll(storage, symbol_table, "n");
+  auto r_m = MakeExpand(storage,
                         symbol_table,
                         n.op_,
                         n.sym_,
@@ -1812,7 +1850,7 @@ TYPED_TEST(QueryPlanTest, PrefetchPropertiesWholeGroupDeniedOnADeletedEdge) {
   auto produce = MakeProduce(prefetch, account_ne);
 
   memgraph::tests::StubPropertyFGAChecker<memgraph::query::DbAccessor> checker(&dba, {{"Pays", "account"}});
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   context.auth_checker = &checker;
   auto results = CollectProduce(*produce, &context);
   ASSERT_EQ(results.size(), 1);
@@ -1820,8 +1858,93 @@ TYPED_TEST(QueryPlanTest, PrefetchPropertiesWholeGroupDeniedOnADeletedEdge) {
   EXPECT_TRUE(results[0][0].IsNull());
 }
 
-TYPED_TEST(QueryPlanTest, PrefetchPropertiesDeniedEdgePropertyIsNull) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+// The pass owes the answer its lookups would have given, and a relationship lands elsewhere than a
+// node does. Which of a relationship's properties may be read is settled by its type, which a
+// removed relationship still answers, so the allowed property is refused the record rather than
+// refused permission and the query reports the deletion. A node reaches the same point by the other
+// road: its permissions come from labels a removed node cannot answer, so the lookup is denied and
+// returns Null. Both arms of this pair have to say the same thing as each other.
+TEST_F(QueryPlanTest, PrefetchPropertiesOfADeletedEdgeAnswersAsItsLookupsDo) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba(storage_dba.get());
+  auto edge_type = dba.NameToEdgeType("Pays");
+  auto prop_account = dba.NameToProperty("account");
+  auto prop_amount = dba.NameToProperty("amount");
+
+  auto from = dba.InsertVertex();
+  auto to = dba.InsertVertex();
+  auto edge = dba.InsertEdge(&from, &to, edge_type).value();
+  ASSERT_TRUE(edge.SetProperty(prop_account, memgraph::storage::PropertyValue("secret")).has_value());
+  ASSERT_TRUE(edge.SetProperty(prop_amount, memgraph::storage::PropertyValue(5)).has_value());
+  dba.AdvanceCommand();
+
+  // Removed without advancing the command, so the expansion's own view still finds it while reading
+  // it refuses.
+  ASSERT_TRUE(dba.RemoveEdge(&edge).has_value());
+
+  SymbolTable symbol_table;
+  auto n = MakeScanAll(storage, symbol_table, "n");
+  auto r_m = MakeExpand(storage,
+                        symbol_table,
+                        n.op_,
+                        n.sym_,
+                        "r",
+                        EdgeAtom::Direction::OUT,
+                        {},
+                        "m",
+                        false,
+                        memgraph::storage::View::OLD);
+
+  auto account_slot = symbol_table.CreateSymbol("cached_account", true);
+  auto amount_slot = symbol_table.CreateSymbol("cached_amount", true);
+  auto prefetch = std::make_shared<PrefetchProperties>(
+      r_m.op_,
+      r_m.edge_sym_,
+      std::vector<PrefetchedProperty>{{prop_account, account_slot}, {prop_amount, amount_slot}},
+      memgraph::storage::View::NEW);
+  auto amount_ne =
+      NEXPR("amount", IDENT("cached_amount")->MapTo(amount_slot))->MapTo(symbol_table.CreateSymbol("amount_ne", true));
+  auto produce = MakeProduce(prefetch, amount_ne);
+
+  // Only the account is denied, so the amount is a read every row still makes of this relationship.
+  memgraph::tests::StubPropertyFGAChecker<memgraph::query::DbAccessor> checker(&dba, {{"Pays", "account"}});
+
+  auto outcome_of = [&](auto const &plan) {
+    auto context = MakeContext(storage, symbol_table, &dba);
+    context.auth_checker = &checker;
+    try {
+      auto rows = CollectProduce(*plan, &context);
+      if (rows.empty()) return std::string{"<no rows>"};
+      return rows[0][0].IsNull() ? std::string{"null"} : std::to_string(rows[0][0].ValueInt());
+    } catch (QueryRuntimeException const &refused) {
+      return std::string{"refused"};
+    }
+  };
+
+  // The same read, made one lookup at a time, is what the pass has to answer as.
+  auto by_lookup_from = MakeScanAll(storage, symbol_table, "p");
+  auto by_lookup = MakeExpand(storage,
+                              symbol_table,
+                              by_lookup_from.op_,
+                              by_lookup_from.sym_,
+                              "s",
+                              EdgeAtom::Direction::OUT,
+                              {},
+                              "q",
+                              false,
+                              memgraph::storage::View::OLD);
+  auto *amount_lookup = PROPERTY_LOOKUP(dba, IDENT("s")->MapTo(by_lookup.edge_sym_), prop_amount);
+  auto lookup_produce =
+      MakeProduce(by_lookup.op_, NEXPR("amount", amount_lookup)->MapTo(symbol_table.CreateSymbol("lookup_ne", true)));
+
+  auto const by_pass = outcome_of(produce);
+  EXPECT_EQ(by_pass, outcome_of(lookup_produce));
+  // Without this the pair agrees on a row neither plan produced, and the relationship is never read.
+  EXPECT_NE(by_pass, std::string{"<no rows>"});
+}
+
+TEST_F(QueryPlanTest, PrefetchPropertiesDeniedEdgePropertyIsNull) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   auto edge_type = dba.NameToEdgeType("Pays");
   auto prop_amount = dba.NameToProperty("amount");
@@ -1835,8 +1958,8 @@ TYPED_TEST(QueryPlanTest, PrefetchPropertiesDeniedEdgePropertyIsNull) {
   dba.AdvanceCommand();
 
   SymbolTable symbol_table;
-  auto n = MakeScanAll(this->storage, symbol_table, "n");
-  auto r_m = MakeExpand(this->storage,
+  auto n = MakeScanAll(storage, symbol_table, "n");
+  auto r_m = MakeExpand(storage,
                         symbol_table,
                         n.op_,
                         n.sym_,
@@ -1863,7 +1986,7 @@ TYPED_TEST(QueryPlanTest, PrefetchPropertiesDeniedEdgePropertyIsNull) {
 
   // The same rule for a relationship's property: denied reads as Null, cached or not.
   memgraph::tests::StubPropertyFGAChecker<memgraph::query::DbAccessor> checker(&dba, {{"Pays", "account"}});
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   context.auth_checker = &checker;
   auto results = CollectProduce(*produce, &context);
   ASSERT_EQ(results.size(), 1);
@@ -1873,8 +1996,8 @@ TYPED_TEST(QueryPlanTest, PrefetchPropertiesDeniedEdgePropertyIsNull) {
 }
 #endif
 
-TYPED_TEST(QueryPlanTest, PrefetchPropertiesAbsentPropertyIsNull) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(QueryPlanTest, PrefetchPropertiesAbsentPropertyIsNull) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   auto prop_a = dba.NameToProperty("a");
   auto prop_missing = dba.NameToProperty("missing");
@@ -1884,7 +2007,7 @@ TYPED_TEST(QueryPlanTest, PrefetchPropertiesAbsentPropertyIsNull) {
   dba.AdvanceCommand();
 
   SymbolTable symbol_table;
-  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto n = MakeScanAll(storage, symbol_table, "n");
   auto prefetched_missing_sym = symbol_table.CreateSymbol("cached_missing", true);
   auto prefetch =
       std::make_shared<PrefetchProperties>(n.op_,
@@ -1896,15 +2019,15 @@ TYPED_TEST(QueryPlanTest, PrefetchPropertiesAbsentPropertyIsNull) {
                 ->MapTo(symbol_table.CreateSymbol("missing_ne", true));
   auto produce = MakeProduce(prefetch, ne);
 
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   auto results = CollectProduce(*produce, &context);
   ASSERT_EQ(results.size(), 1);
   ASSERT_EQ(results[0].size(), 1);
   EXPECT_TRUE(results[0][0].IsNull());
 }
 
-TYPED_TEST(QueryPlanTest, PrefetchPropertiesNullInputSymbolYieldsNullSlots) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(QueryPlanTest, PrefetchPropertiesNullInputSymbolYieldsNullSlots) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   auto prop_a = dba.NameToProperty("a");
 
@@ -1920,7 +2043,7 @@ TYPED_TEST(QueryPlanTest, PrefetchPropertiesNullInputSymbolYieldsNullSlots) {
   auto ne = NEXPR("a", IDENT("cached_a")->MapTo(prefetched_a_sym))->MapTo(symbol_table.CreateSymbol("a_ne", true));
   auto produce = MakeProduce(prefetch, ne);
 
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   auto results = CollectProduce(*produce, &context);
   ASSERT_EQ(results.size(), 1);
   ASSERT_EQ(results[0].size(), 1);
@@ -1929,8 +2052,8 @@ TYPED_TEST(QueryPlanTest, PrefetchPropertiesNullInputSymbolYieldsNullSlots) {
 
 // An edge keeps its properties in the same store a vertex does, so the operator reads a set of them
 // the same way and the symbol it is given may be bound to either.
-TYPED_TEST(QueryPlanTest, PrefetchPropertiesReadsAnEdgesProperties) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(QueryPlanTest, PrefetchPropertiesReadsAnEdgesProperties) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   auto prop_a = dba.NameToProperty("a");
   auto prop_b = dba.NameToProperty("b");
@@ -1943,8 +2066,8 @@ TYPED_TEST(QueryPlanTest, PrefetchPropertiesReadsAnEdgesProperties) {
   dba.AdvanceCommand();
 
   SymbolTable symbol_table;
-  auto n = MakeScanAll(this->storage, symbol_table, "n");
-  auto r_m = MakeExpand(this->storage,
+  auto n = MakeScanAll(storage, symbol_table, "n");
+  auto r_m = MakeExpand(storage,
                         symbol_table,
                         n.op_,
                         n.sym_,
@@ -1967,7 +2090,7 @@ TYPED_TEST(QueryPlanTest, PrefetchPropertiesReadsAnEdgesProperties) {
   auto b_ne = NEXPR("b", IDENT("cached_b")->MapTo(prefetched_b_sym))->MapTo(symbol_table.CreateSymbol("b_ne", true));
   auto produce = MakeProduce(prefetch, a_ne, b_ne);
 
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   auto results = CollectProduce(*produce, &context);
   ASSERT_EQ(results.size(), 1);
   ASSERT_EQ(results[0].size(), 2);
@@ -1977,8 +2100,8 @@ TYPED_TEST(QueryPlanTest, PrefetchPropertiesReadsAnEdgesProperties) {
 
 // Lookups spread over two symbols are two records, so they are two reads whatever the plan looks
 // like. One operator holding both keeps that to one pull and one buffer for the row.
-TYPED_TEST(QueryPlanTest, PrefetchPropertiesReadsTwoSymbolsInOneOperator) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(QueryPlanTest, PrefetchPropertiesReadsTwoSymbolsInOneOperator) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   auto prop_a = dba.NameToProperty("a");
   auto prop_b = dba.NameToProperty("b");
@@ -1993,8 +2116,8 @@ TYPED_TEST(QueryPlanTest, PrefetchPropertiesReadsTwoSymbolsInOneOperator) {
   dba.AdvanceCommand();
 
   SymbolTable symbol_table;
-  auto n = MakeScanAll(this->storage, symbol_table, "n");
-  auto r_m = MakeExpand(this->storage,
+  auto n = MakeScanAll(storage, symbol_table, "n");
+  auto r_m = MakeExpand(storage,
                         symbol_table,
                         n.op_,
                         n.sym_,
@@ -2023,7 +2146,7 @@ TYPED_TEST(QueryPlanTest, PrefetchPropertiesReadsTwoSymbolsInOneOperator) {
                              NEXPR("ma", IDENT("m_a")->MapTo(m_a))->MapTo(symbol_table.CreateSymbol("ma", true)),
                              NEXPR("mb", IDENT("m_b")->MapTo(m_b))->MapTo(symbol_table.CreateSymbol("mb", true)));
 
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   auto results = CollectProduce(*produce, &context);
   ASSERT_EQ(results.size(), 1);
   ASSERT_EQ(results[0].size(), 4);
@@ -2035,8 +2158,8 @@ TYPED_TEST(QueryPlanTest, PrefetchPropertiesReadsTwoSymbolsInOneOperator) {
 
 // A row where one symbol found nothing says nothing about the others, so a group that cannot be
 // read nulls its own slots and the rest of the row is read as it would have been.
-TYPED_TEST(QueryPlanTest, PrefetchPropertiesOneGroupWithoutARecordLeavesTheOthers) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(QueryPlanTest, PrefetchPropertiesOneGroupWithoutARecordLeavesTheOthers) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   auto prop_a = dba.NameToProperty("a");
   auto prop_b = dba.NameToProperty("b");
@@ -2047,7 +2170,7 @@ TYPED_TEST(QueryPlanTest, PrefetchPropertiesOneGroupWithoutARecordLeavesTheOther
   dba.AdvanceCommand();
 
   SymbolTable symbol_table;
-  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto n = MakeScanAll(storage, symbol_table, "n");
   // Stands in for an OPTIONAL MATCH that found nothing: the symbol is bound to Null.
   auto missing = MakeUnwind(symbol_table, "x", n.op_, LIST(LITERAL(TypedValue())));
 
@@ -2067,7 +2190,7 @@ TYPED_TEST(QueryPlanTest, PrefetchPropertiesOneGroupWithoutARecordLeavesTheOther
                              NEXPR("na", IDENT("n_a")->MapTo(n_a))->MapTo(symbol_table.CreateSymbol("na", true)),
                              NEXPR("nb", IDENT("n_b")->MapTo(n_b))->MapTo(symbol_table.CreateSymbol("nb", true)));
 
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   auto results = CollectProduce(*produce, &context);
   ASSERT_EQ(results.size(), 1);
   ASSERT_EQ(results[0].size(), 3);
@@ -2079,8 +2202,8 @@ TYPED_TEST(QueryPlanTest, PrefetchPropertiesOneGroupWithoutARecordLeavesTheOther
 // A plan is cloned before it is run, so whatever establishes the order a record must be read in has
 // to survive being copied. The group here names its properties against the order their ids sort, so
 // a clone that lost the order would read Null for the one it had already passed.
-TYPED_TEST(QueryPlanTest, PrefetchPropertiesKeepsItsReadOrderThroughAClone) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(QueryPlanTest, PrefetchPropertiesKeepsItsReadOrderThroughAClone) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
 
   // Interned in this order, so "zebra" holds the lower id while being named second below.
@@ -2094,7 +2217,7 @@ TYPED_TEST(QueryPlanTest, PrefetchPropertiesKeepsItsReadOrderThroughAClone) {
   dba.AdvanceCommand();
 
   SymbolTable symbol_table;
-  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto n = MakeScanAll(storage, symbol_table, "n");
   auto n_apple = symbol_table.CreateSymbol("n_apple", true);
   auto n_zebra = symbol_table.CreateSymbol("n_zebra", true);
 
@@ -2103,13 +2226,13 @@ TYPED_TEST(QueryPlanTest, PrefetchPropertiesKeepsItsReadOrderThroughAClone) {
       std::vector<PropertiesOfOneRecord>{{n.sym_, {{prop_apple, n_apple}, {prop_zebra, n_zebra}}}},
       memgraph::storage::View::NEW);
 
-  auto cloned = std::shared_ptr<LogicalOperator>{prefetch->Clone(&this->storage)};
+  auto cloned = std::shared_ptr<LogicalOperator>{prefetch->Clone(&storage)};
   auto produce =
       MakeProduce(cloned,
                   NEXPR("apple", IDENT("n_apple")->MapTo(n_apple))->MapTo(symbol_table.CreateSymbol("apple", true)),
                   NEXPR("zebra", IDENT("n_zebra")->MapTo(n_zebra))->MapTo(symbol_table.CreateSymbol("zebra", true)));
 
-  auto context = MakeContext(this->storage, symbol_table, &dba);
+  auto context = MakeContext(storage, symbol_table, &dba);
   auto results = CollectProduce(*produce, &context);
   ASSERT_EQ(results.size(), 1);
   ASSERT_EQ(results[0].size(), 2);
@@ -2117,14 +2240,14 @@ TYPED_TEST(QueryPlanTest, PrefetchPropertiesKeepsItsReadOrderThroughAClone) {
   EXPECT_EQ(results[0][1].ValueInt(), 1);
 }
 
-TYPED_TEST(QueryPlanTest, PrefetchPropertiesModifiedSymbols) {
-  auto storage_dba = this->db->Access(memgraph::storage::WRITE);
+TEST_F(QueryPlanTest, PrefetchPropertiesModifiedSymbols) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
   memgraph::query::DbAccessor dba(storage_dba.get());
   auto prop_a = dba.NameToProperty("a");
   auto prop_b = dba.NameToProperty("b");
 
   SymbolTable symbol_table;
-  auto n = MakeScanAll(this->storage, symbol_table, "n");
+  auto n = MakeScanAll(storage, symbol_table, "n");
   auto prefetched_a_sym = symbol_table.CreateSymbol("cached_a", true);
   auto prefetched_b_sym = symbol_table.CreateSymbol("cached_b", true);
   auto prefetch = std::make_shared<PrefetchProperties>(

@@ -11,7 +11,17 @@
 
 #pragma once
 
+#include <cstdint>
+#include <span>
+
 #include "storage/v2/edge_accessor.hpp"
+#ifdef MG_ENTERPRISE
+#include "storage/v2/transaction.hpp"
+
+namespace memgraph::versioning {
+class BranchContext;
+}  // namespace memgraph::versioning
+#endif
 
 namespace memgraph::query {
 
@@ -23,38 +33,100 @@ class EdgeAccessor final {
 
   explicit EdgeAccessor(storage::EdgeAccessor impl) : impl_(std::move(impl)) {}
 
-  bool IsDeleted() const { return impl_.IsDeleted(); }
+  bool IsDeleted() const {
+#ifdef MG_ENTERPRISE
+    if (branch_ctx() != nullptr) [[unlikely]]
+      return BranchIsDeleted();
+#endif
+    return impl_.IsDeleted();
+  }
 
   bool IsVisible(storage::View view) const { return impl_.IsVisible(view); }
 
   storage::EdgeTypeId EdgeType() const { return impl_.EdgeType(); }
 
-  auto Properties(storage::View view) const { return impl_.Properties(view); }
+  auto Properties(storage::View view) const {
+#ifdef MG_ENTERPRISE
+    if (branch_ctx() != nullptr) [[unlikely]]
+      return BranchProperties(view);
+#endif
+    return impl_.Properties(view);
+  }
 
-  auto PropertiesCompact(storage::View view) const { return impl_.PropertiesCompact(view); }
+  auto PropertiesCompact(storage::View view) const {
+#ifdef MG_ENTERPRISE
+    if (branch_ctx() != nullptr) [[unlikely]]
+      return Properties(view);  // a branch read decodes every value: no compact form
+#endif
+    return impl_.PropertiesCompact(view);
+  }
 
   storage::Result<storage::PropertyValue> GetProperty(storage::View view, storage::PropertyId key) const {
+#ifdef MG_ENTERPRISE
+    if (branch_ctx() != nullptr) [[unlikely]]
+      return BranchGetProperty(view, key);
+#endif
     return impl_.GetProperty(key, view);
   }
 
   storage::Result<storage::PropertyValue> GetPropertyCompact(storage::View view, storage::PropertyId key) const {
+#ifdef MG_ENTERPRISE
+    if (branch_ctx() != nullptr) [[unlikely]]
+      return GetProperty(view, key);
+#endif
     return impl_.GetPropertyCompact(key, view);
   }
 
   storage::Result<uint64_t> GetPropertySize(storage::PropertyId key, storage::View view) const {
+#ifdef MG_ENTERPRISE
+    if (branch_ctx() != nullptr) [[unlikely]]
+      return BranchGetPropertySize(key, view);
+#endif
     return impl_.GetPropertySize(key, view);
   }
 
+  template <storage::EmbeddingRead kEmbeddings>
+  storage::Result<void> ReadPropertyValues(storage::OrderedPropertyPaths const &ordered_properties,
+                                           std::span<storage::PropertyValue> out, storage::View view) const {
+#ifdef MG_ENTERPRISE
+    // On a branch every slot holds a value, never an index reference.
+    if (branch_ctx() != nullptr) [[unlikely]]
+      return BranchReadPropertyValues(ordered_properties, out, view);
+#endif
+    return impl_.ReadPropertyValues<kEmbeddings>(ordered_properties, out, view);
+  }
+
+  // The Bolt encoder omits these when storage.omit_vector_index_properties_on_return is set.
+  std::vector<storage::PropertyId> VectorIndexedProperties() const {
+#ifdef MG_ENTERPRISE
+    if (branch_ctx() != nullptr) [[unlikely]]
+      return BranchVectorIndexedProperties();
+#endif
+    return impl_.VectorIndexedProperties();
+  }
+
   storage::Result<storage::PropertyValue> SetProperty(storage::PropertyId key, const storage::PropertyValue &value) {
+#ifdef MG_ENTERPRISE
+    if (branch_ctx() != nullptr) [[unlikely]]
+      return BranchSetProperty(key, value);
+#endif
     return impl_.SetProperty(key, value);
   }
 
   storage::Result<bool> InitProperties(std::map<storage::PropertyId, storage::PropertyValue> &properties) {
+#ifdef MG_ENTERPRISE
+    if (branch_ctx() != nullptr) [[unlikely]]
+      return BranchInitProperties(properties);
+#endif
     return impl_.InitProperties(properties);
   }
 
   storage::Result<std::vector<std::tuple<storage::PropertyId, storage::PropertyValue, storage::PropertyValue>>>
   UpdateProperties(std::map<storage::PropertyId, storage::PropertyValue> &properties) const {
+#ifdef MG_ENTERPRISE
+    if (branch_ctx() != nullptr) [[unlikely]]
+      return BranchUpdateProperties(properties);
+#endif
     return impl_.UpdateProperties(properties);
   }
 
@@ -63,6 +135,10 @@ class EdgeAccessor final {
   }
 
   storage::Result<std::map<storage::PropertyId, storage::PropertyValue>> ClearProperties() {
+#ifdef MG_ENTERPRISE
+    if (branch_ctx() != nullptr) [[unlikely]]
+      return BranchClearProperties();
+#endif
     return impl_.ClearProperties();
   }
 
@@ -87,6 +163,30 @@ class EdgeAccessor final {
   bool operator==(const EdgeAccessor &e) const noexcept { return impl_ == e.impl_; }
 
   bool operator!=(const EdgeAccessor &e) const noexcept { return !(*this == e); }
+#ifdef MG_ENTERPRISE
+
+ private:
+  // Non-null iff impl_'s transaction is a branch session's. A base edge's impl_ is its main@fork_ts accessor.
+  versioning::BranchContext *branch_ctx() const { return impl_.transaction_->branch_ctx; }
+
+  // Branch reads (edge_accessor.cpp); require branch_ctx() != nullptr.
+  bool BranchIsDeleted() const;
+  storage::Result<std::map<storage::PropertyId, storage::PropertyValue>> BranchProperties(storage::View view) const;
+  storage::Result<storage::PropertyValue> BranchGetProperty(storage::View view, storage::PropertyId key) const;
+  storage::Result<uint64_t> BranchGetPropertySize(storage::PropertyId key, storage::View view) const;
+  storage::Result<void> BranchReadPropertyValues(storage::OrderedPropertyPaths const &ordered_properties,
+                                                 std::span<storage::PropertyValue> out, storage::View view) const;
+  // A branch-native edge reads main's vector edge indexes: the branch storage mirrors none.
+  std::vector<storage::PropertyId> BranchVectorIndexedProperties() const;
+
+  // Branch writes: forwarders to the BranchContext write resolver.
+  storage::Result<storage::PropertyValue> BranchSetProperty(storage::PropertyId key,
+                                                            const storage::PropertyValue &value);
+  storage::Result<bool> BranchInitProperties(std::map<storage::PropertyId, storage::PropertyValue> &properties);
+  storage::Result<std::vector<std::tuple<storage::PropertyId, storage::PropertyValue, storage::PropertyValue>>>
+  BranchUpdateProperties(std::map<storage::PropertyId, storage::PropertyValue> &properties) const;
+  storage::Result<std::map<storage::PropertyId, storage::PropertyValue>> BranchClearProperties();
+#endif
 };
 
 }  // namespace memgraph::query

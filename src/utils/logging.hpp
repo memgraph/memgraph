@@ -92,9 +92,6 @@ std::string FormatForStderr(T &&fmt_str, Arg &&arg, Args &&...args) {
 
 void RedirectToStderr();
 
-// /// Use it for operations that must successfully finish.
-inline void AssertRocksDBStatus(const auto &status) { MG_ASSERT(status.ok(), "rocksdb: {}", status.ToString()); }
-
 // Redacts the value of any credential-bearing clause in `input`. Returns
 // nullopt when there is nothing to redact, so callers can keep using the
 // original text rather than a copy of it.

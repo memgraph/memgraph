@@ -53,6 +53,12 @@
 #include "tests/unit/storage_test_utils.hpp"
 #include "utils/exceptions.hpp"
 #include "utils/on_scope_exit.hpp"
+#ifdef MG_ENTERPRISE
+#include "kvstore/kvstore.hpp"
+#include "query/exceptions.hpp"
+#include "versioning/branch_ledger.hpp"
+#include "versioning/version_store.hpp"
+#endif
 
 using testing::IsEmpty;
 using testing::UnorderedElementsAre;
@@ -2814,3 +2820,145 @@ TEST_F(ReplicationTestLightEdge, RecoveryProcess) {
     ASSERT_TRUE(acc->PrepareForCommitPhase(memgraph::tests::MakeMainCommitArgs()).has_value());
   }
 }
+
+#ifdef MG_ENTERPRISE
+TEST_F(ReplicationTest, ReplicaRoleIsRefusedWhileBranchesExist) {
+  auto conf = main_conf;
+  conf.experimental_versioning = true;
+  MinMemgraph instance(conf);
+  auto const config = ReplicationServerConfig{.repl_server = Endpoint(local_host, ports[0])};
+
+  auto *store = instance.db.version_store();
+  ASSERT_NE(store, nullptr);
+  ASSERT_TRUE(store->CreateBranch("kept").has_value());
+
+  // A COLD database with a branch blocks the role as well.
+  ASSERT_TRUE(instance.dbms.New("cold_db").has_value());
+  ASSERT_TRUE(instance.dbms.Get("cold_db")->version_store()->CreateBranch("cold_kept").has_value());
+  ASSERT_TRUE(instance.dbms.Suspend("cold_db").has_value());
+
+  // User demotion throws, the coordinator's fails; neither drops anything.
+  EXPECT_THROW((void)instance.repl_handler.TrySetReplicationRoleReplica(config),
+               memgraph::query::QueryRuntimeException);
+  EXPECT_FALSE(instance.repl_handler.SetReplicationRoleReplica(config, std::nullopt));
+  EXPECT_FALSE(instance.repl_handler.IsReplica());
+  EXPECT_TRUE(store->Exists("kept"));
+
+  ASSERT_EQ(store->DropBranch("kept"), memgraph::versioning::DropResult::kDropped);
+  EXPECT_THROW((void)instance.repl_handler.TrySetReplicationRoleReplica(config), memgraph::query::QueryRuntimeException)
+      << "the COLD database's branch was ignored";
+
+  ASSERT_TRUE(instance.dbms.Resume("cold_db").has_value());
+  ASSERT_EQ(instance.dbms.Get("cold_db")->version_store()->DropBranch("cold_kept"),
+            memgraph::versioning::DropResult::kDropped);
+  EXPECT_TRUE(instance.repl_handler.TrySetReplicationRoleReplica(config));
+  EXPECT_TRUE(instance.repl_handler.IsReplica());
+}
+
+TEST_F(ReplicationTest, StartingAsReplicaWithBranchesFails) {
+  auto conf = main_conf;
+  conf.experimental_versioning = true;
+  conf.durability.recover_on_startup = true;
+  conf.durability.restore_replication_state_on_startup = true;
+  {
+    MinMemgraph main(conf);
+    // Persist the REPLICA role directly: the demotion itself refuses while a branch exists.
+    ASSERT_TRUE(main.repl_state.Lock()->SetReplicationRoleReplica(
+        ReplicationServerConfig{.repl_server = Endpoint(local_host, ports[0])}, std::nullopt));
+  }
+  {
+    MinMemgraph restarted(conf);  // no branch: starts as a REPLICA
+    ASSERT_TRUE(restarted.repl_state.ReadLock()->IsReplica());
+    ASSERT_TRUE(restarted.db.version_store()->CreateBranch("recorded").has_value());
+  }
+  EXPECT_DEATH(MinMemgraph{conf}, "Starting as REPLICA with branches present.*Start this instance as MAIN");
+}
+
+TEST_F(ReplicationTest, AnUnavailableBranchBlocksTheReplicaRole) {
+  auto conf = main_conf;
+  conf.experimental_versioning = true;
+  MinMemgraph instance(conf);
+  auto const config = ReplicationServerConfig{.repl_server = Endpoint(local_host, ports[0])};
+
+  auto *store = instance.db.version_store();
+  ASSERT_NE(store, nullptr);
+  auto const created = store->CreateBranch("broken");
+  ASSERT_TRUE(created.has_value());
+  store->MarkUnavailable(created->id, "set aside for the test");
+
+  EXPECT_THROW((void)instance.repl_handler.TrySetReplicationRoleReplica(config),
+               memgraph::query::QueryRuntimeException);
+  EXPECT_FALSE(instance.repl_handler.SetReplicationRoleReplica(config, std::nullopt));
+  EXPECT_FALSE(instance.repl_handler.IsReplica());
+  EXPECT_TRUE(store->Exists("broken"));
+}
+
+TEST_F(ReplicationTest, RegisteringAReplicaIsRefusedWhileBranchesExist) {
+  auto conf = main_conf;
+  conf.experimental_versioning = true;
+  MinMemgraph instance(conf);
+  auto const client_config = ReplicationClientConfig{
+      .name = "REPLICA",
+      .mode = ReplicationMode::SYNC,
+      .repl_server_endpoint = Endpoint(local_host, ports[0]),
+  };
+
+  auto *store = instance.db.version_store();
+  ASSERT_NE(store, nullptr);
+  ASSERT_TRUE(store->CreateBranch("kept").has_value());
+
+  auto const refused = instance.repl_handler.TryRegisterReplica(client_config);
+  ASSERT_FALSE(refused.has_value());
+  EXPECT_EQ(refused.error(), RegisterReplicaError::BRANCHES_EXIST);
+  auto const refused_coordinator_path = instance.repl_handler.RegisterReplica(client_config);
+  ASSERT_FALSE(refused_coordinator_path.has_value());
+  EXPECT_EQ(refused_coordinator_path.error(), RegisterReplicaError::BRANCHES_EXIST);
+  EXPECT_TRUE(store->Exists("kept"));
+
+  ASSERT_EQ(store->DropBranch("kept"), memgraph::versioning::DropResult::kDropped);
+  auto const after_drop = instance.repl_handler.TryRegisterReplica(client_config);
+  EXPECT_TRUE(after_drop.has_value() || after_drop.error() != RegisterReplicaError::BRANCHES_EXIST);
+}
+
+// A COLD database whose ledger is unreadable counts as holding branches; with the flag off no ledger is consulted.
+TEST_F(ReplicationTest, ColdLedgerHandlingForTheReplicaRole) {
+  auto conf = main_conf;
+  conf.experimental_versioning = true;
+  conf.durability.recover_on_startup = true;
+  {
+    MinMemgraph instance(conf);
+    ASSERT_TRUE(instance.dbms.New("cold_db").has_value());
+    // The ledger entry stays, with no branch in it.
+    auto *cold_store = instance.dbms.Get("cold_db")->version_store();
+    ASSERT_TRUE(cold_store->CreateBranch("cold_gone").has_value());
+    ASSERT_EQ(cold_store->DropBranch("cold_gone"), memgraph::versioning::DropResult::kDropped);
+    ASSERT_TRUE(instance.dbms.Suspend("cold_db").has_value());
+  }
+  auto const config = ReplicationServerConfig{.repl_server = Endpoint(local_host, ports[0])};
+
+  {
+    MinMemgraph instance(conf);
+    EXPECT_TRUE(instance.dbms.DatabasesWithBranches().empty()) << "a readable empty ledger holds no branches";
+  }
+
+  // Corrupt the persisted ledger of the COLD database.
+  {
+    memgraph::kvstore::KVStore kv{storage_directory / "databases" / ".durability"};
+    auto const prefix = std::string{memgraph::versioning::kBranchLedgerKeyPrefix};
+    std::vector<std::string> keys;
+    for (auto it = kv.begin(prefix); it != kv.end(prefix); ++it) keys.push_back(it->first);
+    ASSERT_FALSE(keys.empty());
+    for (auto const &key : keys) ASSERT_TRUE(kv.Put(key, "garbage"));
+  }
+  {
+    auto off_conf = conf;
+    off_conf.experimental_versioning = false;
+    MinMemgraph instance(off_conf);
+    EXPECT_TRUE(instance.dbms.DatabasesWithBranches().empty()) << "flag off: the ledger is not looked at";
+  }
+  MinMemgraph instance(conf);
+  EXPECT_EQ(instance.dbms.DatabasesWithBranches(), std::vector<std::string>{"cold_db"});
+  EXPECT_THROW((void)instance.repl_handler.TrySetReplicationRoleReplica(config),
+               memgraph::query::QueryRuntimeException);
+}
+#endif

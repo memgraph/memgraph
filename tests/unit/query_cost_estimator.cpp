@@ -22,6 +22,8 @@
 #include "storage/v2/property_value.hpp"
 #include "storage/v2/storage.hpp"
 #include "tests/test_commit_args_helper.hpp"
+#include "utils/bound.hpp"
+#include "utils/skip_list.hpp"
 
 using namespace memgraph::query;
 using namespace memgraph::query::plan;
@@ -111,6 +113,13 @@ class QueryCostEstimator : public ::testing::Test {
     return cost_estimator.cost();
   }
 
+  auto Cardinality() {
+    CostEstimator<memgraph::query::DbAccessor> cost_estimator(
+        &*dba, symbol_table_, parameters_, memgraph::query::plan::IndexHints());
+    last_op_->Accept(cost_estimator);
+    return cost_estimator.cardinality();
+  }
+
   template <typename TLogicalOperator, typename... TArgs>
   void MakeOp(TArgs... args) {
     last_op_ = std::make_shared<TLogicalOperator>(args...);
@@ -137,6 +146,13 @@ class QueryCostEstimator : public ::testing::Test {
 
 // multiply with 1 to avoid linker error (possibly fixed in CLang >= 3.81)
 #define EXPECT_COST(COST) EXPECT_FLOAT_EQ(Cost(), 1 * COST)
+
+/// What a scan costs when its walk is exactly its result, over an index holding `arity` properties.
+/// Yielding a row costs more on a wider index, so the arity has to be named.
+inline double ScanCost(double rows, std::size_t arity) {
+  return rows * (CostParam::kScanAllByLabelPropertiesEntry + CostParam::kScanAllByLabelPropertiesRow +
+                 static_cast<double>(arity) * CostParam::kScanAllByLabelPropertiesRowPerSlot);
+}
 
 TEST_F(QueryCostEstimator, Once) { EXPECT_COST(0); }
 
@@ -265,11 +281,33 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesComposite) {
                     ExpressionRange::Range(bound, bound),
                     ExpressionRange::Range(bound, bound)});
 
-    EXPECT_COST(1 * CostParam::kScanAllByLabelProperties);
+    EXPECT_COST(ScanCost(1, 3));
   }
 }
 
-TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesComposite_CostIs0IfPropIsNotInRange) {
+// The floor belongs to the planner, which knows a zero would wipe out a product of cardinalities. Storage
+// reports what it holds. A range an entry could come to satisfy is costed at one row; a range no value can
+// satisfy keeps its zero, and the two shapes have to stay apart here.
+TEST_F(QueryCostEstimator, AnEmptyRangeCostsARowAndAnImpossibleOneCostsNothing) {
+  AddVertices(100, 30, 20);
+  auto const cost_of = [&](ExpressionRange range) {
+    MakeOp<ScanAllByLabelProperties>(
+        nullptr, NextSymbol(), label, std::vector{ms::PropertyPath{prop_a}}, std::vector{std::move(range)});
+    return Cost();
+  };
+
+  // No vertex holds 1000, but one could before the scan runs.
+  auto const absent = InclusiveBound(Literal(1000));
+  EXPECT_FLOAT_EQ(cost_of(ExpressionRange::Range(absent, absent)), ScanCost(1, 1));
+
+  // No value is at once at least an integer and at most a string, whatever the index comes to hold.
+  EXPECT_FLOAT_EQ(cost_of(ExpressionRange::Range(InclusiveBound(Literal(1)), InclusiveBound(Literal("a")))),
+                  1 * CostParam::kMinimumCost);
+}
+
+// A value no entry holds is still a value an entry could hold by the time the scan runs, so the range costs a row
+// rather than nothing. Only a range no value can satisfy costs nothing.
+TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesComposite_CostsARowWhenNoEntryHoldsTheValue) {
   AddVertices(100, 30, 20);
   auto b_bound = InclusiveBound(Literal(1000));
   for (auto *const_val : {Literal(12), Parameter(12)}) {
@@ -284,7 +322,7 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesComposite_CostIs0IfPropIsNotI
                     ExpressionRange::Range(b_bound, b_bound),
                     ExpressionRange::Range(bound, bound)});
 
-    EXPECT_COST(CostParam::kMinimumCost);
+    EXPECT_COST(ScanCost(1, 3));
   }
 }
 
@@ -309,7 +347,7 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesComposite_EstimateCostWhenOpC
     // incorrect, as we only have 20, but each time we set a property `a`, `b`,
     // or `c`, an new index entry is created. We over-estimate the cost by
     // a factor or 3. We could account for this in the costing?
-    EXPECT_COST(15 * CostParam::kScanAllByLabelProperties);
+    EXPECT_COST(ScanCost(15, 3));
   }
 }
 
@@ -325,11 +363,12 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesCompositeNested) {
         std::vector{ms::PropertyPath{prop_d, prop_a}, ms::PropertyPath{prop_d, prop_b}},
         std::vector{ExpressionRange::Range(bound, bound), ExpressionRange::Range(bound, bound)});
 
-    EXPECT_COST(1 * CostParam::kScanAllByLabelProperties);
+    EXPECT_COST(ScanCost(1, 2));
   }
 }
 
-TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesCompositeNested_CostIs0IfPropIsNotInRange) {
+// The same over nested property paths.
+TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesCompositeNested_CostsARowWhenNoEntryHoldsTheValue) {
   AddVertices(100, 30, 20);
   auto b_bound = InclusiveBound(Literal(1000));
   for (auto *const_val : {Literal(12), Parameter(12)}) {
@@ -342,7 +381,7 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesCompositeNested_CostIs0IfProp
         std::vector{ms::PropertyPath{prop_d, prop_a}, ms::PropertyPath{prop_d, prop_b}},
         std::vector{ExpressionRange::Range(bound, bound), ExpressionRange::Range(b_bound, b_bound)});
 
-    EXPECT_COST(CostParam::kMinimumCost);
+    EXPECT_COST(ScanCost(1, 2));
   }
 }
 
@@ -361,8 +400,272 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesCompositeNested_EstimateCostW
         std::vector{ms::PropertyPath{prop_d, prop_a}, ms::PropertyPath{prop_d, prop_b}},
         std::vector{ExpressionRange::Range(bound, bound), ExpressionRange::Range(b_bound, b_bound)});
 
-    EXPECT_COST(5 * CostParam::kScanAllByLabelProperties);
+    EXPECT_COST(ScanCost(5, 2));
   }
+}
+
+// A symbol table hands out a fresh symbol per binding and never merges by name, so spelling a later,
+// unrelated symbol the same way must leave the earlier one's cost untouched.
+// An average degree is an edge count divided by the population it was read from, so expanding from a
+// whole population traverses every edge once and two scans of different populations agree on the
+// total. A blanket per-row guess answers a multiple of the population instead, which does not.
+TEST_F(QueryCostEstimator, ExpandingAWholePopulationIsEstimatedToTraverseEveryEdge) {
+  AddVertices(100, 30, 20);
+  constexpr int kEdges = 120;
+  {
+    auto from = dba->InsertVertex();
+    auto to = dba->InsertVertex();
+    for (int i = 0; i < kEdges; ++i) {
+      ASSERT_TRUE(dba->InsertEdge(&from, &to, dba->NameToEdgeType("edge")).has_value());
+    }
+    dba->AdvanceCommand();
+  }
+
+  // The label holds 30 vertices and the index 20, so the two scans reach the same edges from
+  // different populations.
+  auto const after_expanding = [&](bool from_the_index) {
+    auto const &scanned = symbol_table_.CreateSymbol("n", true);
+    auto plan = std::shared_ptr<LogicalOperator>(std::make_shared<Once>());
+    if (from_the_index) {
+      plan = std::make_shared<ScanAllByLabelProperties>(
+          plan, scanned, label, std::vector{ms::PropertyPath{prop_a}}, std::vector{ExpressionRange::IsNotNull()});
+    } else {
+      plan = std::make_shared<ScanAllByLabel>(plan, scanned, label);
+    }
+    plan = std::make_shared<Expand>(plan,
+                                    scanned,
+                                    NextSymbol(),
+                                    NextSymbol(),
+                                    EdgeAtom::Direction::OUT,
+                                    std::vector<ms::EdgeTypeId>{},
+                                    false,
+                                    ms::View::OLD);
+    last_op_ = plan;
+    return Cardinality();
+  };
+
+  EXPECT_FLOAT_EQ(after_expanding(false), kEdges);
+  EXPECT_FLOAT_EQ(after_expanding(true), kEdges);
+}
+
+TEST_F(QueryCostEstimator, SymbolStatisticsSurviveAReusedName) {
+  AddVertices(100, 30, 20);
+  {
+    // Enough edges that the two scans imply different degrees. The label holds 30 vertices and the
+    // index 20, so 120 edges mean 4 per vertex against 6, which the estimate's floor of one cannot
+    // flatten into agreement.
+    auto from = dba->InsertVertex();
+    auto to = dba->InsertVertex();
+    for (int i = 0; i < 120; ++i) {
+      ASSERT_TRUE(dba->InsertEdge(&from, &to, dba->NameToEdgeType("edge")).has_value());
+    }
+    dba->AdvanceCommand();
+  }
+
+  // One plan, built twice. The only difference is what the second scan's symbol is called.
+  auto const cost_of = [&](std::string const &second_scan_name) {
+    auto const &scanned = symbol_table_.CreateSymbol("n", true);
+    auto const &other = symbol_table_.CreateSymbol(second_scan_name, true);
+    auto plan = std::shared_ptr<LogicalOperator>(std::make_shared<Once>());
+    plan = std::make_shared<ScanAllByLabel>(plan, scanned, label);
+    plan = std::make_shared<ScanAllByLabelProperties>(
+        plan, other, label, std::vector{ms::PropertyPath{prop_a}}, std::vector{ExpressionRange::IsNotNull()});
+    plan = std::make_shared<Expand>(plan,
+                                    scanned,
+                                    NextSymbol(),
+                                    NextSymbol(),
+                                    EdgeAtom::Direction::OUT,
+                                    std::vector<ms::EdgeTypeId>{},
+                                    false,
+                                    ms::View::OLD);
+    last_op_ = plan;
+    return Cost();
+  };
+
+  EXPECT_FLOAT_EQ(cost_of("n"), cost_of("something_else"));
+}
+
+// WITH compiles to a Produce, and the symbol generator mints a fresh symbol for every named
+// expression, so the value on its far side has a different frame position from the one the scan
+// bound. What the scan found still describes it and has to reach it there. Otherwise an expand after
+// a WITH is costed from a blanket guess, and two orderings of the same two expands come out equal.
+TEST_F(QueryCostEstimator, WhatAScanLearnedSurvivesAWith) {
+  AddVertices(100, 30, 20);
+  {
+    auto from = dba->InsertVertex();
+    auto to = dba->InsertVertex();
+    for (int i = 0; i < 120; ++i) {
+      ASSERT_TRUE(dba->InsertEdge(&from, &to, dba->NameToEdgeType("edge")).has_value());
+    }
+    dba->AdvanceCommand();
+  }
+
+  auto const expand_after = [&](bool through_a_with) {
+    auto const &scanned = symbol_table_.CreateSymbol("n", true);
+    auto plan = std::shared_ptr<LogicalOperator>(std::make_shared<Once>());
+    plan = std::make_shared<ScanAllByLabel>(plan, scanned, label);
+    auto expanded_from = scanned;
+    if (through_a_with) {
+      // A fresh symbol for the named expression, as the symbol generator makes it, with the
+      // identifier inside still referring to the scanned one.
+      auto const &carried = symbol_table_.CreateSymbol("n", true);
+      auto *ident = storage_.Create<Identifier>("n");
+      ident->symbol_pos_ = static_cast<int32_t>(scanned.position());
+      auto *projected = storage_.Create<NamedExpression>("n", ident);
+      projected->symbol_pos_ = static_cast<int32_t>(carried.position());
+      plan = std::make_shared<Produce>(plan, std::vector<NamedExpression *>{projected});
+      expanded_from = carried;
+    }
+    plan = std::make_shared<Expand>(plan,
+                                    expanded_from,
+                                    NextSymbol(),
+                                    NextSymbol(),
+                                    EdgeAtom::Direction::OUT,
+                                    std::vector<ms::EdgeTypeId>{},
+                                    false,
+                                    ms::View::OLD);
+    last_op_ = plan;
+    return Cost();
+  };
+
+  EXPECT_FLOAT_EQ(expand_after(false), expand_after(true));
+}
+
+// The same crossing, with the two sides sharing a frame position. Keeps the simpler shape covered.
+TEST_F(QueryCostEstimator, WhatAScanLearnedSurvivesAProduce) {
+  AddVertices(100, 30, 20);
+  {
+    auto from = dba->InsertVertex();
+    auto to = dba->InsertVertex();
+    for (int i = 0; i < 120; ++i) {
+      ASSERT_TRUE(dba->InsertEdge(&from, &to, dba->NameToEdgeType("edge")).has_value());
+    }
+    dba->AdvanceCommand();
+  }
+  auto const &n = symbol_table_.CreateSymbol("n", true);
+
+  auto const expand_after = [&](bool through_a_produce) {
+    auto plan = std::shared_ptr<LogicalOperator>(std::make_shared<Once>());
+    plan = std::make_shared<ScanAllByLabel>(plan, n, label);
+    if (through_a_produce) {
+      auto *ident = storage_.Create<Identifier>("n");
+      ident->symbol_pos_ = static_cast<int32_t>(n.position());
+      auto *carried = storage_.Create<NamedExpression>("n", ident);
+      carried->symbol_pos_ = static_cast<int32_t>(n.position());
+      plan = std::make_shared<Produce>(plan, std::vector<NamedExpression *>{carried});
+    }
+    plan = std::make_shared<Expand>(plan,
+                                    n,
+                                    NextSymbol(),
+                                    NextSymbol(),
+                                    EdgeAtom::Direction::OUT,
+                                    std::vector<ms::EdgeTypeId>{},
+                                    false,
+                                    ms::View::OLD);
+    last_op_ = plan;
+    return Cost();
+  };
+
+  EXPECT_FLOAT_EQ(expand_after(false), expand_after(true));
+}
+
+// A parallel scan leaves what it found for the ScanChunk above it to pick up. Only a scan that found
+// something may be picked up, so a chunk whose own scan found nothing has to come away with nothing.
+// Two parallel sections in one plan is a shape the planner builds, and the second one reaching into
+// what the first left would attach one scan's statistics to another scan's symbol.
+TEST_F(QueryCostEstimator, AChunkTakesNothingFromAnEarlierParallelSection) {
+  AddVertices(100, 30, 20);
+  {
+    auto from = dba->InsertVertex();
+    auto to = dba->InsertVertex();
+    for (int i = 0; i < 120; ++i) {
+      ASSERT_TRUE(dba->InsertEdge(&from, &to, dba->NameToEdgeType("edge")).has_value());
+    }
+    dba->AdvanceCommand();
+  }
+  // Statistics exist only once they are gathered, and they are what the relay carries.
+  dba->SetIndexStats(label, memgraph::storage::LabelIndexStats{.count = 30, .avg_degree = 7.0});
+
+  // A plain parallel scan over every vertex, bound through its own chunk, then expanded from. The
+  // only difference is whether a labelled parallel section ran before it.
+  auto const expand_after_a_plain_scan = [&](bool a_labelled_section_first) {
+    auto plan = std::shared_ptr<LogicalOperator>(std::make_shared<Once>());
+    if (a_labelled_section_first) {
+      auto const &earlier = symbol_table_.CreateSymbol("earlier", true);
+      auto const &earlier_state = symbol_table_.CreateSymbol("earlier_state", true);
+      plan = std::make_shared<ScanParallelByLabel>(plan, ms::View::OLD, 1, earlier_state, label);
+      plan = std::make_shared<ScanChunk>(std::make_shared<ParallelMerge>(plan), earlier, ms::View::OLD, earlier_state);
+    }
+    auto const &scanned = symbol_table_.CreateSymbol("m", true);
+    auto const &state = symbol_table_.CreateSymbol("state", true);
+    plan = std::make_shared<ScanParallel>(plan, ms::View::OLD, 1, state);
+    plan = std::make_shared<ScanChunk>(std::make_shared<ParallelMerge>(plan), scanned, ms::View::OLD, state);
+    plan = std::make_shared<Expand>(plan,
+                                    scanned,
+                                    NextSymbol(),
+                                    NextSymbol(),
+                                    EdgeAtom::Direction::OUT,
+                                    std::vector<ms::EdgeTypeId>{},
+                                    false,
+                                    ms::View::OLD);
+    last_op_ = plan;
+    return Cardinality();
+  };
+
+  auto const alone = expand_after_a_plain_scan(false);
+  auto const after_a_labelled_section = expand_after_a_plain_scan(true);
+  // The labelled section multiplies the cardinality by its own rows, and the fixture gives it 30.
+  // Past that the two agree, because the plain scan learned nothing about its symbol either way.
+  EXPECT_FLOAT_EQ(after_a_labelled_section, alone * 30);
+}
+
+// A parallel scan has no output symbol of its own; ScanChunk above it owns the symbol. What the scan
+// found therefore has to reach the chunk, as the gathered statistics already do. Otherwise the same
+// expand is costed from a real degree or from a blanket guess, decided by whether the plan happened
+// to be parallelised.
+TEST_F(QueryCostEstimator, WhatAParallelScanLearnedReachesItsChunk) {
+  AddVertices(100, 30, 20);
+  {
+    auto from = dba->InsertVertex();
+    auto to = dba->InsertVertex();
+    for (int i = 0; i < 120; ++i) {
+      ASSERT_TRUE(dba->InsertEdge(&from, &to, dba->NameToEdgeType("edge")).has_value());
+    }
+    dba->AdvanceCommand();
+  }
+
+  // One scan of one index, reached two ways. Nothing opens a parallel section, so both plans are
+  // costed over one thread and only the binding operator differs.
+  auto const expand_after = [&](bool parallel) {
+    auto const &scanned = symbol_table_.CreateSymbol("n", true);
+    auto const &state = symbol_table_.CreateSymbol("state", true);
+    auto plan = std::shared_ptr<LogicalOperator>(std::make_shared<Once>());
+    if (parallel) {
+      plan = std::make_shared<ScanParallelByLabelProperties>(plan,
+                                                             ms::View::OLD,
+                                                             1,
+                                                             state,
+                                                             label,
+                                                             std::vector{ms::PropertyPath{prop_a}},
+                                                             std::vector{ExpressionRange::IsNotNull()});
+      plan = std::make_shared<ScanChunk>(std::make_shared<ParallelMerge>(plan), scanned, ms::View::OLD, state);
+    } else {
+      plan = std::make_shared<ScanAllByLabelProperties>(
+          plan, scanned, label, std::vector{ms::PropertyPath{prop_a}}, std::vector{ExpressionRange::IsNotNull()});
+    }
+    plan = std::make_shared<Expand>(plan,
+                                    scanned,
+                                    NextSymbol(),
+                                    NextSymbol(),
+                                    EdgeAtom::Direction::OUT,
+                                    std::vector<ms::EdgeTypeId>{},
+                                    false,
+                                    ms::View::OLD);
+    last_op_ = plan;
+    return Cost();
+  };
+
+  EXPECT_FLOAT_EQ(expand_after(true), expand_after(false));
 }
 
 TEST_F(QueryCostEstimator, Expand) {
@@ -592,9 +895,30 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesInListMultipleElements) {
   EXPECT_COST(CostParam::kUnwind + 2 * CostParam::kScanAllByLabelProperties);
 }
 
+// An element no one can read until the query runs leaves the scan with no estimate, so it falls back to a
+// blanket guess. The guess stands for the whole scan, and the Unwind above multiplies whatever it is given by
+// the list length, so it is spread across the input rows exactly as a real estimate would be.
+TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesInListNoElementResolvesAtPlanTime) {
+  AddVertices(100, 30, 20);
+  std::vector<Expression *> const elements{storage_.Create<Identifier>("x"), storage_.Create<Identifier>("y")};
+  auto *list = storage_.Create<ListLiteral>(elements);
+  auto *unwind_expr = MakeInUnwindExpression(storage_, elements);
+  MakeOp<memgraph::query::plan::Unwind>(last_op_, unwind_expr, NextSymbol());
+  auto *unwind_sym = storage_.Create<Identifier>("anon_sym");
+  MakeOp<ScanAllByLabelProperties>(last_op_,
+                                   NextSymbol(),
+                                   label,
+                                   std::vector{ms::PropertyPath{prop_a}},
+                                   std::vector{ExpressionRange::In(unwind_sym, list)});
+  // The index holds 20 entries. Per input row that is 20 * kFilter spread over the two elements, and the
+  // Unwind multiplies it back up.
+  auto const per_input_row = 20 * CardParam::kFilter / 2;
+  EXPECT_COST(CostParam::kUnwind + 2 * per_input_row * CostParam::kScanAllByLabelProperties);
+}
+
 TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesInListNonexistentValue) {
   AddVertices(100, 30, 20);
-  // IN [999]: 1 element, matches 0 vertices. Unwind factor = 1, scan sum = 0.
+  // IN [999]: one element, held by no entry, so the scan is costed at the one row an empty range reports.
   auto *list = storage_.Create<ListLiteral>(std::vector<Expression *>{Literal(999)});
   auto *unwind_expr = MakeInUnwindExpression(storage_, {Literal(999)});
   MakeOp<memgraph::query::plan::Unwind>(last_op_, unwind_expr, NextSymbol());
@@ -604,8 +928,7 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesInListNonexistentValue) {
                                    label,
                                    std::vector{ms::PropertyPath{prop_a}},
                                    std::vector{ExpressionRange::In(unwind_sym, list)});
-  // cardinality = 1 * 0 = 0, cost = min_cost + CostParam::kUnwind
-  EXPECT_COST(CostParam::kUnwind + CostParam::kMinimumCost);
+  EXPECT_COST(CostParam::kUnwind + ScanCost(1, 1));
 }
 
 TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesMultipleInLists) {
@@ -634,7 +957,141 @@ TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesMultipleInLists) {
   // Unwind 1: cost += 1 * kUnwind, cardinality = 2
   // Unwind 2: cost += 2 * kUnwind, cardinality = 4
   // Scan: independence result = 1, unwind_factor = 4, per-row = 0.25. cardinality = 4 * 0.25 = 1.
-  EXPECT_COST(3 * CostParam::kUnwind + 1 * CostParam::kScanAllByLabelProperties);
+  EXPECT_COST(3 * CostParam::kUnwind + ScanCost(1, 3));
+}
+
+// The same two lists, over a prefix no entry carries. Counting the lists against a range that holds
+// nothing answers none, and an answer of none is read the same way here as anywhere: a range that can
+// come to hold a row is costed at one. A single list and several of them agree on that.
+TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesMultipleInListsOverAnEmptyPrefix) {
+  AddVertices(100, 30, 20);
+  // No vertex carries prop_c = 999, so the range the lists are counted against is empty.
+  auto *list_a = storage_.Create<ListLiteral>(std::vector<Expression *>{Literal(5), Literal(10)});
+  auto *list_b = storage_.Create<ListLiteral>(std::vector<Expression *>{Literal(5), Literal(10)});
+  auto *unwind_expr_a = MakeInUnwindExpression(storage_, {Literal(5), Literal(10)});
+  MakeOp<memgraph::query::plan::Unwind>(last_op_, unwind_expr_a, NextSymbol());
+  auto *unwind_expr_b = MakeInUnwindExpression(storage_, {Literal(5), Literal(10)});
+  MakeOp<memgraph::query::plan::Unwind>(last_op_, unwind_expr_b, NextSymbol());
+  auto *sym_a = storage_.Create<Identifier>("anon_a");
+  auto *sym_b = storage_.Create<Identifier>("anon_b");
+  MakeOp<ScanAllByLabelProperties>(
+      last_op_,
+      NextSymbol(),
+      label,
+      std::vector{ms::PropertyPath{prop_c}, ms::PropertyPath{prop_a}, ms::PropertyPath{prop_b}},
+      std::vector{ExpressionRange::Equal(Literal(999)),
+                  ExpressionRange::In(sym_a, list_a),
+                  ExpressionRange::In(sym_b, list_b)});
+  EXPECT_COST(3 * CostParam::kUnwind + ScanCost(1, 3));
+}
+
+// -- Indexes too large for the exact walk: the count is scaled from a sample --
+
+// A point stays exact; a wide range is scaled from a sample, so it is only approximately right.
+TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesCostTracksLargeIndex) {
+  memgraph::utils::detail::thread_local_mt19937().seed(7);
+  AddVertices(2000, 2000, 2000);
+  MakeOp<ScanAllByLabelProperties>(nullptr,
+                                   NextSymbol(),
+                                   label,
+                                   std::vector{ms::PropertyPath{prop_a}},
+                                   std::vector{ExpressionRange::Equal(Literal(7))});
+  EXPECT_COST(1 * CostParam::kScanAllByLabelProperties);
+  MakeOp<ScanAllByLabelProperties>(
+      nullptr,
+      NextSymbol(),
+      label,
+      std::vector{ms::PropertyPath{prop_a}},
+      std::vector{ExpressionRange::Range(std::nullopt,
+                                         std::make_optional(memgraph::utils::MakeBoundExclusive(Literal(1000))))});
+  EXPECT_GE(Cost(), 500 * CostParam::kScanAllByLabelProperties);
+  EXPECT_LE(Cost(), 2000 * CostParam::kScanAllByLabelProperties);
+}
+
+// Each element of a list is counted on its own: `a` holds every value twice, so each element is two rows.
+TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesInListLargeIndex) {
+  for (int i = 0; i < 2000; ++i) {
+    auto vertex = dba->InsertVertex();
+    ASSERT_TRUE(vertex.AddLabel(label).has_value());
+    ASSERT_TRUE(vertex.SetProperty(prop_a, ms::PropertyValue(i % 1000)).has_value());
+  }
+  dba->AdvanceCommand();
+  auto const cost_of = [&](std::vector<Expression *> const &elements) {
+    MakeOp<memgraph::query::plan::Unwind>(
+        std::make_shared<Once>(), MakeInUnwindExpression(storage_, elements), NextSymbol());
+    MakeOp<ScanAllByLabelProperties>(
+        last_op_,
+        NextSymbol(),
+        label,
+        std::vector{ms::PropertyPath{prop_a}},
+        std::vector{ExpressionRange::In(storage_.Create<Identifier>("anon"), storage_.Create<ListLiteral>(elements))});
+    return Cost();
+  };
+  EXPECT_FLOAT_EQ(cost_of({Literal(5), Literal(6)}), CostParam::kUnwind + 4 * CostParam::kScanAllByLabelProperties);
+  // A Null element matches nothing; the parameter is resolved at plan time.
+  EXPECT_FLOAT_EQ(cost_of({Parameter(5), Literal(ms::ExternalPropertyValue())}),
+                  CostParam::kUnwind + 2 * CostParam::kScanAllByLabelProperties);
+}
+
+// Two IN slots of a composite index: c = 0 AND a IN [1, 2] AND b IN [3, 4] holds 4 rows of 2000 (a = i % 40,
+// b = i / 40); the later slot's marginal is spread over the whole index.
+TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesTwoInSlotsLargeIndex) {
+  memgraph::utils::detail::thread_local_mt19937().seed(7);
+  for (int i = 0; i < 2000; ++i) {
+    auto vertex = dba->InsertVertex();
+    ASSERT_TRUE(vertex.AddLabel(label).has_value());
+    ASSERT_TRUE(vertex.SetProperty(prop_c, ms::PropertyValue(0)).has_value());
+    ASSERT_TRUE(vertex.SetProperty(prop_a, ms::PropertyValue(i % 40)).has_value());
+    ASSERT_TRUE(vertex.SetProperty(prop_b, ms::PropertyValue(i / 40)).has_value());
+  }
+  dba->AdvanceCommand();
+  MakeOp<memgraph::query::plan::Unwind>(
+      last_op_, MakeInUnwindExpression(storage_, {Literal(1), Literal(2)}), NextSymbol());
+  MakeOp<memgraph::query::plan::Unwind>(
+      last_op_, MakeInUnwindExpression(storage_, {Literal(3), Literal(4)}), NextSymbol());
+  MakeOp<ScanAllByLabelProperties>(
+      last_op_,
+      NextSymbol(),
+      label,
+      std::vector{ms::PropertyPath{prop_c}, ms::PropertyPath{prop_a}, ms::PropertyPath{prop_b}},
+      std::vector{
+          ExpressionRange::Equal(Literal(0)),
+          ExpressionRange::In(storage_.Create<Identifier>("anon_a"),
+                              storage_.Create<ListLiteral>(std::vector<Expression *>{Literal(1), Literal(2)})),
+          ExpressionRange::In(storage_.Create<Identifier>("anon_b"),
+                              storage_.Create<ListLiteral>(std::vector<Expression *>{Literal(3), Literal(4)}))});
+  auto const scan_rows = (Cost() - 3 * CostParam::kUnwind) / CostParam::kScanAllByLabelProperties;
+  EXPECT_GE(scan_rows, 2);
+  EXPECT_LE(scan_rows, 8);
+}
+
+// A scan pays for every entry it steps over, and a selective later slot makes that far more than the rows it
+// yields. The cost takes the entries; the cardinality passed on keeps taking the rows.
+TEST_F(QueryCostEstimator, ScanAllByLabelPropertiesCostsWhatTheScanWalks) {
+  // Properties before the label, so each vertex leaves one entry rather than one per property set.
+  for (int i = 0; i < 400; ++i) {
+    auto vertex = dba->InsertVertex();
+    ASSERT_TRUE(vertex.SetProperty(prop_c, ms::PropertyValue(0)).has_value());
+    ASSERT_TRUE(vertex.SetProperty(prop_a, ms::PropertyValue(i % 40)).has_value());
+    ASSERT_TRUE(vertex.SetProperty(prop_b, ms::PropertyValue(i / 40)).has_value());
+    ASSERT_TRUE(vertex.AddLabel(label).has_value());
+  }
+  dba->AdvanceCommand();
+  // The walk runs from (0, 0, 3) to (0, 39, 3), which is 391 of the 400 entries. Forty of them hold b = 3.
+  MakeOp<ScanAllByLabelProperties>(
+      nullptr,
+      NextSymbol(),
+      label,
+      std::vector{ms::PropertyPath{prop_c}, ms::PropertyPath{prop_a}, ms::PropertyPath{prop_b}},
+      std::vector{ExpressionRange::Equal(Literal(0)),
+                  ExpressionRange::Range(std::make_optional(memgraph::utils::MakeBoundInclusive(Literal(0))),
+                                         std::make_optional(memgraph::utils::MakeBoundInclusive(Literal(39)))),
+                  ExpressionRange::Equal(Literal(3))});
+  EXPECT_FLOAT_EQ(
+      Cost(),
+      391 * CostParam::kScanAllByLabelPropertiesEntry +
+          40 * (CostParam::kScanAllByLabelPropertiesRow + 3 * CostParam::kScanAllByLabelPropertiesRowPerSlot));
+  EXPECT_FLOAT_EQ(Cardinality(), 40);
 }
 
 #undef TEST_OP
