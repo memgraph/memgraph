@@ -141,7 +141,7 @@ def greedy_color(
 ) -> mgp.Record(node=mgp.Vertex, color=int):
     return [
         mgp.Record(node=n, color=c)
-        for n, c in nx.greedy_color(MemgraphMultiDiGraph(ctx=ctx), strategy, interchange).items()
+        for n, c in nx.greedy_color(MemgraphMultiGraph(ctx=ctx), strategy, interchange).items()
     ]
 
 
