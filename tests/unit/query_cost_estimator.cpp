@@ -1851,6 +1851,15 @@ TEST_F(QueryCostEstimator, BranchesReadAListProjectedBeforeThem) {
   }
 }
 
+// `CALL { RETURN $l AS xs }`: the body's column is the symbol the outer query reads.
+TEST_F(QueryCostEstimator, ListReturnedByACallKeepsItsLength) {
+  auto const [body, xs] = ProjectList(storage_, symbol_table_, std::make_shared<Once>(), ParamList(40));
+  auto const call = std::make_shared<memgraph::query::plan::Apply>(
+      std::make_shared<Once>(), body, memgraph::query::plan::OnEmptyBranch::kDropRow);
+  MakeOp<memgraph::query::plan::Unwind>(call, xs, NextSymbol());
+  EXPECT_FLOAT_EQ(Cardinality(), 63);
+}
+
 // A list built per row has no length at plan time. A new column named xs is not the xs before it.
 TEST_F(QueryCostEstimator, ProjectedRuntimeListKeepsTen) {
   auto const with = ProjectList(storage_, symbol_table_, std::make_shared<Once>(), ParamList(40)).first;

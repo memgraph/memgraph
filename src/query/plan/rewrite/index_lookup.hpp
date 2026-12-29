@@ -1553,9 +1553,7 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
             std::move(maybe_propertyvalue_ranges),
             parameters_,
             *symbol_table_,
-            [&](Expression const *list) {
-              return ListLengthAtPlantime(list, parameters_).value_or(MiscParam::kUnwindNoLiteral);
-            });
+            [&](Expression const *list) { return ListLengthAtPlantime(list, parameters_); });
         return rows.value_or(db_->VerticesCount(scan_op->label_, scan_op->properties_) * CardParam::kFilter);
       });
       return static_cast<double>(cardinality);

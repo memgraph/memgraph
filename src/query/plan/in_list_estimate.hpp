@@ -136,7 +136,7 @@ auto EstimateInListRows(TDbAccessor *db, storage::LabelId label, std::vector<sto
 }
 
 /// Whether `expression` reads a matched vertex, edge or path: a join key, priced at kFilter of the index. The average
-/// group made an IndexedJoin on a hot key beat the HashJoin, which is over-priced as a nested loop: 34x to 710x slower.
+/// group made an IndexedJoin on large groups beat the HashJoin, over-priced as a nested loop: up to 710x slower.
 // TODO: price join keys by Σg²/n once HashJoin/Cartesian are priced as executed and seek rows are calibrated.
 inline bool ReadsMatchedElement(Expression *expression, SymbolTable const &table) {
   class Reader : public HierarchicalTreeVisitor {
@@ -175,7 +175,7 @@ inline bool ReadsMatchedElement(Expression *expression, SymbolTable const &table
 }
 
 /// Rows a label-properties seek yields when a slot is unknown: open it, narrow by min(1, G(u+1)/G(u)), times list
-/// lengths. G(k) = average group over the first k slots, G(0) = entries. Absent for an unresolved range.
+/// lengths. G(k) = average group over the first k slots, G(0) = entries. Absent for an unresolved range or length.
 template <typename TDbAccessor, std::invocable<Expression const *> TListLength>
 auto EstimateUnknownLabelPropertiesRows(TDbAccessor *db, storage::LabelId label,
                                         std::vector<storage::PropertyPath> const &properties,
@@ -198,7 +198,9 @@ auto EstimateUnknownLabelPropertiesRows(TDbAccessor *db, storage::LabelId label,
     if (ReadsMatchedElement(value, table)) return std::nullopt;  // a join key: the caller's kFilter of the index
     if (range.membership_list_) {
       if (resolves(MembershipLiteral(range))) continue;  // counted per element below
-      lengths *= list_length(range.membership_list_);
+      std::optional<double> const length = list_length(range.membership_list_);
+      if (!length) return std::nullopt;
+      lengths *= *length;
     } else if (range.type_ != ExpressionRange::Type::EQUAL) {
       return std::nullopt;
     }

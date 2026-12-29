@@ -745,8 +745,23 @@ TEST_F(IndexDifferentialTest, StDecisionReadsParamListsAndUnknownValues) {
       << "StDecisionPricesAnUnknownValue";
 }
 
-// A seek keyed on another matched element (a join key) is priced at a quarter of the index: groups of 200 matched
-// from 1000 outer rows ran 34x slower as an IndexedJoin than as a HashJoin.
+// The bidirectional search runs once per pair, so a list of unknown length must not pass for a small end: counted as
+// ten values, 5000 of them ran 3x slower than the single-source search.
+TEST_F(IndexDifferentialTest, StDecisionTakesAListOfUnknownLengthForALargeEnd) {
+  Run("UNWIND range(0, 1999) AS i CREATE (:N {p: i});");
+  Run("MATCH (a:N), (b:N) WHERE b.p = a.p + 1 CREATE (a)-[:E]->(b);");
+  Run("CREATE INDEX ON :N(p);");
+  for (auto const *with : {"WITH $l AS xs", "UNWIND $l AS x WITH collect(x) AS xs"}) {
+    auto const plan = ExplainLines(
+        interpreter,
+        fmt::format("{} MATCH p = (a:N)-[:E *BFS ..3]->(b:N {{p: 5}}) WHERE a.p IN xs RETURN count(p) AS c;", with),
+        Value::map_t{{"l", Value(Value::list_t{Value(1), Value(2)})}});
+    EXPECT_FALSE(HasOperator(plan, "STShortestPath")) << with;
+  }
+}
+
+// A seek keyed on another matched element (a join key) is priced at a quarter of the index: at the average group an
+// IndexedJoin over groups of 200 beat the HashJoin and ran slower.
 TEST_F(IndexDifferentialTest, JoinOnAMatchedPropertyKeepsHashJoin) {
   Run("UNWIND range(0, 19999) AS i CREATE (:A {k: i % 100, f: i % 50});");
   Run("UNWIND range(0, 999) AS i CREATE (:B {x: i % 100});");

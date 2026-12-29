@@ -586,8 +586,8 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
   const SymbolTable &table_;
   const Parameters &parameters;
   std::vector<Scope> scopes_;
-  /// The list each projected symbol names, when its length is known at plan time. Kept across a Produce, unlike a
-  /// Scope: a CALL body reads its imports past an inner WITH that does not name them.
+  /// The list each projected symbol names, when its length is known at plan time. Lent to each branch and never
+  /// reset, unlike a Scope: a position names one value, and a CALL reads and returns names across an inner WITH.
   std::unordered_map<Symbol::Position_t, Expression const *> list_definitions_;
   IndexHints index_hints_;
   bool use_index_hints_{false};
@@ -606,15 +606,17 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
 
   CostEstimation EstimateCostOnBranch(std::shared_ptr<LogicalOperator> *branch) {
     CostEstimator<TDbAccessor> cost_estimator(db_accessor_, table_, parameters, index_hints_);
-    cost_estimator.list_definitions_ = list_definitions_;
+    cost_estimator.list_definitions_ = std::move(list_definitions_);
     (*branch)->Accept(cost_estimator);
+    list_definitions_ = std::move(cost_estimator.list_definitions_);
     return CostEstimation{.cost = cost_estimator.cost(), .cardinality = cost_estimator.cardinality()};
   }
 
   CostEstimation EstimateCostOnBranch(std::shared_ptr<LogicalOperator> const *branch, Scope scope) {
     CostEstimator<TDbAccessor> cost_estimator(db_accessor_, table_, parameters, scope, index_hints_);
-    cost_estimator.list_definitions_ = list_definitions_;
+    cost_estimator.list_definitions_ = std::move(list_definitions_);
     (*branch)->Accept(cost_estimator);
+    list_definitions_ = std::move(cost_estimator.list_definitions_);
     return CostEstimation{.cost = cost_estimator.cost(), .cardinality = cost_estimator.cardinality()};
   }
 
