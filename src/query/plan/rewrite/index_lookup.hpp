@@ -1545,13 +1545,17 @@ class IndexLookupRewriter final : public HierarchicalLogicalOperatorVisitor {
 
           return db_->VerticesCount(scan_op->label_, scan_op->properties_, propertyvalue_ranges);
         }
-        auto const rows = EstimateUnknownLabelPropertiesRows(db_,
-                                                             scan_op->label_,
-                                                             scan_op->properties_,
-                                                             scan_op->expression_ranges_,
-                                                             std::move(maybe_propertyvalue_ranges),
-                                                             parameters_,
-                                                             *symbol_table_);
+        auto const rows = EstimateUnknownLabelPropertiesRows(
+            db_,
+            scan_op->label_,
+            scan_op->properties_,
+            scan_op->expression_ranges_,
+            std::move(maybe_propertyvalue_ranges),
+            parameters_,
+            *symbol_table_,
+            [&](Expression const *list) {
+              return ListLengthAtPlantime(list, parameters_).value_or(MiscParam::kUnwindNoLiteral);
+            });
         return rows.value_or(db_->VerticesCount(scan_op->label_, scan_op->properties_) * CardParam::kFilter);
       });
       return static_cast<double>(cardinality);

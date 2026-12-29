@@ -385,7 +385,7 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
     // exactly, otherwise we approximate
     auto *list = ExtractListFromInUnwind(unwind.input_expression_);
     if (!list) list = unwind.input_expression_;
-    cardinality_ *= ListLengthAtPlantime(list, parameters).value_or(MiscParam::kUnwindNoLiteral);
+    cardinality_ *= ListLength(list);
     return true;
   }
 
@@ -434,6 +434,9 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
     // computed has no scan behind it and carries nothing.
     auto const &outer = scopes_.back();
     for (auto *named_expression : op.named_expressions_) {
+      if (auto const *list = DefinitionOf(named_expression->expression_); ListLengthAtPlantime(list, parameters)) {
+        list_definitions_.emplace(table_.at(*named_expression).position(), list);
+      }
       auto *identifier = utils::Downcast<Identifier>(named_expression->expression_);
       if (!identifier) continue;
       auto const source = table_.at(*identifier).position();
@@ -583,6 +586,9 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
   const SymbolTable &table_;
   const Parameters &parameters;
   std::vector<Scope> scopes_;
+  /// The list each projected symbol names, when its length is known at plan time. Kept across a Produce, unlike a
+  /// Scope: a CALL body reads its imports past an inner WITH that does not name them.
+  std::unordered_map<Symbol::Position_t, Expression const *> list_definitions_;
   IndexHints index_hints_;
   bool use_index_hints_{false};
 
@@ -600,14 +606,30 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
 
   CostEstimation EstimateCostOnBranch(std::shared_ptr<LogicalOperator> *branch) {
     CostEstimator<TDbAccessor> cost_estimator(db_accessor_, table_, parameters, index_hints_);
+    cost_estimator.list_definitions_ = list_definitions_;
     (*branch)->Accept(cost_estimator);
     return CostEstimation{.cost = cost_estimator.cost(), .cardinality = cost_estimator.cardinality()};
   }
 
   CostEstimation EstimateCostOnBranch(std::shared_ptr<LogicalOperator> const *branch, Scope scope) {
     CostEstimator<TDbAccessor> cost_estimator(db_accessor_, table_, parameters, scope, index_hints_);
+    cost_estimator.list_definitions_ = list_definitions_;
     (*branch)->Accept(cost_estimator);
     return CostEstimation{.cost = cost_estimator.cost(), .cardinality = cost_estimator.cardinality()};
+  }
+
+  /// The list a projected name stands for, or `list` itself.
+  Expression const *DefinitionOf(Expression const *list) const {
+    auto const *identifier = utils::Downcast<Identifier const>(list);
+    // Unmapped identifiers (unit-built plans) have no symbol.
+    if (!identifier || identifier->symbol_pos_ < 0) return list;
+    auto const it = list_definitions_.find(table_.at(*identifier).position());
+    return it == list_definitions_.end() ? list : it->second;
+  }
+
+  /// Rows an Unwind of `list` yields: its length when planning can tell it, else a default.
+  double ListLength(Expression const *list) const {
+    return ListLengthAtPlantime(DefinitionOf(list), parameters).value_or(MiscParam::kUnwindNoLiteral);
   }
 
   // converts an optional ScanAll range bound into a property value
@@ -726,8 +748,7 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
     auto *literal = MembershipLiteral(range);
     if (!literal) {
       // A list not read element by element: its length times the rows per value, capped at the index.
-      auto const length =
-          ListLengthAtPlantime(range.membership_list_, parameters).value_or(MiscParam::kUnwindNoLiteral);
+      auto const length = ListLength(range.membership_list_);
       return std::min(length * UnknownValueRowsFor(range.membership_list_, entries, average), entries) / length;
     }
     double sum = 0.0;
@@ -933,12 +954,17 @@ class CostEstimator : public HierarchicalLogicalOperatorVisitor {
     double unwind_factor = 1.0;
     for (auto slot : in_slots) {
       // The Unwind above counts the same list the same way, so the two cannot disagree.
-      unwind_factor *= ListLengthAtPlantime(expression_ranges[slot].membership_list_, parameters)
-                           .value_or(MiscParam::kUnwindNoLiteral);
+      unwind_factor *= ListLength(expression_ranges[slot].membership_list_);
     }
 
-    auto const rows = EstimateUnknownLabelPropertiesRows(
-        db_accessor_, label, properties, expression_ranges, std::move(maybe_ranges), parameters, table_);
+    auto const rows = EstimateUnknownLabelPropertiesRows(db_accessor_,
+                                                         label,
+                                                         properties,
+                                                         expression_ranges,
+                                                         std::move(maybe_ranges),
+                                                         parameters,
+                                                         table_,
+                                                         [&](Expression const *list) { return ListLength(list); });
     // Everything returned here is per input row, the blanket guess included: it stands for the whole scan, and
     // the Unwind above multiplies whatever it gets by the list length.
     auto const entries = static_cast<double>(db_accessor_->VerticesCount(label, properties));

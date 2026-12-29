@@ -1752,6 +1752,118 @@ TEST_F(QueryCostEstimatorGroupedSeek, ParamListIsCappedAtTheIndex) {
   }
 }
 
+// -- A list named by a WITH or imported by a CALL keeps the length it was written with --
+
+namespace {
+/// `WITH expression AS name` above `input`, and an identifier that reads the new column.
+std::pair<std::shared_ptr<LogicalOperator>, Expression *> ProjectList(AstStorage &storage, SymbolTable &table,
+                                                                      std::shared_ptr<LogicalOperator> const &input,
+                                                                      Expression *expression) {
+  auto const symbol = table.CreateSymbol("xs", true, Symbol::Type::ANY);
+  auto *named = storage.Create<NamedExpression>("xs", expression)->MapTo(symbol);
+  return {std::make_shared<Produce>(input, std::vector<NamedExpression *>{named}),
+          storage.Create<Identifier>("xs")->MapTo(symbol)};
+}
+}  // namespace
+
+// 40 elements count as 63, so the seek is capped at the 60 entries; ten unknown values would yield 50.
+TEST_F(QueryCostEstimatorGroupedSeek, ProjectedParamListPricesLikeTheParameter) {
+  auto const seeks = [&](std::shared_ptr<LogicalOperator> const &input, Expression *list) {
+    return Seeks(std::make_shared<memgraph::query::plan::Unwind>(input, MakeInUnwindOf(storage_, list), NextSymbol()),
+                 ExpressionRange::In(storage_.Create<Identifier>("anon"), list));
+  };
+  auto *param = ParamList(40);
+  auto const [with, xs] = ProjectList(storage_, symbol_table_, std::make_shared<Once>(), param);
+  auto const direct = seeks(std::make_shared<Once>(), param);
+  auto const projected = seeks(with, xs);
+  for (size_t i = 0; i != direct.size(); ++i) {
+    auto const &what = std::get<0>(direct[i]);
+    last_op_ = std::get<1>(direct[i]);
+    auto const cost = Cost();
+    last_op_ = std::get<1>(projected[i]);
+    EXPECT_FLOAT_EQ(Cardinality(), kEntries) << what;
+    EXPECT_FLOAT_EQ(Cost(), cost) << what;
+  }
+}
+
+// 40 elements count as 63, capped at the 20 entries. A length read by only the Unwind or only the seek misses 20.
+TEST_F(QueryCostEstimatorUnknownValue, ProjectedParamListIsCappedAtTheIndex) {
+  AddVertices(20, 20, 20);
+  auto const [with, xs] = ProjectList(storage_, symbol_table_, last_op_, ParamList(40));
+  MakeOp<memgraph::query::plan::Unwind>(with, MakeInUnwindOf(storage_, xs), NextSymbol());
+  MakeOp<ScanAllByLabelProperties>(last_op_,
+                                   NextSymbol(),
+                                   label,
+                                   std::vector{ms::PropertyPath{prop_a}},
+                                   std::vector{ExpressionRange::In(storage_.Create<Identifier>("anon"), xs)});
+  EXPECT_FLOAT_EQ(Cardinality(), 20);
+}
+
+TEST_F(QueryCostEstimator, ProjectedListKeepsItsLengthThroughARename) {
+  auto *x = storage_.Create<Identifier>("x");
+  auto *y = storage_.Create<Identifier>("y");
+  for (auto const &[list, length] : std::vector<std::pair<Expression *, double>>{
+           {ParamList(40), 63}, {storage_.Create<ListLiteral>(std::vector<Expression *>{x, y}), 2}}) {
+    auto const [with, xs] = ProjectList(storage_, symbol_table_, std::make_shared<Once>(), list);
+    auto const [renamed, ys] = ProjectList(storage_, symbol_table_, with, xs);
+    MakeOp<memgraph::query::plan::Unwind>(renamed, ys, NextSymbol());
+    EXPECT_FLOAT_EQ(Cardinality(), length);
+  }
+}
+
+// Every branch estimates apart from its input. The body's own WITH does not name the list, and must not hide it.
+TEST_F(QueryCostEstimator, BranchesReadAListProjectedBeforeThem) {
+  auto const plans = [&](std::shared_ptr<LogicalOperator> const &input, Expression *list) {
+    auto const body = [&]() -> std::shared_ptr<LogicalOperator> {
+      auto const with = ProjectList(storage_, symbol_table_, std::make_shared<Once>(), Literal(1)).first;
+      auto const rows = std::make_shared<memgraph::query::plan::Unwind>(with, list, NextSymbol());
+      // Charged per row of the list, so the length shows in the cost as well as in the cardinality.
+      return std::make_shared<memgraph::query::plan::Unwind>(
+          rows, storage_.Create<ListLiteral>(std::vector<Expression *>{Literal(1)}), NextSymbol());
+    };
+    using Branch = memgraph::query::plan::Conditional::Branch;
+    auto const legs = std::make_shared<memgraph::query::plan::Union>(
+        body(), body(), std::vector<Symbol>{}, std::vector<Symbol>{}, std::vector<Symbol>{});
+    return std::vector<std::pair<std::string, std::shared_ptr<LogicalOperator>>>{
+        {"Apply",
+         std::make_shared<memgraph::query::plan::Apply>(input, body(), memgraph::query::plan::OnEmptyBranch::kDropRow)},
+        {"Union inside Apply",
+         std::make_shared<memgraph::query::plan::Apply>(input, legs, memgraph::query::plan::OnEmptyBranch::kDropRow)},
+        {"IndexedJoin", std::make_shared<IndexedJoin>(input, body())},
+        {"Conditional",
+         std::make_shared<memgraph::query::plan::Conditional>(
+             input, std::vector<Branch>{{.plan = body()}}, std::vector<Symbol>{})},
+        {"pattern filter",
+         std::make_shared<Filter>(input, std::vector<std::shared_ptr<LogicalOperator>>{body()}, Literal(true))}};
+  };
+  auto *param = ParamList(40);
+  auto const [with, xs] = ProjectList(storage_, symbol_table_, std::make_shared<Once>(), param);
+  auto const direct = plans(std::make_shared<Once>(), param);
+  auto const projected = plans(with, xs);
+  for (size_t i = 0; i != direct.size(); ++i) {
+    auto const &what = direct[i].first;
+    last_op_ = direct[i].second;
+    auto const cost = Cost();
+    auto const cardinality = Cardinality();
+    last_op_ = projected[i].second;
+    EXPECT_FLOAT_EQ(Cost(), cost) << what;
+    EXPECT_FLOAT_EQ(Cardinality(), cardinality) << what;
+  }
+}
+
+// A list built per row has no length at plan time. A new column named xs is not the xs before it.
+TEST_F(QueryCostEstimator, ProjectedRuntimeListKeepsTen) {
+  auto const with = ProjectList(storage_, symbol_table_, std::make_shared<Once>(), ParamList(40)).first;
+  auto *collected = MappedIdentifier(storage_, symbol_table_, "xs", Symbol::Type::ANY);
+  auto *b_list = storage_.Create<PropertyLookup>(MappedIdentifier(storage_, symbol_table_, "b", Symbol::Type::VERTEX),
+                                                 storage_.GetPropertyIx("list"));
+  for (auto *list : std::vector<Expression *>{collected, b_list}) {
+    auto const [rebound, xs] = ProjectList(storage_, symbol_table_, with, list);
+    MakeOp<memgraph::query::plan::Unwind>(rebound, xs, NextSymbol());
+    EXPECT_FLOAT_EQ(Cardinality(), MiscParam::kUnwindNoLiteral);
+  }
+}
+
 namespace {
 /// The planner's cache, counting how often the estimator asks for a vertex-property average group.
 class GroupSizeCountingCache : public VertexCountCache {

@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <concepts>
 #include <optional>
 #include <vector>
 
@@ -134,7 +135,8 @@ auto EstimateInListRows(TDbAccessor *db, storage::LabelId label, std::vector<sto
   return std::min(result, static_cast<double>(total));
 }
 
-/// Whether `expression` reads a matched vertex, edge or path: a join key, priced at kFilter of the index.
+/// Whether `expression` reads a matched vertex, edge or path: a join key, priced at kFilter of the index. The average
+/// group made an IndexedJoin on a hot key beat the HashJoin, which is over-priced as a nested loop: 34x to 710x slower.
 // TODO: price join keys by Σg²/n once HashJoin/Cartesian are priced as executed and seek rows are calibrated.
 inline bool ReadsMatchedElement(Expression *expression, SymbolTable const &table) {
   class Reader : public HierarchicalTreeVisitor {
@@ -174,13 +176,13 @@ inline bool ReadsMatchedElement(Expression *expression, SymbolTable const &table
 
 /// Rows a label-properties seek yields when a slot is unknown: open it, narrow by min(1, G(u+1)/G(u)), times list
 /// lengths. G(k) = average group over the first k slots, G(0) = entries. Absent for an unresolved range.
-template <typename TDbAccessor>
+template <typename TDbAccessor, std::invocable<Expression const *> TListLength>
 auto EstimateUnknownLabelPropertiesRows(TDbAccessor *db, storage::LabelId label,
                                         std::vector<storage::PropertyPath> const &properties,
                                         std::vector<ExpressionRange> const &expression_ranges,
                                         std::vector<std::optional<storage::PropertyValueRange>> maybe_ranges,
-                                        Parameters const &parameters, SymbolTable const &table)
-    -> std::optional<double> {
+                                        Parameters const &parameters, SymbolTable const &table,
+                                        TListLength const &list_length) -> std::optional<double> {
   auto *mapper = db->GetStorageAccessor()->GetNameIdMapper();
   auto const resolves = [&](ListLiteral const *list) {
     return list && std::ranges::all_of(list->elements_, [&](Expression *elem) {
@@ -196,7 +198,7 @@ auto EstimateUnknownLabelPropertiesRows(TDbAccessor *db, storage::LabelId label,
     if (ReadsMatchedElement(value, table)) return std::nullopt;  // a join key: the caller's kFilter of the index
     if (range.membership_list_) {
       if (resolves(MembershipLiteral(range))) continue;  // counted per element below
-      lengths *= ListLengthAtPlantime(range.membership_list_, parameters).value_or(MiscParam::kUnwindNoLiteral);
+      lengths *= list_length(range.membership_list_);
     } else if (range.type_ != ExpressionRange::Type::EQUAL) {
       return std::nullopt;
     }

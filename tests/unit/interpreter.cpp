@@ -4330,17 +4330,21 @@ TEST_F(InterpreterTest, PlanCacheKeysOnListLengthBucket) {
        {"CREATE INDEX ON :A;", "CREATE INDEX ON :B;", "CREATE INDEX ON :A(p);", "CREATE INDEX ON :B(q);"}) {
     Interpret(ddl);
   }
-  auto const lowest_scan = [&](int length) {
-    auto stream = Interpret("EXPLAIN MATCH (a:A)-[:E]->(b:B {q: $v}) WHERE a.p IN $l RETURN count(*) AS c;",
-                            {{"l", ListOfLength(length)}, {"v", ParamValue(1)}});
+  auto const lowest_scan = [&](std::string const &query, int length) {
+    auto stream = Interpret("EXPLAIN " + query, {{"l", ListOfLength(length)}, {"v", ParamValue(1)}});
     auto scan = std::string{};
     for (auto const &row : stream.GetResults()) {
       if (row.front().ValueString().find("ScanAll") != std::string::npos) scan = row.front().ValueString();
     }
     return scan;
   };
-  EXPECT_NE(lowest_scan(10).find("(a :A {p})"), std::string::npos);
-  EXPECT_NE(lowest_scan(1000).find("(b :B {q})"), std::string::npos);
+  for (auto const *query :
+       {"MATCH (a:A)-[:E]->(b:B {q: $v}) WHERE a.p IN $l RETURN count(*) AS c;",
+        "WITH $l AS xs MATCH (a:A)-[:E]->(b:B {q: $v}) WHERE a.p IN xs RETURN count(*) AS c;",
+        "WITH $l AS xs CALL (xs) { MATCH (a:A)-[:E]->(b:B {q: $v}) WHERE a.p IN xs RETURN count(*) AS c } RETURN c;"}) {
+    EXPECT_NE(lowest_scan(query, 10).find("(a :A {p})"), std::string::npos) << query;
+    EXPECT_NE(lowest_scan(query, 1000).find("(b :B {q})"), std::string::npos) << query;
+  }
 }
 
 TEST_F(InterpreterTest, ListAtEitherOfTwoPositionsKeysApart) {
