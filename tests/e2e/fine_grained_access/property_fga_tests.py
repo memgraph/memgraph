@@ -80,10 +80,12 @@ def test_where_on_denied_property_returns_no_rows():
     assert len(result) == 0
 
 
-def test_collect_denied_property_returns_empty():
+def test_collect_denied_property_returns_nulls():
+    # A denied property reads as Null, and COLLECT keeps Nulls (unlike COUNT/SUM/MAX), so the one
+    # Employee row contributes one Null rather than no element at all.
     result = common.execute_and_fetch_all(user_cursor(), "MATCH (n:Employee) RETURN collect(n.ssn) AS collected;")
     assert len(result) == 1
-    assert result[0][0] == []
+    assert result[0][0] == [None]
 
 
 def test_dump_database_omits_denied_property():
