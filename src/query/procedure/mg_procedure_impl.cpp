@@ -5009,6 +5009,9 @@ mgp_error mgp_graph_search_vector_index(mgp_graph *graph, const char *index_name
         throw std::logic_error(
             "Unrecognized argument type when performing vector search, expected values are Double or Int!");
       }
+      if (search_query_vector.empty()) {
+        throw std::logic_error("Vector search query must contain at least one value!");
+      }
       found_vertices = graph->getImpl()->VectorIndexSearchOnNodes(index_name, result_size, search_query_vector);
 #ifdef MG_ENTERPRISE
       if (graph->ctx && graph->ctx->auth_checker) {
@@ -5057,6 +5060,9 @@ mgp_error mgp_graph_search_vector_index_on_edges(mgp_graph *graph, const char *i
         }
         throw std::logic_error(
             "Unrecognized argument type when performing vector search, expected values are Double or Int!");
+      }
+      if (search_query_vector.empty()) {
+        throw std::logic_error("Vector search query must contain at least one value!");
       }
       found_edges = graph->getImpl()->VectorIndexSearchOnEdges(index_name, result_size, search_query_vector);
 #ifdef MG_ENTERPRISE
