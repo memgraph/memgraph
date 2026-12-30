@@ -227,7 +227,7 @@ void MatcherIndex<Symbol, Analysis>::retire(std::span<EClassId const> retired) {
   // mark), and only a list holding some is rewritten: retired entries dropped
   // in place, their survivors merged back in order.
   auto const bound = egraph_->num_nodes();
-  if (retiring_.size() < bound) retiring_.resize(std::bit_ceil(bound));
+  if (retiring_.size() < bound) retiring_.resize(bound);
   for (auto const id : retired) retiring_[id.value_of()] = 1;
   auto const is_retired = [this](EClassId id) { return retiring_[id.value_of()] != 0; };
   for (auto &[_, ids] : index_) {

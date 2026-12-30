@@ -6,7 +6,6 @@ target_sources(mg-planner
     FILE_SET CXX_MODULES FILES
     strong_type.cppm
     concepts.cppm
-    constants.cppm
     eids.cppm
     union_find.cppm
     enode.cppm
@@ -49,9 +48,7 @@ target_sources(mg-planner
 
     PRIVATE
     # egraph/ (module implementation units)
-    src/egraph/eclass.cpp
     src/egraph/egraph.cpp
-    src/egraph/enode.cpp
     # pattern/
     src/pattern/match.cpp
     src/pattern/match_index.cpp
