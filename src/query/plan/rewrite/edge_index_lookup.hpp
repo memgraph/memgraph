@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <unordered_set>
 #include <vector>
 
@@ -171,7 +172,7 @@ class EdgeIndexRewriter final : public HierarchicalLogicalOperatorVisitor {
                             .node2_symbol = op.common_.node_symbol,
                             .direction = op.common_.direction,
                             .edge_types = op.common_.edge_types};
-    auto indexed_scan = GenScanByEdgeIndex(op, common);
+    auto indexed_scan = TryGenScanByEdgeIndex(op, common);
     if (indexed_scan) {
       // The indexed scan keeps the ScanAll as its (possibly indirect) input: unlink it.
       auto current = indexed_scan;
@@ -333,7 +334,7 @@ class EdgeIndexRewriter final : public HierarchicalLogicalOperatorVisitor {
 
   bool PostVisit(ScanAllByEdge &scan) override {
     prev_ops_.pop_back();
-    auto indexed_scan = GenScanByEdgeIndex(scan, scan.common_);
+    auto indexed_scan = TryGenScanByEdgeIndex(scan, scan.common_);
     if (indexed_scan) {
       TryRecordEdgeScan(indexed_scan.get());
       SetOnParent(std::move(indexed_scan));
@@ -1168,6 +1169,33 @@ class EdgeIndexRewriter final : public HierarchicalLogicalOperatorVisitor {
     }
 
     return result;
+  }
+
+  /// GenScanByEdgeIndex, unless the scan would replace the direct child of a HashJoin, which SetOnParent cannot do:
+  /// either `op` itself, or a Filter above it that the scan leaves without a condition.
+  template <class TOperator>
+  auto TryGenScanByEdgeIndex(const TOperator &op, const ScanByEdgeCommon &common) -> std::shared_ptr<LogicalOperator> {
+    const auto is_hash_join = [](const LogicalOperator *ancestor) {
+      return ancestor->GetTypeInfo() == HashJoin::kType;
+    };
+    if (std::ranges::none_of(prev_ops_, is_hash_join)) return GenScanByEdgeIndex(op, common);
+    if (is_hash_join(prev_ops_.back())) return nullptr;
+
+    auto filters_before = filters_;
+    auto removals_before = filter_exprs_for_removal_;
+    auto indexed_scan = GenScanByEdgeIndex(op, common);
+    if (!indexed_scan) return nullptr;
+
+    for (const auto &[parent, child] : std::views::pairwise(prev_ops_)) {
+      if (!is_hash_join(parent) || child->GetTypeInfo() != Filter::kType) continue;
+      auto *condition = static_cast<const Filter *>(child)->expression_;
+      if (!RemoveExpressions(condition, filter_exprs_for_removal_, ast_storage_).trimmed_expression) {
+        filters_ = std::move(filters_before);
+        filter_exprs_for_removal_ = std::move(removals_before);
+        return nullptr;
+      }
+    }
+    return indexed_scan;
   }
 
   void SetOnParent(const std::shared_ptr<LogicalOperator> &input) {
