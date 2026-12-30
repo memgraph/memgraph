@@ -1582,17 +1582,18 @@ TEST_F(TestPlanner, EdgeSeekOnSymbolOfEarlierClause) {
   dba.SetIndexCount(edge_type, property.second, 1);
 
   // Test UNWIND [1] AS x MATCH (a)-[r:indexed]->(b) WHERE r.prop = x RETURN r;
+  auto *x = IDENT("x");
   auto *query = QUERY(SINGLE_QUERY(
       UNWIND(LIST(LITERAL(1)), AS("x")),
       MATCH(PATTERN(NODE("a"), EDGE("r", memgraph::query::EdgeAtom::Direction::OUT, {"indexed"}), NODE("b"))),
-      WHERE(EQ(PROPERTY_LOOKUP(dba, "r", property), IDENT("x"))),
+      WHERE(EQ(PROPERTY_LOOKUP(dba, "r", property), x)),
       RETURN("r")));
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
   auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
   CheckPlan(planner.plan(),
             symbol_table,
             ExpectUnwind(),
-            ExpectScanAllByEdgeTypeProperty(edge_type, property),
+            ExpectScanAllByEdgeTypeProperty(edge_type, property, ExpressionRange::Equal(x)),
             ExpectProduce());
 }
 

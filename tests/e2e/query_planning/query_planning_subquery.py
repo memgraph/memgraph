@@ -72,10 +72,7 @@ def _plan(memgraph, query):
 def test_scoped_subquery_import_with_optional_and_edge_index(memgraph):
     """
     An OPTIONAL MATCH filtering an edge on the imported variable, with an edge index present. Covers
-    both import forms, and is the only coverage of CALL (*) / all_variables_scoped_.
-
-    Has to be e2e: PlanValidator avoids indexed edge scans under an Optional whose branch and input
-    share a symbol, and the query_plan.cpp harness runs the rewriters but never calls ValidatePlan.
+    both import forms.
     """
     memgraph.execute("CREATE EDGE INDEX ON :T;")
     try:

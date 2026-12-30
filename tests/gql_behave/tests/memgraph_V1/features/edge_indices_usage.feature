@@ -253,3 +253,23 @@ Feature: Edge Indices Usage
             | ' * Filter (a :A)'                  |
             | ' * ScanAll (a)'                    |
             | ' * Once'                           |
+
+    Scenario Outline: An edge index in an OPTIONAL MATCH whose filter reads a name imported into CALL
+        Given an empty graph
+        And with new edge type index :T
+        And having executed
+            """
+            CREATE (:L)-[:T {p: 1}]->(:L), (:L)-[:T {p: 2}]->(:L)
+            """
+        When executing query:
+            """
+            WITH 1 AS v CALL <import> { MATCH (a) OPTIONAL MATCH ()-[e:T]->() WHERE e.p = v RETURN e } RETURN e.p AS p, count(*) AS c
+            """
+        Then the result should be:
+            | p | c |
+            | 1 | 4 |
+
+        Examples:
+            | import |
+            | (v)    |
+            | (*)    |
