@@ -399,6 +399,67 @@ TEST_F(RefreshAnalysis, AppendingANonListFixesNoLength) {
   EXPECT_FALSE(Expression(appended)->known_length.has_value());
 }
 
+TEST_F(RefreshAnalysis, ContradictoryDerivedLengthsInOneClassThrow) {
+  // Two concatenations proved equal while their tails were unknown, then each
+  // tail proved a list of a different length: the class's two e-nodes now
+  // derive lengths 3 and 5. The refresh must report the contradiction rather
+  // than keep whichever length it derived first.
+  auto const tail_a = eg_.MakeParameterLookup(0);
+  auto const tail_b = eg_.MakeParameterLookup(1);
+  auto const concat_a = eg_.MakeAdd(ListLiteral(2), tail_a);
+  auto const concat_b = eg_.MakeAdd(ListLiteral(2), tail_b);
+  auto &core = impl_of(eg_).graph.core();
+  auto const id = [](eclass e) { return EClassId{e.value_of()}; };
+  core.merge(id(concat_a), id(concat_b));
+  core.merge(id(tail_a), id(ListLiteral(1)));
+  core.merge(id(tail_b), id(ListLiteral(3)));
+  auto pctx = planner::core::ProcessingContext<symbol>{};
+  core.rebuild(pctx);
+
+  EXPECT_THROW(eg_.RefreshAnalysis(), PlannerBug);
+}
+
+TEST_F(RefreshAnalysis, ContradictoryRangeLengthsInOneClassThrow) {
+  // range(?, ?) twice, proved equal while the bounds were unknown; the bounds
+  // then make one range 1..3 and the other 1..5.
+  auto const lo_a = eg_.MakeParameterLookup(0);
+  auto const hi_a = eg_.MakeParameterLookup(1);
+  auto const lo_b = eg_.MakeParameterLookup(2);
+  auto const hi_b = eg_.MakeParameterLookup(3);
+  auto const range_a = eg_.MakeFunction("range", {lo_a, hi_a}, /*is_pure=*/true);
+  auto const range_b = eg_.MakeFunction("range", {lo_b, hi_b}, /*is_pure=*/true);
+  auto &core = impl_of(eg_).graph.core();
+  auto const id = [](eclass e) { return EClassId{e.value_of()}; };
+  auto const integer = [&](int64_t v) { return id(eg_.MakeLiteral(ExternalPropertyValue{v})); };
+  core.merge(id(range_a), id(range_b));
+  core.merge(id(lo_a), integer(1));
+  core.merge(id(hi_a), integer(3));
+  core.merge(id(lo_b), integer(1));
+  core.merge(id(hi_b), integer(5));
+  auto pctx = planner::core::ProcessingContext<symbol>{};
+  core.rebuild(pctx);
+
+  EXPECT_THROW(eg_.RefreshAnalysis(), PlannerBug);
+}
+
+TEST_F(RefreshAnalysis, ContradictorySizesInOneClassThrow) {
+  // size(?) twice, proved equal while the lists were unknown; the lists then
+  // prove to hold 1 and 3 elements.
+  auto const list_a = eg_.MakeParameterLookup(0);
+  auto const list_b = eg_.MakeParameterLookup(1);
+  auto const size_a = eg_.MakeFunction("size", {list_a}, /*is_pure=*/true);
+  auto const size_b = eg_.MakeFunction("size", {list_b}, /*is_pure=*/true);
+  auto &core = impl_of(eg_).graph.core();
+  auto const id = [](eclass e) { return EClassId{e.value_of()}; };
+  core.merge(id(size_a), id(size_b));
+  core.merge(id(list_a), id(ListLiteral(1)));
+  core.merge(id(list_b), id(ListLiteral(3)));
+  auto pctx = planner::core::ProcessingContext<symbol>{};
+  core.rebuild(pctx);
+
+  EXPECT_THROW(eg_.RefreshAnalysis(), PlannerBug);
+}
+
 TEST_F(RefreshAnalysis, AConcatenationOverAnUnknownListFixesNoLength) {
   auto const concat = eg_.MakeAdd(ListLiteral(2), eg_.MakeParameterLookup(0));
   eg_.RefreshAnalysis();
