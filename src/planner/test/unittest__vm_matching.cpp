@@ -15,6 +15,7 @@
 
 #include "planner/pattern/vm/compiler.hpp"
 #include "planner/pattern/vm/executor.hpp"
+#include "planner/pattern/vm/root_restriction.hpp"
 #include "test_matcher_fixture.hpp"
 #include "test_support/patterns.hpp"
 
@@ -184,13 +185,6 @@ auto const kMatchingCases = std::to_array<MatchingTestCase>({
   t.node(Op::Add, a, b);
   t.node(Op::Add, b, a);
   return {{{{kVarX, b}}, {{kVarX, a}}}};
-}},
-
-{Single | Wildcard_, "NoVarsNoResults", [](auto &t) -> MatchingExpected {
-  t.use_patterns(make_wildcard_pattern());
-  t.leaf(Op::A);
-  t.leaf(Op::B);
-  return {};
 }},
 
 // ============================================================================
@@ -1093,7 +1087,8 @@ TEST_F(PatternVM_Matching, ParentWalk_RootBindingCheckedAfterASiblingAlternative
   // A = {F(), A(), F(B), G(A,A), G(A,B)}, B = {F(A,A)}. ?y = F(F(?y), G(?x, ?y))
   // enters at the inner F and walks up to the root, which binds ?y. A's first
   // G e-node, G(A,A), gives ?y = A and fails the root's binding; the second,
-  // G(A,B), matches. The merge order puts G(A,A) first.
+  // G(A,B), matches. The merge order puts G(A,A) first; were G(A,B) first, the
+  // match would not need the failed binding's alternatives at all.
   auto find = [&](EClassId id) { return egraph.find(id); };
   auto f_leaf = leaf(Op::F);
   auto a_leaf = leaf(Op::A);
@@ -1107,6 +1102,14 @@ TEST_F(PatternVM_Matching, ParentWalk_RootBindingCheckedAfterASiblingAlternative
   merge(g_ab, leaf(Op::A));
   rebuild_egraph();
   rebuild_index();
+
+  // The second child of each G in A's class, in iteration order.
+  auto g_second_children = std::vector<EClassId>{};
+  for (auto const enode_id : egraph.eclass(find(f_leaf)).nodes()) {
+    auto const &enode = egraph.get_enode(enode_id);
+    if (enode.symbol() == Op::G) g_second_children.push_back(find(enode.children()[1]));
+  }
+  ASSERT_EQ(g_second_children, (std::vector{find(f_leaf), find(b)})) << "G(A,A) must come before G(A,B)";
 
   use_patterns(TestPattern::build(kVarY, Op::F, {Sym(Op::F, Var{kVarY}), Sym(Op::G, Var{kVarX}, Var{kVarY})}));
   run_compiled();
@@ -1566,6 +1569,126 @@ TEST_F(PatternVM_Matching, Hoist_VaryingEnodesAndParents) {
     auto expected_matches = static_cast<std::size_t>(kEclasses * enodes * parents);
     EXPECT_EQ(matches.size(), expected_matches) << "enodes=" << enodes << " parents=" << parents;
   }
+}
+
+// ============================================================================
+// Edges: empty rules, register limits, pending checks, root restriction
+// ============================================================================
+
+TEST_F(PatternVM_Matching, NoPatternsMatchNothing) {
+  leaf(Op::Const, 1);
+  rebuild_egraph();
+  rebuild_index();
+  use_patterns(std::vector<TestPattern>{});
+  run_compiled();
+  verify_empty();
+}
+
+TEST_F(PatternVM_Matching, ChainJustInsideTheRegisterLimitMatches) {
+  auto builder = TestPattern::Builder{};
+  auto cur = builder.var(kVarX);
+  for (int i = 0; i < 200; ++i) {
+    cur = builder.sym(Op::Neg, {cur});
+  }
+  auto const x = leaf(Op::Const, 1);
+  auto chain = x;
+  for (int i = 0; i < 200; ++i) {
+    chain = node(Op::Neg, chain);
+  }
+  rebuild_egraph();
+  rebuild_index();
+  use_patterns(std::move(builder).build());
+  run_compiled();
+  verify({{{kVarX, x}}});
+}
+
+TEST_F(PatternVM_Matching, JoinThroughAPendingEntryCheckMatches) {
+  // H(?c) joins through ?c, which only the pending check of ?a=G(?c) binds.
+  auto const x = leaf(Op::Const, 1);
+  auto const y = leaf(Op::Const, 2);
+  auto const c = leaf(Op::Const, 3);
+  node(Op::F, x, y);
+  auto const g = node(Op::G, c);
+  node(Op::H, c);
+  rebuild_egraph();
+  rebuild_index();
+  use_patterns(TestPattern::build(Op::F, {Var{kVarX}, Var{kVarY}}),
+               make_var_pattern(kVarA),
+               TestPattern::build(kVarA, Op::G, {Var{kVarC}}),
+               TestPattern::build(Op::H, {Var{kVarC}}));
+  run_compiled();
+  verify({{{kVarX, x}, {kVarY, y}, {kVarA, g}, {kVarC, c}}});
+}
+
+class PatternVM_RootRestriction : public PatternVM_Matching {
+ public:
+  void SetUp() override {
+    for (uint64_t i = 0; i < 4; ++i) {
+      xs.push_back(leaf(Op::Const, 2 * i));
+      ys.push_back(leaf(Op::Const, 2 * i + 1));
+      roots.push_back(node(Op::Add, xs.back(), ys.back()));
+    }
+    rebuild_egraph();
+    rebuild_index();
+    use_patterns(TestPattern::build(kTestRoot, Op::Add, {Var{kVarX}, Var{kVarY}}));
+  }
+
+  void run_restricted(RootRestriction::Set const &active) {
+    matches.clear();
+    vm_executor.execute(*compiled_, index, ctx.arena(), matches, RootRestriction::RestrictTo(active));
+  }
+
+  auto match_of(std::size_t i) const -> Bindings { return {{kTestRoot, roots[i]}, {kVarX, xs[i]}, {kVarY, ys[i]}}; }
+
+  std::vector<EClassId> xs, ys, roots;
+};
+
+TEST_F(PatternVM_RootRestriction, MatchAllMatchesEveryRoot) {
+  vm_executor.execute(*compiled_, index, ctx.arena(), matches, RootRestriction::MatchAll());
+  verify({match_of(0), match_of(1), match_of(2), match_of(3)});
+}
+
+TEST_F(PatternVM_RootRestriction, FewerActiveIdsThanCandidatesMatchExactlyTheActiveRoots) {
+  run_restricted({});
+  verify_empty();
+  run_restricted({roots[1]});
+  verify({match_of(1)});
+  run_restricted({roots[0], roots[2]});
+  verify({match_of(0), match_of(2)});
+  // An active id that holds no Add is no root.
+  run_restricted({xs[3]});
+  verify_empty();
+}
+
+TEST_F(PatternVM_RootRestriction, AnActiveIdMergedIntoARootRestrictsToThatRoot) {
+  // Both active ids name a root only through a merge: one is another Add, the
+  // other holds no Add of its own.
+  auto const z = leaf(Op::Const, 98);
+  auto const twin = node(Op::Add, xs[2], z);
+  merge(twin, roots[2]);
+  auto const other = leaf(Op::Const, 99);
+  merge(other, roots[3]);
+  rebuild_egraph();
+  rebuild_index();
+  ASSERT_NE(egraph.find(twin), twin);
+  ASSERT_NE(egraph.find(other), other);
+  auto const root2 = egraph.find(roots[2]);
+  run_restricted({twin});
+  verify({{{kTestRoot, root2}, {kVarX, xs[2]}, {kVarY, ys[2]}}, {{kTestRoot, root2}, {kVarX, xs[2]}, {kVarY, z}}});
+  run_restricted({other});
+  verify({{{kTestRoot, egraph.find(roots[3])}, {kVarX, xs[3]}, {kVarY, ys[3]}}});
+}
+
+TEST_F(PatternVM_RootRestriction, ManyActiveIdsMatchAtLeastTheActiveRoots) {
+  // With at least as many active ids as candidates the executor may match
+  // every candidate rather than intersect; it must still match every active
+  // root, and nothing MatchAll would not.
+  run_restricted({roots[1], xs[0], xs[1], xs[2], ys[0], ys[1]});
+  MatchBindings mb(compiled_->var_slots(), ctx.arena());
+  auto found = std::vector<EClassId>{};
+  for (auto pm : matches) found.push_back(mb.match(pm)[kTestRoot]);
+  EXPECT_NE(std::ranges::find(found, roots[1]), found.end());
+  for (auto r : found) EXPECT_NE(std::ranges::find(roots, r), roots.end());
 }
 
 }  // namespace memgraph::planner::core

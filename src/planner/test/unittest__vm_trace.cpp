@@ -24,6 +24,8 @@
 
 #include <format>
 #include <sstream>
+#include <stdexcept>
+#include <vector>
 
 #include "planner/pattern/vm/tracer.hpp"
 #include "test_matcher_fixture.hpp"
@@ -177,10 +179,10 @@ TEST_F(PatternVM_Trace, MultiPatternJoin_TracesParentTraversal) {
   //
   // The join shares ?sym, so the VM should:
   //   1. IterSymbolEClasses for Bind (anchor outer loop)
-  //   2. IterENodes + CheckSymbol/CheckArity for anchor matching
-  //   3. LoadChild + BindSlot for each child
+  //   2. IterENodes + CheckSymbolArity for anchor matching
+  //   3. LoadChildBind for each child
   //   4. IterParents from ?sym to find Ident parents (parent traversal)
-  //   5. CheckSymbol/CheckArity on parent e-nodes
+  //   5. CheckSymbolArity on parent e-nodes
   //   6. GetENodeEClass + BindSlot for joined root
   //   7. Yield
   //
@@ -265,39 +267,31 @@ TEST_F(PatternVM_Trace, FullFeatureExercise_ThreePatternJoinWithMerge) {
   //
   //     [pc=0]  IterSymbolEClasses  → find F e-classes (count=1)
   //     [pc=1]  Jump @3             → skip NextSymbolEClass first time
-  //     [pc=3]  IterENodes          → e-nodes in F e-class (count=1)
-  //     [pc=4]  Jump @6             → skip NextENode first time
-  //     [pc=6]  CheckSymbol F       → pass
-  //     [pc=7]  CheckArity 2        → pass
-  //     [pc=8]  LoadChild 0         → extract ?x's e-class
-  //     [pc=9]  BindSlot ?x         → bind ?x=a
-  //     [pc=10] LoadChild 1         → extract ?y's e-class
-  //     [pc=11] BindSlot ?y         → bind ?y=b
+  //     [pc=3]  IterENodes @5       → e-nodes in F e-class (count=1), skip NextENode
+  //     [pc=5]  CheckSymbolArity F/2 → pass
+  //     [pc=6]  LoadChildBind 0     → bind ?x=a
+  //     [pc=7]  LoadChildBind 1     → bind ?y=b
   //   Parents are visited in creation order, so F(a,b) comes first in both
   //   parent walks.
   //
-  //     [pc=12] IterParents ?y      → parents of b (count=2: F(a,b), H(b))
+  //     [pc=8]  IterParents ?y      → parents of b (count=2: F(a,b), H(b))
+  //     [pc=9]  Jump @11            → skip NextParent first time
+  //     [pc=11] CheckSymbolArity H/1 → FAIL (F(a,b) is not H) - backtrack
+  //     [pc=10] NextParent          → second parent of b (remaining=1)
+  //     [pc=11] CheckSymbolArity H/1 → pass (H(b))
+  //     [pc=12] IterParents ?x      → parents of a (count=2: F(a,b), G(a,c))
   //     [pc=13] Jump @15            → skip NextParent first time
-  //     [pc=15] CheckSymbol H       → FAIL (F(a,b) is not H) - backtrack
-  //     [pc=14] NextParent          → second parent of b (remaining=1)
-  //     [pc=15] CheckSymbol H       → pass (H(b))
-  //     [pc=16] CheckArity 1        → pass
-  //     [pc=17] IterParents ?x      → parents of a (count=2: F(a,b), G(a,c))
-  //     [pc=18] Jump @20            → skip NextParent first time
-  //     [pc=20] CheckSymbol G       → FAIL (F(a,b) is not G) - backtrack
-  //     [pc=19] NextParent          → second parent of a (remaining=1)
-  //     [pc=20] CheckSymbol G       → pass (G(a,c))
-  //     [pc=21] CheckArity 2        → pass
-  //     [pc=22] LoadChild 0         → G's first child
-  //     [pc=23] CheckEClassEq       → verify child == ?x's e-class → pass
-  //     [pc=24] LoadChild 1         → G's second child → ?z's e-class
-  //     [pc=25] BindSlot ?z         → bind ?z=c
-  //     [pc=26] Yield               → emit match {?x=a, ?y=b, ?z=c}
-  //     [pc=27] Jump @19            → continue G parent loop
-  //     [pc=19] NextParent          → exhausted (remaining=0) → backtrack to @5
-  //     [pc=5]  NextENode           → exhausted (remaining=0) → backtrack to @2
-  //     [pc=2]  NextSymbolEClass    → exhausted (remaining=0) → jump to @28
-  //     [pc=28] Halt                → done
+  //     [pc=15] CheckSymbolArity G/2 → FAIL (F(a,b) is not G) - backtrack
+  //     [pc=14] NextParent          → second parent of a (remaining=1)
+  //     [pc=15] CheckSymbolArity G/2 → pass (G(a,c))
+  //     [pc=16] LoadChild 0         → G's first child
+  //     [pc=17] CheckEClassEq       → verify child == ?x's e-class → pass
+  //     [pc=18] LoadChildBind 1     → bind ?z=c
+  //     [pc=19] Yield @14           → emit match {?x=a, ?y=b, ?z=c}, continue G parent loop
+  //     [pc=14] NextParent          → exhausted (remaining=0) → backtrack to @4
+  //     [pc=4]  NextENode           → exhausted (remaining=0) → backtrack to @2
+  //     [pc=2]  NextSymbolEClass    → exhausted (remaining=0) → jump to @20
+  //     [pc=20] Halt                → done
   //
   auto a = leaf(Op::A);
   auto b = leaf(Op::B);
@@ -315,40 +309,32 @@ TEST_F(PatternVM_Trace, FullFeatureExercise_ThreePatternJoinWithMerge) {
   ASSERT_EQ(matches.size(), 1u) << trace_dump();
 
   // ---------------------------------------------------------------------------
-  // Bytecode structure (29 instructions)
+  // Bytecode structure (21 instructions)
   // ---------------------------------------------------------------------------
   auto code = compiled_->code();
-  ASSERT_EQ(code.size(), 29u) << trace_dump();
+  ASSERT_EQ(code.size(), 21u) << trace_dump();
 
   EXPECT_EQ(code[0].op, VMOp::IterSymbolEClasses);
   EXPECT_EQ(code[1].op, VMOp::Jump);
   EXPECT_EQ(code[2].op, VMOp::NextSymbolEClass);
   EXPECT_EQ(code[3].op, VMOp::IterENodes);
-  EXPECT_EQ(code[4].op, VMOp::Jump);
-  EXPECT_EQ(code[5].op, VMOp::NextENode);
-  EXPECT_EQ(code[6].op, VMOp::CheckSymbol);
-  EXPECT_EQ(code[7].op, VMOp::CheckArity);
-  EXPECT_EQ(code[8].op, VMOp::LoadChild);
-  EXPECT_EQ(code[9].op, VMOp::BindSlot);
-  EXPECT_EQ(code[10].op, VMOp::LoadChild);
-  EXPECT_EQ(code[11].op, VMOp::BindSlot);
-  EXPECT_EQ(code[12].op, VMOp::IterParents);  // H parents from ?y (H before G in join order)
+  EXPECT_EQ(code[4].op, VMOp::NextENode);
+  EXPECT_EQ(code[5].op, VMOp::CheckSymbolArity);  // F/2
+  EXPECT_EQ(code[6].op, VMOp::LoadChildBind);     // ?x
+  EXPECT_EQ(code[7].op, VMOp::LoadChildBind);     // ?y
+  EXPECT_EQ(code[8].op, VMOp::IterParents);       // H parents from ?y (H before G in join order)
+  EXPECT_EQ(code[9].op, VMOp::Jump);
+  EXPECT_EQ(code[10].op, VMOp::NextParent);
+  EXPECT_EQ(code[11].op, VMOp::CheckSymbolArity);  // H/1
+  EXPECT_EQ(code[12].op, VMOp::IterParents);       // G parents from ?x
   EXPECT_EQ(code[13].op, VMOp::Jump);
   EXPECT_EQ(code[14].op, VMOp::NextParent);
-  EXPECT_EQ(code[15].op, VMOp::CheckSymbol);  // H
-  EXPECT_EQ(code[16].op, VMOp::CheckArity);   // 1
-  EXPECT_EQ(code[17].op, VMOp::IterParents);  // G parents from ?x
-  EXPECT_EQ(code[18].op, VMOp::Jump);
-  EXPECT_EQ(code[19].op, VMOp::NextParent);
-  EXPECT_EQ(code[20].op, VMOp::CheckSymbol);    // G
-  EXPECT_EQ(code[21].op, VMOp::CheckArity);     // 2
-  EXPECT_EQ(code[22].op, VMOp::LoadChild);      // G's child 0
-  EXPECT_EQ(code[23].op, VMOp::CheckEClassEq);  // child 0 == ?x
-  EXPECT_EQ(code[24].op, VMOp::LoadChild);      // G's child 1
-  EXPECT_EQ(code[25].op, VMOp::BindSlot);       // ?z
-  EXPECT_EQ(code[26].op, VMOp::Yield);
-  EXPECT_EQ(code[27].op, VMOp::Jump);
-  EXPECT_EQ(code[28].op, VMOp::Halt);
+  EXPECT_EQ(code[15].op, VMOp::CheckSymbolArity);  // G/2
+  EXPECT_EQ(code[16].op, VMOp::LoadChild);         // G's child 0
+  EXPECT_EQ(code[17].op, VMOp::CheckEClassEq);     // child 0 == ?x
+  EXPECT_EQ(code[18].op, VMOp::LoadChildBind);     // ?z
+  EXPECT_EQ(code[19].op, VMOp::Yield);
+  EXPECT_EQ(code[20].op, VMOp::Halt);
 
   // ---------------------------------------------------------------------------
   // Exact execution trace - assert every event in order
@@ -386,96 +372,86 @@ TEST_F(PatternVM_Trace, FullFeatureExercise_ThreePatternJoinWithMerge) {
   expect_event(EventType::IterStart, 0, "count=1");  // 1 F e-class
   expect_instr(1, "Jump");
 
-  // --- Anchor: inner e-node iteration ---
+  // --- Anchor: inner e-node iteration, which skips its own NextENode ---
   expect_instr(3, "IterENodes");
   expect_event(EventType::IterStart, 3, "count=1");  // 1 F e-node
-  expect_instr(4, "Jump");
 
-  // --- Match F e-node: CheckSymbol, CheckArity, LoadChild+BindSlot per child ---
-  expect_instr(6, "CheckSymbol");
-  expect_event(EventType::CheckPass, 6, "symbol match");
-  expect_instr(7, "CheckArity");
-  expect_event(EventType::CheckPass, 7, "arity match");
-  expect_instr(8, "LoadChild");
-  expect_instr(9, "BindSlot");
-  expect_event(EventType::Bind, 9, std::format("slot=0 value={}", a.value_of()));  // ?x=a
-  expect_instr(10, "LoadChild");
-  expect_instr(11, "BindSlot");
-  expect_event(EventType::Bind, 11, std::format("slot=1 value={}", b.value_of()));  // ?y=b
+  // --- Match F e-node: CheckSymbolArity, then LoadChildBind per child ---
+  expect_instr(5, "CheckSymbolArity");
+  expect_event(EventType::CheckPass, 5, "symbol match");
+  expect_event(EventType::CheckPass, 5, "arity match");
+  expect_instr(6, "LoadChildBind");
+  expect_event(EventType::Bind, 6, std::format("slot=0 value={}", a.value_of()));  // ?x=a
+  expect_instr(7, "LoadChildBind");
+  expect_event(EventType::Bind, 7, std::format("slot=1 value={}", b.value_of()));  // ?y=b
 
   // --- Join P2: parent traversal from ?y(=b) for H (H first in join order) ---
-  expect_instr(12, "IterParents");
-  expect_event(EventType::IterStart, 12, "count=2");  // b has 2 parents: F(a,b), H(b)
-  expect_instr(13, "Jump");
+  expect_instr(8, "IterParents");
+  expect_event(EventType::IterStart, 8, "count=2");  // b has 2 parents: F(a,b), H(b)
+  expect_instr(9, "Jump");
 
   // First parent of b: F(a,b) - fails H symbol check
-  expect_instr(15, "CheckSymbol");  // H ✗ (it's F)
+  expect_instr(11, "CheckSymbolArity");  // H ✗ (it's F)
+  expect_event(EventType::CheckFail, 11, "symbol mismatch");
+  expect_event(EventType::Backtrack, 11, "target=10");
+
+  // Second parent of b: H(b) - passes H check
+  expect_instr(10, "NextParent");
+  expect_event(EventType::IterAdvance, 10, "remaining=1");
+  expect_instr(11, "CheckSymbolArity");  // H/1 ✓
+  expect_event(EventType::CheckPass, 11, "symbol match");
+  expect_event(EventType::CheckPass, 11, "arity match");
+
+  // --- Join P3: parent traversal from ?x(=a) for G ---
+  expect_instr(12, "IterParents");
+  expect_event(EventType::IterStart, 12, "count=2");  // a has 2 parents: F(a,b), G(a,c)
+  expect_instr(13, "Jump");
+
+  // First parent of a: F(a,b) - fails G symbol check
+  expect_instr(15, "CheckSymbolArity");  // G ✗ (it's F)
   expect_event(EventType::CheckFail, 15, "symbol mismatch");
   expect_event(EventType::Backtrack, 15, "target=14");
 
-  // Second parent of b: H(b) - passes H check
+  // Second parent of a: G(a,c) - passes G check
   expect_instr(14, "NextParent");
   expect_event(EventType::IterAdvance, 14, "remaining=1");
-  expect_instr(15, "CheckSymbol");  // H ✓
+  expect_instr(15, "CheckSymbolArity");  // G/2 ✓
   expect_event(EventType::CheckPass, 15, "symbol match");
-  expect_instr(16, "CheckArity");  // arity 1 ✓
-  expect_event(EventType::CheckPass, 16, "arity match");
+  expect_event(EventType::CheckPass, 15, "arity match");
+  expect_instr(16, "LoadChild");      // G's child 0
+  expect_instr(17, "CheckEClassEq");  // child 0 == ?x's e-class ✓
+  expect_event(EventType::CheckPass, 17, std::format("eclass match: value={}", a.value_of()));
+  expect_instr(18, "LoadChildBind");                                                // G's child 1
+  expect_event(EventType::Bind, 18, std::format("slot=2 value={}", c.value_of()));  // ?z=c
 
-  // --- Join P3: parent traversal from ?x(=a) for G ---
-  expect_instr(17, "IterParents");
-  expect_event(EventType::IterStart, 17, "count=2");  // a has 2 parents: F(a,b), G(a,c)
-  expect_instr(18, "Jump");
+  // --- Yield, resuming at G's NextParent ---
+  expect_instr(19, "Yield");
+  expect_event(EventType::Yield, 19, std::format("slots=[{}, {}, {}]", a.value_of(), b.value_of(), c.value_of()));
 
-  // First parent of a: F(a,b) - fails G symbol check
-  expect_instr(20, "CheckSymbol");  // G ✗ (it's F)
-  expect_event(EventType::CheckFail, 20, "symbol mismatch");
-  expect_event(EventType::Backtrack, 20, "target=19");
-
-  // Second parent of a: G(a,c) - passes G check
-  expect_instr(19, "NextParent");
-  expect_event(EventType::IterAdvance, 19, "remaining=1");
-  expect_instr(20, "CheckSymbol");  // G ✓
-  expect_event(EventType::CheckPass, 20, "symbol match");
-  expect_instr(21, "CheckArity");  // arity 2 ✓
-  expect_event(EventType::CheckPass, 21, "arity match");
-  expect_instr(22, "LoadChild");      // G's child 0
-  expect_instr(23, "CheckEClassEq");  // child 0 == ?x's e-class ✓
-  expect_event(EventType::CheckPass, 23, std::format("eclass match: value={}", a.value_of()));
-  expect_instr(24, "LoadChild");  // G's child 1
-  expect_instr(25, "BindSlot");
-  expect_event(EventType::Bind, 25, std::format("slot=2 value={}", c.value_of()));  // ?z=c
-
-  // --- Yield ---
-  expect_instr(26, "Yield");
-  expect_event(EventType::Yield, 26, std::format("slots=[{}, {}, {}]", a.value_of(), b.value_of(), c.value_of()));
-
-  // --- Continue: backtrack through G parent loop ---
-  expect_instr(27, "Jump");  // → @19 (G's NextParent)
-
-  // Exhaust G parents → backtrack to @5 (skipping H's parent walk)
-  expect_instr(19, "NextParent");
-  expect_event(EventType::IterAdvance, 19, "remaining=0");
-  expect_event(EventType::Backtrack, 19, "target=5");
+  // Exhaust G parents → backtrack to @4 (skipping H's parent walk)
+  expect_instr(14, "NextParent");
+  expect_event(EventType::IterAdvance, 14, "remaining=0");
+  expect_event(EventType::Backtrack, 14, "target=4");
 
   // Exhaust F e-nodes → backtrack to outer symbol loop
-  expect_instr(5, "NextENode");
-  expect_event(EventType::IterAdvance, 5, "remaining=0");
-  expect_event(EventType::Backtrack, 5, "target=2");
+  expect_instr(4, "NextENode");
+  expect_event(EventType::IterAdvance, 4, "remaining=0");
+  expect_event(EventType::Backtrack, 4, "target=2");
 
   // Exhaust F e-classes → jump to halt
   expect_instr(2, "NextSymbolEClass");
   expect_event(EventType::IterAdvance, 2, "remaining=0");
-  expect_event(EventType::Backtrack, 2, "target=28");
+  expect_event(EventType::Backtrack, 2, "target=20");
 
   // --- Halt ---
-  expect_instr(28, "Halt");
-  expect_event(EventType::Halt, 28, "total=32");
+  expect_instr(20, "Halt");
+  expect_event(EventType::Halt, 20, "total=24");
 
   // Verify we consumed the entire trace
   EXPECT_EQ(i, ev.size()) << "Unexpected extra events after index " << i << "\n" << trace_dump();
 
   // Stats cross-check
-  EXPECT_EQ(stats().instructions_executed, 32u);
+  EXPECT_EQ(stats().instructions_executed, 24u);
   EXPECT_EQ(stats().yields, 1u);
   EXPECT_EQ(stats().iter_parent_calls, 2u);
   EXPECT_EQ(stats().symbol_check_misses, 2u);  // F(a,b) fails the H and the G check
@@ -580,6 +556,19 @@ TEST_F(PatternVM_Trace, Stats_CheckSlotHitsAndMisses) {
   // The specific hit/miss counts depend on traversal strategy, but we should
   // see the stats are being collected.
   EXPECT_GT(s.instructions_executed, 0u) << trace_dump();
+}
+
+// The VM dispatches without bounds checks, so a compiled matcher must not hold
+// bytecode that can leave itself: a jump past the end, or a last instruction
+// that falls through.
+TEST(CompiledMatcherBytecode, RejectsCodeThatCanLeaveItself) {
+  auto const build = [](std::vector<Instruction> code) {
+    return CompiledMatcher<Op>(std::move(code), 0, 0, {}, {}, {});
+  };
+  EXPECT_THROW(build({Instruction::jmp(InstrAddr{5}), Instruction::halt()}), std::logic_error);
+  EXPECT_THROW(build({Instruction::check_symbol_arity(ENodeReg{0}, 0, 1, InstrAddr{0})}), std::logic_error);
+  EXPECT_THROW(build({}), std::logic_error);
+  EXPECT_NO_THROW(build({Instruction::jmp(InstrAddr{1}), Instruction::halt()}));
 }
 
 }  // namespace memgraph::planner::core

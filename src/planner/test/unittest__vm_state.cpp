@@ -24,12 +24,9 @@ using namespace pattern::vm;
 
 namespace {
 
-const std::array<SlotIdx, 2> kOrder2 = {SlotIdx{0}, SlotIdx{1}};
-constexpr std::array<uint8_t, 2> kSlotToOrder2 = {0, 1};
-
 auto TwoSlotState() -> VMState {
   VMState state;
-  state.reset({.num_eclass_regs = 1, .num_enode_regs = 1, .binding_order = kOrder2, .slot_to_order = kSlotToOrder2});
+  state.reset({.num_eclass_regs = 1, .num_enode_regs = 1, .num_slots = 2});
   return state;
 }
 
@@ -37,42 +34,41 @@ auto TwoSlotState() -> VMState {
 
 TEST(PatternVM_State, BindingAlwaysSucceeds) {
   auto state = TwoSlotState();
-  EXPECT_TRUE(state.try_bind(0, EClassId{100}));
-  state.mark_seen(0);
-  EXPECT_TRUE(state.try_bind(0, EClassId{100}));
+  state.bind(0, EClassId{100});
+  state.bind(0, EClassId{100});
   EXPECT_EQ(state.get(0), EClassId{100});
 }
 
 TEST(PatternVM_State, YieldsEachTupleOnce) {
   auto state = TwoSlotState();
   pattern::MatchArena arena;
-  (void)state.try_bind(0, EClassId{100});
-  (void)state.try_bind(1, EClassId{200});
+  state.bind(0, EClassId{100});
+  state.bind(1, EClassId{200});
   EXPECT_TRUE(state.yield_into(arena).has_value());
   EXPECT_FALSE(state.yield_into(arena).has_value());
 
-  (void)state.try_bind(1, EClassId{201});
+  state.bind(1, EClassId{201});
   EXPECT_TRUE(state.yield_into(arena).has_value());
-  (void)state.try_bind(1, EClassId{200});
+  state.bind(1, EClassId{200});
   EXPECT_FALSE(state.yield_into(arena).has_value());
 }
 
 TEST(PatternVM_State, TuplesCompareSlotBySlot) {
   auto state = TwoSlotState();
   pattern::MatchArena arena;
-  (void)state.try_bind(0, EClassId{100});
-  (void)state.try_bind(1, EClassId{200});
+  state.bind(0, EClassId{100});
+  state.bind(1, EClassId{200});
   EXPECT_TRUE(state.yield_into(arena).has_value());
-  (void)state.try_bind(0, EClassId{200});
-  (void)state.try_bind(1, EClassId{100});
+  state.bind(0, EClassId{200});
+  state.bind(1, EClassId{100});
   EXPECT_TRUE(state.yield_into(arena).has_value());
 }
 
 TEST(PatternVM_State, ARepeatedTupleLeavesTheArenaUnchanged) {
   auto state = TwoSlotState();
   pattern::MatchArena arena;
-  (void)state.try_bind(0, EClassId{100});
-  (void)state.try_bind(1, EClassId{200});
+  state.bind(0, EClassId{100});
+  state.bind(1, EClassId{200});
   ASSERT_TRUE(state.yield_into(arena).has_value());
   EXPECT_EQ(arena.size(), 2u);
   EXPECT_FALSE(state.yield_into(arena).has_value());
@@ -82,12 +78,12 @@ TEST(PatternVM_State, ARepeatedTupleLeavesTheArenaUnchanged) {
 TEST(PatternVM_State, ResetForgetsYieldedTuples) {
   auto state = TwoSlotState();
   pattern::MatchArena arena;
-  (void)state.try_bind(0, EClassId{100});
-  (void)state.try_bind(1, EClassId{200});
+  state.bind(0, EClassId{100});
+  state.bind(1, EClassId{200});
   EXPECT_TRUE(state.yield_into(arena).has_value());
-  state.reset({.num_eclass_regs = 1, .num_enode_regs = 1, .binding_order = kOrder2, .slot_to_order = kSlotToOrder2});
-  (void)state.try_bind(0, EClassId{100});
-  (void)state.try_bind(1, EClassId{200});
+  state.reset({.num_eclass_regs = 1, .num_enode_regs = 1, .num_slots = 2});
+  state.bind(0, EClassId{100});
+  state.bind(1, EClassId{200});
   EXPECT_TRUE(state.yield_into(arena).has_value());
 }
 

@@ -12,6 +12,7 @@
 #include "planner/pattern/vm/compiler.hpp"
 
 #include <algorithm>
+#include <cassert>
 #include <limits>
 #include <ranges>
 #include <stdexcept>
@@ -41,14 +42,15 @@ void PatternsCompilerBase::patch_target(InstrAddr addr, InstrAddr target) {
   code_[value_of(addr)].target = value_of(target);
 }
 
-auto PatternsCompilerBase::emit_iter_loop(Instruction iter_instr, Instruction next_instr,
-                                          std::optional<SlotIdx> mark_slot) -> IterLoopAddrs {
+auto PatternsCompilerBase::emit_iter_loop(Instruction iter_instr, Instruction next_instr) -> InstrAddr {
+  // IterENodes cannot fail and the VM continues past the NextENode after it,
+  // so it needs no Jump; the other IterX use their target for on_empty.
   emit(iter_instr);
-  auto const jump_addr = emit(Instruction::jmp(InstrAddr{0}));                                 // placeholder
-  auto const mark_addr = mark_slot ? emit(Instruction::mark_seen(*mark_slot)) : InstrAddr{0};  // filled below
+  if (iter_instr.op == VMOp::IterENodes) return emit(next_instr);
+  auto const jump_addr = emit(Instruction::jmp(InstrAddr{0}));  // placeholder
   auto const loop_addr = emit(next_instr);
-  patch_target(jump_addr, current_addr());  // Jump skips [MarkSeen +] NextX
-  return {.exhaust = mark_slot ? mark_addr : loop_addr, .loop = loop_addr};
+  patch_target(jump_addr, current_addr());  // skip the NextX
+  return loop_addr;
 }
 
 auto PatternsCompilerBase::alloc_eclass_reg() -> EClassReg {
@@ -72,21 +74,25 @@ auto PatternsCompilerBase::emit_var_binding(PatternVar var, EClassReg eclass_reg
   if (seen_vars_.contains(var)) {
     emit(Instruction::check_slot(slot, eclass_reg, backtrack));
   } else {
-    seen_vars_.insert(var);
-    binding_order_.push_back(slot);
-    var_to_reg_[var] = eclass_reg;
-    emit(Instruction::bind_slot(slot, eclass_reg, backtrack));
+    emit(Instruction::bind_slot(bind_new_var(var, eclass_reg), eclass_reg));
   }
   return backtrack;
 }
 
+auto PatternsCompilerBase::bind_new_var(PatternVar var, EClassReg eclass_reg) -> SlotIdx {
+  auto const slot = get_slot(var);
+  seen_vars_.insert(var);
+  binding_order_.push_back(slot);
+  var_to_reg_[var] = eclass_reg;
+  return slot;
+}
+
 auto PatternsCompilerBase::emit_var_eclass_iter(PatternVar var, InstrAddr backtrack) -> EClassSetup {
   auto eclass_reg = alloc_eclass_reg();
-  auto mark = last_unbound_slot(var);
-  auto [exhaust, loop] = emit_iter_loop(
-      Instruction::iter_all_eclasses(eclass_reg, backtrack), Instruction::next_eclass(eclass_reg, backtrack), mark);
+  auto const loop = emit_iter_loop(Instruction::iter_all_eclasses(eclass_reg, backtrack),
+                                   Instruction::next_eclass(eclass_reg, backtrack));
   emit_var_binding(var, eclass_reg, loop);
-  return {.eclass_reg = eclass_reg, .exhaust = exhaust};
+  return {.eclass_reg = eclass_reg, .loop = loop};
 }
 
 auto PatternsCompilerBase::compute_join_plan(std::span<boost::unordered_flat_set<PatternVar> const> pat_vars)
@@ -129,12 +135,6 @@ void PatternsCompilerBase::schedule_fragments(EmitPlan &plan, std::span<Fragment
   assert(info.size() == n);
 
   auto eclass_available = boost::unordered_flat_set<PatternVar>{};
-  auto eclass_deps_met = [&](std::size_t i) -> bool {
-    if (auto const *jv = std::get_if<JoinVar>(&plan.entries[i].entry.binding)) {
-      return eclass_available.contains(jv->var);
-    }
-    return true;
-  };
 
   auto eclass_done = std::vector<bool>(n, false);
   auto enode_done = std::vector<bool>(n, false);
@@ -159,21 +159,33 @@ void PatternsCompilerBase::schedule_fragments(EmitPlan &plan, std::span<Fragment
     fully_bound.insert(info[i].all_vars.begin(), info[i].all_vars.end());
   };
 
+  // Every entry before i has its EclassIter emitted, in its own iteration or
+  // hoisted into an earlier one, so the pending EnodeVerifies are those not done.
   for (std::size_t i = 0; i < n; ++i) {
     if (eclass_done[i]) continue;
 
     // A join var an earlier entry binds below its entry node gets its register
     // only in that entry's EnodeVerify, so emit pending ones until it is bound.
+    // An entry with no join var cannot prune the loops above it, so open its
+    // loop only after every pending EnodeVerify; nested above them, it would
+    // repeat their checks once per e-class it iterates.
     if (auto const *jv = std::get_if<JoinVar>(&plan.entries[i].entry.binding)) {
       for (std::size_t k = 0; k < i && !eclass_available.contains(jv->var) && !fully_bound.contains(jv->var); ++k) {
-        if (eclass_done[k] && !enode_done[k]) emit_enode_frag(k);
+        assert(eclass_done[k]);
+        if (!enode_done[k]) emit_enode_frag(k);
+      }
+    } else {
+      for (std::size_t k = 0; k < i; ++k) {
+        assert(eclass_done[k]);
+        if (!enode_done[k]) emit_enode_frag(k);
       }
     }
 
     emit_eclass_frags(i);
 
     for (std::size_t j = i + 1; j < n; ++j) {
-      if (!eclass_done[j] && eclass_deps_met(j)) {
+      auto const *jv = std::get_if<JoinVar>(&plan.entries[j].entry.binding);
+      if (!eclass_done[j] && jv != nullptr && eclass_available.contains(jv->var)) {
         emit_eclass_frags(j);
       }
     }

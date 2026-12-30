@@ -12,7 +12,11 @@
 // VM bytecode compilation tests: verifies correct instruction generation.
 
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <numeric>
+#include <span>
+#include <string_view>
+#include <vector>
 
 #include "planner/pattern/vm/compiler.hpp"
 #include "test_egraph_fixture.hpp"
@@ -41,8 +45,6 @@ struct CompilerTestCase {
 // clang-format off
 static auto const kCompilerCases = std::vector<CompilerTestCase>{
     // --- Single patterns ---
-    {"Single_Wildcard",                                                          // _
-     [] { return std::vector{make_wildcard_pattern()}; }},
     {"Single_Var",                                                               // ?x
      [] { return std::vector{make_var_pattern(kVarX)}; }},
     {"Single_Neg_x",                                                             // ?r=Neg(?x)
@@ -189,12 +191,6 @@ static auto const kCompilerCases = std::vector<CompilerTestCase>{
     // --- Join: edge cases (degenerate patterns) ---
     {"Join_TwoVarOnly",                                                          // ?x, ?y
      [] { return std::vector{make_var_pattern(kVarX), make_var_pattern(kVarY)}; }},
-    {"Join_SymbolAndWildcard",                                                   // F(?x), _
-     [] {
-       return std::vector{
-           TestPattern::build(Op::F, {Var{kVarX}}),
-           make_wildcard_pattern()};
-     }},
     {"Join_AlreadyBoundVar",                                                     // F(?x,?y), ?x
      [] {
        return std::vector{
@@ -425,27 +421,174 @@ TEST_F(PatternVM_Compiler, Validation_DuplicateSymbolBindingAcrossPatterns) {
   EXPECT_THROW(compiler.compile(pattern1, pattern2), std::invalid_argument);
 }
 
-TEST(PatternVM_Compiler_Validation, SymbolTableOverflowThrows) {
-  // The VM encodes symbol indices as uint8_t; the compiler's symbol table is
-  // therefore capped at 256 distinct Symbol values. Exceeding this must throw
-  // rather than silently wrap the index. Uses a uint16_t-keyed pattern to
-  // produce enough distinct symbols (the Op enum used by the main fixture has
-  // far fewer than 256 values).
+TEST_F(PatternVM_Compiler, Validation_ParentWalkBindsSiblingsBeforeClimbing) {
+  // Neg(Add(?x, A)) enters at the leaf A and climbs. At Add it takes the
+  // parent's e-class, binds the sibling ?x, and only then climbs to Neg from
+  // that e-class: the class is used, just not by the next instruction.
+  auto compiled = compiler.compile(TestPattern::build(Op::Neg, {Sym(Op::Add, Var{kVarX}, Sym(Op::A))}));
+  auto const code = compiled.code();
+  auto const get_class = std::ranges::find(code, VMOp::GetENodeEClass, &Instruction::op);
+  ASSERT_NE(get_class, code.end());
+  ASSERT_NE(std::next(get_class), code.end());
+  EXPECT_EQ(std::next(get_class)->op, VMOp::LoadChildBind);
+  ExpectValidBytecode(compiled);
+}
+
+TEST(PatternVM_Compiler_Validation, PatternBeyondTheRegisterLimitThrows) {
+  // Registers are 8-bit, so a pattern needing more than 255 e-node registers
+  // must throw rather than wrap an index. 256 nested unary symbols need one
+  // e-node register each. They are distinct symbols too, but the symbol table
+  // cannot overflow first: every symbol node takes a register.
   using OverflowCompiler = pattern::vm::PatternsCompiler<uint16_t>;
   using OverflowPattern = pattern::Pattern<uint16_t>;
 
   auto builder = OverflowPattern::Builder{};
   constexpr auto kVar = pattern::PatternVar{0};
   auto cur = builder.var(kVar);
-  // 256 nested unary symbols, each distinct. The compiler's symbols_ vector
-  // will grow past uint8_t::max() while emitting CheckSymbol opcodes.
   for (uint16_t i = 0; i < 256; ++i) {
     cur = builder.sym(i, {cur});
   }
   auto pattern = std::move(builder).build();
 
   OverflowCompiler overflow_compiler;
-  EXPECT_THROW(overflow_compiler.compile(pattern), std::overflow_error);
+  try {
+    overflow_compiler.compile(pattern);
+    ADD_FAILURE() << "a pattern needing 256 e-node registers compiled";
+  } catch (std::overflow_error const &e) {
+    EXPECT_NE(std::string_view{e.what()}.find("register"), std::string_view::npos) << e.what();
+  }
+}
+
+TEST(PatternVM_Compiler_Validation, PatternJustInsideTheRegisterLimitCompiles) {
+  // 200 nested symbols need about 200 e-node and 200 e-class registers, all
+  // within the 8-bit limit.
+  auto builder = TestPattern::Builder{};
+  auto cur = builder.var(kVarX);
+  for (int i = 0; i < 200; ++i) {
+    cur = builder.sym(Op::Neg, {cur});
+  }
+  auto const pattern = std::move(builder).build();
+  TestPatternsCompiler compiler;
+  auto const compiled = compiler.compile(pattern);
+  EXPECT_GT(compiled.num_eclass_regs(), 150U);
+  ExpectValidBytecode(compiled);
+}
+
+TEST(PatternVM_Compiler_Validation, NoPatternsCompileToNothing) {
+  TestPatternsCompiler compiler;
+  auto const compiled = compiler.compile(std::span<TestPattern const>{});
+  ASSERT_EQ(compiled.code().size(), 1U);
+  EXPECT_EQ(compiled.code()[0].op, VMOp::Halt);
+  EXPECT_EQ(compiled.num_slots(), 0U);
+}
+
+TEST(PatternVM_Compiler_Validation, PatternBindingNoVariableIsRejected) {
+  // F(?x), _ : the second pattern can neither bind nor filter what the join
+  // yields, so compiling it would silently drop a condition the rule states.
+  TestPatternsCompiler compiler;
+  auto const patterns = std::vector{TestPattern::build(Op::F, {Var{kVarX}}), make_wildcard_pattern()};
+  EXPECT_THROW((void)compiler.compile(patterns), std::invalid_argument);
+}
+
+TEST_F(PatternVM_Compiler, ReusedCompilerEmitsWhatAFreshOneDoes) {
+  // compile() starts from a clean state: what an earlier rule left (code,
+  // slots, symbols, registers, bindings) does not leak into the next one.
+  auto const first = std::vector{TestPattern::build(kVarX, Op::Add, {Var{kVarY}, Sym(Op::Neg, Var{kVarZ})}),
+                                 TestPattern::build(Op::Mul, {Var{kVarY}, Var{kVarX}})};
+  auto const second =
+      std::vector{TestPattern::build(Op::F, {Var{kVarA}, Var{kVarB}}), TestPattern::build(kVarC, Op::G, {Var{kVarB}})};
+  TestPatternsCompiler reused;
+  (void)reused.compile(first);
+  auto const again = reused.compile(second);
+  TestPatternsCompiler fresh;
+  auto const expected = fresh.compile(second);
+  EXPECT_TRUE(std::ranges::equal(again.code(), expected.code()));
+  EXPECT_TRUE(std::ranges::equal(again.symbols(), expected.symbols()));
+  EXPECT_TRUE(std::ranges::equal(again.binding_order(), expected.binding_order()));
+  EXPECT_EQ(again.var_slots(), expected.var_slots());
+  EXPECT_EQ(again.num_eclass_regs(), expected.num_eclass_regs());
+}
+
+TEST_F(PatternVM_Compiler, JoinWaitsForAPendingEntryCheckThatBindsItsVariable) {
+  // ?a=G(?c) joins through ?a, which the lone ?a makes available at e-class
+  // level, so its e-class step is emitted early and the check of its G e-node,
+  // which binds ?c, stays pending. H(?c) joins through ?c, so that check must
+  // be emitted before H's loop opens; otherwise ?c has no register yet.
+  auto const patterns = std::vector{TestPattern::build(Op::F, {Var{kVarX}, Var{kVarY}}),
+                                    make_var_pattern(kVarA),
+                                    TestPattern::build(kVarA, Op::G, {Var{kVarC}}),
+                                    TestPattern::build(Op::H, {Var{kVarC}})};
+  // Without the check first, compile throws: the join finds no register for ?c.
+  auto const compiled = compiler.compile(patterns);
+  // Every register, ?c's included, is written before it is read.
+  ExpectValidBytecode(compiled);
+}
+
+namespace {
+
+/// Collects the failures a validator reports.
+struct Failures {
+  std::vector<std::string> messages;
+
+  template <typename... Args>
+  void fail(fmt::format_string<Args...> fmt, Args &&...args) {
+    messages.push_back(fmt::format(fmt, std::forward<Args>(args)...));
+  }
+};
+
+/// F(?x) over a symbol loop and an e-node loop that binds ?x; Yield resumes at `resume`.
+auto YieldResumingAt(uint16_t resume) -> std::vector<Instruction> {
+  return {
+      Instruction::iter_symbol_eclasses(EClassReg{0}, 0, InstrAddr{7}),
+      Instruction::jmp(InstrAddr{3}),
+      Instruction::next_symbol_eclass(EClassReg{0}, InstrAddr{7}),
+      Instruction::iter_enodes(ENodeReg{0}, EClassReg{0}),
+      Instruction::next_enode(ENodeReg{0}, InstrAddr{2}),
+      Instruction::load_child_bind(EClassReg{1}, ENodeReg{0}, 0, SlotIdx{0}),
+      Instruction::yield(InstrAddr{resume}),
+      Instruction::halt(),
+  };
+}
+
+auto YieldResumeFailures(std::span<Instruction const> code) -> std::vector<std::string> {
+  auto const symbols = std::array{Op::F};
+  Failures failures;
+  ValidateYieldResumeCoversBindings(failures, code, LazyDisassembly<Op>{code, symbols});
+  return failures.messages;
+}
+
+}  // namespace
+
+TEST(PatternVM_Compiler_Validation, YieldMayResumeAtTheLoopThatBinds) {
+  EXPECT_TRUE(YieldResumeFailures(YieldResumingAt(4)).empty());
+}
+
+TEST(PatternVM_Compiler_Validation, YieldMustNotResumePastALoopThatBinds) {
+  // Resuming at the symbol loop skips the other e-nodes of the class, and the
+  // values of ?x they hold.
+  auto const failures = YieldResumeFailures(YieldResumingAt(2));
+  ASSERT_EQ(failures.size(), 1);
+  EXPECT_TRUE(failures[0].starts_with("Yield at 6 resumes at 2, skipping the loop at 4")) << failures[0];
+}
+
+TEST(PatternVM_Compiler_Validation, YieldMayResumePastALoopThatOnlyChecks) {
+  // F(?x) where ?x's class must hold an e-node: the inner loop only proves one
+  // exists, and ?x comes from the outer e-node, so its other alternatives
+  // repeat the tuple.
+  auto const code = std::vector{
+      Instruction::iter_symbol_eclasses(EClassReg{0}, 0, InstrAddr{10}),
+      Instruction::jmp(InstrAddr{3}),
+      Instruction::next_symbol_eclass(EClassReg{0}, InstrAddr{10}),
+      Instruction::iter_enodes(ENodeReg{0}, EClassReg{0}),
+      Instruction::next_enode(ENodeReg{0}, InstrAddr{2}),
+      Instruction::load_child(EClassReg{1}, ENodeReg{0}, 0),
+      Instruction::iter_enodes(ENodeReg{1}, EClassReg{1}),
+      Instruction::next_enode(ENodeReg{1}, InstrAddr{4}),
+      Instruction::bind_slot(SlotIdx{0}, EClassReg{1}),
+      Instruction::yield(InstrAddr{4}),
+      Instruction::halt(),
+  };
+  EXPECT_TRUE(YieldResumeFailures(code).empty());
 }
 
 }  // namespace memgraph::planner::core

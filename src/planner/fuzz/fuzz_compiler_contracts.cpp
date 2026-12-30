@@ -44,9 +44,8 @@
 //      - All CheckSymbol.arg < symbols.size()
 //
 //   4. Slot Binding Contract
-//      - All BindSlot/CheckSlot/MarkSeen/Yield.arg < num_slots()
+//      - All BindSlot/CheckSlot slots and LoadChildBind.aux < num_slots()
 //      - binding_order contains valid slot indices without duplicates
-//      - slot_to_order is consistent inverse of binding_order
 //
 //   5. Iteration Pairing Contract
 //      - Every IterENodes(dst) has matching NextENode(dst)
@@ -62,8 +61,8 @@
 //      - Registers are defined before being read (in linear program order)
 //      - Registers are defined by IterX/LoadChild/GetENodeEClass before being read
 //
-//   8. MarkSeen Ordering Contract
-//      - MarkSeen/Yield only reference slots already bound via BindSlot
+//   8. Yield Resume Contract
+//      - Yield's resume skips no loop that holds a binding
 //
 //   9. binding_order Consistency Contract
 //      - binding_order matches BindSlot instructions in emission order

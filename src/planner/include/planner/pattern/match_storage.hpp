@@ -44,7 +44,9 @@ class MatchArena {
  public:
   auto intern(std::span<EClassId const> bindings) -> PatternMatch {
     auto const offset = PatternMatch{static_cast<uint32_t>(pool_.size())};
-    pool_.insert(pool_.end(), bindings.begin(), bindings.end());
+    // A tuple is a few ids: push_back stays inline where a range insert is a
+    // call into vector's general path.
+    for (auto const id : bindings) pool_.push_back(id);
     return offset;
   }
 

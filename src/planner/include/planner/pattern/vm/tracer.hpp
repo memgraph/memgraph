@@ -68,13 +68,10 @@ struct VMTracer {
   /// Called when a slot is bound
   virtual void on_bind(std::size_t pc, std::size_t slot, EClassId value) = 0;
 
-  /// Called when a slot bind is rejected as duplicate (same value already seen)
-  virtual void on_bind_duplicate(std::size_t pc, std::size_t slot, EClassId value) = 0;
-
-  /// Called when CheckSymbol fails
+  /// Called when CheckSymbolArity finds a different symbol
   virtual void on_check_symbol_fail(std::size_t pc, ENodeId enode, std::size_t expected_sym_idx) = 0;
 
-  /// Called when CheckArity fails
+  /// Called when CheckSymbolArity finds the symbol with a different arity
   virtual void on_check_arity_fail(std::size_t pc, ENodeId enode, std::size_t expected, std::size_t actual) = 0;
 
   /// Called when CheckSlot fails (shared variable mismatch)
@@ -83,10 +80,10 @@ struct VMTracer {
   /// Called when CheckEClassEq fails
   virtual void on_check_eclass_eq_fail(std::size_t pc, EClassId lhs, EClassId rhs) = 0;
 
-  /// Called when CheckSymbol passes
+  /// Called when CheckSymbolArity passes, before on_check_arity_pass
   virtual void on_check_symbol_pass(std::size_t pc, ENodeId enode, std::size_t sym_idx) = 0;
 
-  /// Called when CheckArity passes
+  /// Called when CheckSymbolArity passes
   virtual void on_check_arity_pass(std::size_t pc, ENodeId enode, std::size_t arity) = 0;
 
   /// Called when CheckSlot passes (shared variable matched)
@@ -94,9 +91,6 @@ struct VMTracer {
 
   /// Called when CheckEClassEq passes
   virtual void on_check_eclass_eq_pass(std::size_t pc, EClassId value) = 0;
-
-  /// Called when MarkSeen or Yield marks a slot as seen
-  virtual void on_mark_seen(std::size_t pc, std::size_t slot, EClassId value) = 0;
 
   /// Called when a conditional check fails and execution backtracks to target
   virtual void on_backtrack(std::size_t pc, std::size_t target) = 0;
@@ -118,8 +112,6 @@ struct NullTracer final : VMTracer {
 
   void on_bind(std::size_t, std::size_t, EClassId) override {}
 
-  void on_bind_duplicate(std::size_t, std::size_t, EClassId) override {}
-
   void on_check_symbol_fail(std::size_t, ENodeId, std::size_t) override {}
 
   void on_check_arity_fail(std::size_t, ENodeId, std::size_t, std::size_t) override {}
@@ -135,8 +127,6 @@ struct NullTracer final : VMTracer {
   void on_check_slot_pass(std::size_t, std::size_t, EClassId) override {}
 
   void on_check_eclass_eq_pass(std::size_t, EClassId) override {}
-
-  void on_mark_seen(std::size_t, std::size_t, EClassId) override {}
 
   void on_backtrack(std::size_t, std::size_t) override {}
 
@@ -164,11 +154,6 @@ struct RecordingTracer final : VMTracer {
   };
 
   struct BindPayload {
-    std::size_t slot;
-    EClassId value;
-  };
-
-  struct BindDuplicatePayload {
     std::size_t slot;
     EClassId value;
   };
@@ -214,11 +199,6 @@ struct RecordingTracer final : VMTracer {
     EClassId value;
   };
 
-  struct MarkSeenPayload {
-    std::size_t slot;
-    EClassId value;
-  };
-
   struct BacktrackPayload {
     std::size_t target;
   };
@@ -231,24 +211,13 @@ struct RecordingTracer final : VMTracer {
     std::size_t total_instructions;
   };
 
-  using Payload = std::variant<InstructionPayload, CountPayload, RemainingPayload, BindPayload, BindDuplicatePayload,
-                               SymbolFailPayload, ArityFailPayload, SlotFailPayload, EClassFailPayload,
-                               SymbolPassPayload, ArityPassPayload, SlotPassPayload, EClassPassPayload, MarkSeenPayload,
-                               BacktrackPayload, YieldPayload, HaltPayload>;
+  using Payload =
+      std::variant<InstructionPayload, CountPayload, RemainingPayload, BindPayload, SymbolFailPayload, ArityFailPayload,
+                   SlotFailPayload, EClassFailPayload, SymbolPassPayload, ArityPassPayload, SlotPassPayload,
+                   EClassPassPayload, BacktrackPayload, YieldPayload, HaltPayload>;
 
   struct Event {
-    enum class Type {
-      Instruction,
-      IterStart,
-      IterAdvance,
-      Bind,
-      CheckPass,
-      CheckFail,
-      MarkSeen,
-      Backtrack,
-      Yield,
-      Halt
-    };
+    enum class Type { Instruction, IterStart, IterAdvance, Bind, CheckPass, CheckFail, Backtrack, Yield, Halt };
     Type type;
     std::size_t pc{0};
     Payload payload;
@@ -273,8 +242,6 @@ struct RecordingTracer final : VMTracer {
               return std::format("remaining={}", p.remaining);
             } else if constexpr (std::is_same_v<T, BindPayload>) {
               return std::format("slot={} value={}", p.slot, p.value);
-            } else if constexpr (std::is_same_v<T, BindDuplicatePayload>) {
-              return std::format("duplicate binding: slot={} value={}", p.slot, p.value);
             } else if constexpr (std::is_same_v<T, SymbolFailPayload>) {
               return std::format("symbol mismatch: enode={} expected_sym={}", p.enode, p.expected_sym_idx);
             } else if constexpr (std::is_same_v<T, ArityFailPayload>) {
@@ -291,8 +258,6 @@ struct RecordingTracer final : VMTracer {
               return std::format("slot match: slot={} value={}", p.slot, p.value);
             } else if constexpr (std::is_same_v<T, EClassPassPayload>) {
               return std::format("eclass match: value={}", p.value);
-            } else if constexpr (std::is_same_v<T, MarkSeenPayload>) {
-              return std::format("slot={} value={}", p.slot, p.value);
             } else if constexpr (std::is_same_v<T, BacktrackPayload>) {
               return std::format("target={}", p.target);
             } else if constexpr (std::is_same_v<T, YieldPayload>) {
@@ -329,10 +294,6 @@ struct RecordingTracer final : VMTracer {
     events.emplace_back(Event::Type::Bind, pc, BindPayload{slot, value});
   }
 
-  void on_bind_duplicate(std::size_t pc, std::size_t slot, EClassId value) override {
-    events.emplace_back(Event::Type::CheckFail, pc, BindDuplicatePayload{slot, value});
-  }
-
   void on_check_symbol_fail(std::size_t pc, ENodeId enode, std::size_t expected_sym_idx) override {
     events.emplace_back(Event::Type::CheckFail, pc, SymbolFailPayload{enode, expected_sym_idx});
   }
@@ -363,10 +324,6 @@ struct RecordingTracer final : VMTracer {
 
   void on_check_eclass_eq_pass(std::size_t pc, EClassId value) override {
     events.emplace_back(Event::Type::CheckPass, pc, EClassPassPayload{value});
-  }
-
-  void on_mark_seen(std::size_t pc, std::size_t slot, EClassId value) override {
-    events.emplace_back(Event::Type::MarkSeen, pc, MarkSeenPayload{slot, value});
   }
 
   void on_backtrack(std::size_t pc, std::size_t target) override {
@@ -404,9 +361,6 @@ struct RecordingTracer final : VMTracer {
           break;
         case Event::Type::CheckFail:
           os << "    -> FAIL " << e.details() << "\n";
-          break;
-        case Event::Type::MarkSeen:
-          os << "    -> mark_seen " << e.details() << "\n";
           break;
         case Event::Type::Backtrack:
           os << "    -> BACKTRACK " << e.details() << "\n";
@@ -489,10 +443,6 @@ struct VMCollector {
     if (tracer) tracer->on_bind(pc, slot, eclass);
   }
 
-  void on_bind_duplicate(std::size_t pc, std::size_t slot, EClassId eclass) {
-    if (tracer) tracer->on_bind_duplicate(pc, slot, eclass);
-  }
-
   void on_check_slot_hit(std::size_t pc, std::size_t slot, EClassId value) {
     ++stats.check_slot_hits;
     if (tracer) tracer->on_check_slot_pass(pc, slot, value);
@@ -509,10 +459,6 @@ struct VMCollector {
 
   void on_check_eclass_eq_fail(std::size_t pc, EClassId lhs, EClassId rhs) {
     if (tracer) tracer->on_check_eclass_eq_fail(pc, lhs, rhs);
-  }
-
-  void on_mark_seen(std::size_t pc, std::size_t slot, EClassId value) {
-    if (tracer) tracer->on_mark_seen(pc, slot, value);
   }
 
   void on_backtrack(std::size_t pc, std::size_t target) {
@@ -538,6 +484,10 @@ auto disassemble(std::span<Instruction const> code, std::span<Symbol const> symb
     switch (instr.op) {
       case VMOp::LoadChild:
         std::format_to(out, " rc{}, rn{}, {}", instr.dst, instr.src, instr.arg);
+        break;
+
+      case VMOp::LoadChildBind:
+        std::format_to(out, " rc{}, rn{}, {}, slot[{}]", instr.dst, instr.src, instr.arg, instr.aux);
         break;
 
       case VMOp::GetENodeEClass:
@@ -577,20 +527,17 @@ auto disassemble(std::span<Instruction const> code, std::span<Symbol const> symb
         std::format_to(out, " rc{}, @{}", instr.dst, instr.target);
         break;
 
-      case VMOp::CheckSymbol:
+      case VMOp::CheckSymbolArity:
         if (instr.arg < symbols.size()) {
-          std::format_to(out, " rn{}, {} (sym[{}]), @{}", instr.src, symbols[instr.arg], instr.arg, instr.target);
+          std::format_to(
+              out, " rn{}, {} (sym[{}]), {}, @{}", instr.src, symbols[instr.arg], instr.arg, instr.dst, instr.target);
         } else {
-          std::format_to(out, " rn{}, sym[{}], @{}", instr.src, instr.arg, instr.target);
+          std::format_to(out, " rn{}, sym[{}], {}, @{}", instr.src, instr.arg, instr.dst, instr.target);
         }
         break;
 
-      case VMOp::CheckArity:
-        std::format_to(out, " rn{}, {}, @{}", instr.src, instr.arg, instr.target);
-        break;
-
       case VMOp::BindSlot:
-        std::format_to(out, " slot[{}], rc{}, @{}", instr.arg, instr.src, instr.target);
+        std::format_to(out, " slot[{}], rc{}", instr.arg, instr.src);
         break;
 
       case VMOp::CheckSlot:
@@ -601,17 +548,12 @@ auto disassemble(std::span<Instruction const> code, std::span<Symbol const> symb
         std::format_to(out, " rc{}, rc{}, @{}", instr.dst, instr.src, instr.target);
         break;
 
-      case VMOp::MarkSeen:
-        std::format_to(out, " slot[{}]", instr.arg);
-        break;
-
       case VMOp::Jump:
         std::format_to(out, " @{}", instr.target);
         break;
 
       case VMOp::Yield:
-        // Yield marks the last slot as seen, then emits all bindings
-        std::format_to(out, " (mark slot[{}])", instr.arg);
+        std::format_to(out, " @{}", instr.target);
         break;
 
       case VMOp::Halt:
