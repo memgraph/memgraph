@@ -19,33 +19,5 @@ module;
 
 module memgraph.planner.core.egraph;
 
-namespace memgraph::planner::core::detail {
-
-EClassBase::EClassBase(ENodeId initial_enode_id) {
-  parents_.reserve(16);
-  nodes_.push_back(initial_enode_id);
-}
-
-void EClassBase::remove_node(ENodeId enode_id) {
-  auto it = std::ranges::find(nodes_, enode_id);
-  if (it != nodes_.end()) {
-    nodes_.erase(it);
-  }
-}
-
-void EClassBase::merge_with(EClassBase &other) {
-  // Simple optimization: swap if other is significantly larger
-  if (other.nodes_.size() > nodes_.size()) {
-    nodes_.swap(other.nodes_);
-    parents_.swap(other.parents_);
-  }
-
-  // Append other's nodes. Duplicates are structurally impossible:
-  // each e-node belongs to exactly one e-class, and merge transfers ownership.
-  nodes_.insert(nodes_.end(), other.nodes_.begin(), other.nodes_.end());
-
-  // TODO: should parents ever be made canonical to reduce the set of equivalent parents
-  parents_.insert(other.parents_.begin(), other.parents_.end());
-}
-
-}  // namespace memgraph::planner::core::detail
+// The EClassBase members are defined inline in the :eclass partition so that
+// importers can inline them.
