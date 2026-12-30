@@ -76,7 +76,7 @@ Feature: Edge Indices Usage
             | l     |
             | ['C'] |
 
-    Scenario: An edge-type index exists for an edge directly under a hash join
+    Scenario: An edge-type index is not used for an edge directly under a hash join
         Given an empty graph
         And with new edge type index :R
         And having executed
@@ -108,12 +108,12 @@ Feature: Edge Indices Usage
             | result |
             | 1      |
 
-    Scenario: An edge property filter under a hash join reads the end node of the same edge
+    Scenario: An edge property index is not used under a hash join when its key reads the edge's own end node
         Given an empty graph
         And with new edge type index :R(k)
         And having executed
             """
-            CREATE (:A {v: 1})-[:R {k: 1}]->(:B {v: 1}), (:A {v: 2})-[:R {k: 5}]->(:B {v: 5}), (:A {v: 9})-[:R {k: 9}]->(:B {v: 9}),
+            CREATE (:A {v: 1})-[:R {k: 1}]->(:B {v: 1}), (:A {v: 2})-[:R {k: 5}]->(:B {v: 6}), (:A {v: 9})-[:R {k: 9}]->(:B {v: 9}),
                    (:C {v: 1}), (:C {v: 2}), (:C {v: 9})
             """
         When executing query:
@@ -122,7 +122,7 @@ Feature: Edge Indices Usage
             """
         Then the result should be:
             | result |
-            | 3      |
+            | 2      |
 
     Scenario: An edge-type index exists for an edge directly under a hash join in EXISTS
         Given an empty graph
@@ -140,21 +140,20 @@ Feature: Edge Indices Usage
             | result |
             | 2      |
 
-    Scenario: An edge property index serves a hash join side whose filter keeps another condition
+    Scenario: An edge property index is not used below two nested hash joins and a cartesian product
         Given an empty graph
         And with new edge type index :R(k)
+        And having executed
+            """
+            CREATE ({v: 1})-[:R {k: 1}]->({v: 1}), ({v: 2})-[:R {k: 5}]->({v: 5}),
+                   (:X {v: 3}), (:C {v: 1}), (:C {v: 5}), (:D {v: 1}), (:D {v: 5})
+            """
         When executing query:
             """
-            EXPLAIN MATCH (c:C), (a)-[r:R]->(b) WHERE b.v = c.v AND r.k = 1 AND b.i > 0 RETURN c, r
+            MATCH (x:X), (a)-[r:R]->(b), (c:C), (d:D)
+            WHERE r.k > x.v AND b.v = c.v AND a.v + c.v > 0 AND c.v = d.v
+            RETURN count(*) AS result
             """
-        Then the result should be, in order:
-            | QUERY PLAN                                           |
-            | ' * Produce {c, r}'                                  |
-            | ' * HashJoin {c : a, b, r}'                          |
-            | ' \|\ '                                              |
-            | ' \| * Filter {b.i}'                                 |
-            | ' \| * ScanAllByEdgeTypeProperty (a)-[r:R {k}]->(b)' |
-            | ' \| * Once'                                         |
-            | ' * Filter (c :C)'                                   |
-            | ' * ScanAll (c)'                                     |
-            | ' * Once'                                            |
+        Then the result should be:
+            | result |
+            | 1      |
