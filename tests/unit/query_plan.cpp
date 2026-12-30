@@ -1527,6 +1527,75 @@ TEST_F(TestPlanner, MatchEdgeTypePropertyIndexExistence) {
   }
 }
 
+TEST_F(TestPlanner, EdgeSeekOnOwnEndpointIsNotAKey) {
+  FakeDbAccessor dba;
+  const auto property = dba.Property("prop");
+  dba.SetIndexCount(dba.EdgeType("indexed"), property, 1);
+
+  for (const auto *endpoint : {"a", "b"}) {
+    // Test MATCH (a)-[r:indexed]->(b) WHERE r.prop = <endpoint>.prop RETURN r;
+    auto *query = QUERY(SINGLE_QUERY(
+        MATCH(PATTERN(NODE("a"), EDGE("r", memgraph::query::EdgeAtom::Direction::OUT, {"indexed"}), NODE("b"))),
+        WHERE(EQ(PROPERTY_LOOKUP(dba, "r", property), PROPERTY_LOOKUP(dba, endpoint, property))),
+        RETURN("r")));
+    auto symbol_table = memgraph::query::MakeSymbolTable(query);
+    auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
+    CheckPlan(planner.plan(),
+              symbol_table,
+              ExpectScanAll(),
+              ExpectExpand(),
+              ExpectPrefetchProperties({{"r", 1}, {endpoint, 1}}),
+              ExpectFilter(),
+              ExpectProduce());
+  }
+}
+
+TEST_F(TestPlanner, EdgeSeekSkipsFilterOnOwnEndpoint) {
+  FakeDbAccessor dba;
+  const auto edge_type = dba.EdgeType("indexed");
+  const auto property = PROPERTY_PAIR(dba, "prop");
+  dba.SetIndexCount(edge_type, property.second, 1);
+
+  // Test MATCH (a)-[r:indexed]->(b) WHERE r.prop = b.prop AND r.prop < 3 RETURN r;
+  auto *query = QUERY(SINGLE_QUERY(
+      MATCH(PATTERN(NODE("a"), EDGE("r", memgraph::query::EdgeAtom::Direction::OUT, {"indexed"}), NODE("b"))),
+      WHERE(AND(EQ(PROPERTY_LOOKUP(dba, "r", property), PROPERTY_LOOKUP(dba, "b", property)),
+                LESS(PROPERTY_LOOKUP(dba, "r", property), LITERAL(3)))),
+      RETURN("r")));
+  auto symbol_table = memgraph::query::MakeSymbolTable(query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
+  CheckPlan(planner.plan(),
+            symbol_table,
+            ExpectScanAllByEdgeTypeProperty(
+                edge_type,
+                property,
+                ExpressionRange::Range(std::nullopt, Bound{LITERAL(3), memgraph::utils::BoundType::EXCLUSIVE})),
+            ExpectPrefetchProperties({{"r", 1}, {"b", 1}}),
+            ExpectFilter(),
+            ExpectProduce());
+}
+
+TEST_F(TestPlanner, EdgeSeekOnSymbolOfEarlierClause) {
+  FakeDbAccessor dba;
+  const auto edge_type = dba.EdgeType("indexed");
+  const auto property = PROPERTY_PAIR(dba, "prop");
+  dba.SetIndexCount(edge_type, property.second, 1);
+
+  // Test UNWIND [1] AS x MATCH (a)-[r:indexed]->(b) WHERE r.prop = x RETURN r;
+  auto *query = QUERY(SINGLE_QUERY(
+      UNWIND(LIST(LITERAL(1)), AS("x")),
+      MATCH(PATTERN(NODE("a"), EDGE("r", memgraph::query::EdgeAtom::Direction::OUT, {"indexed"}), NODE("b"))),
+      WHERE(EQ(PROPERTY_LOOKUP(dba, "r", property), IDENT("x"))),
+      RETURN("r")));
+  auto symbol_table = memgraph::query::MakeSymbolTable(query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
+  CheckPlan(planner.plan(),
+            symbol_table,
+            ExpectUnwind(),
+            ExpectScanAllByEdgeTypeProperty(edge_type, property),
+            ExpectProduce());
+}
+
 TEST_F(TestPlanner, MatchEdgeTypePropertyIndexPointLookup) {
   FakeDbAccessor dba;
   auto edge_type = dba.EdgeType("indexed_edgetype");
