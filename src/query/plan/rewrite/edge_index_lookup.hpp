@@ -849,9 +849,8 @@ class EdgeIndexRewriter final : public HierarchicalLogicalOperatorVisitor {
 
   storage::PropertyId GetProperty(const PropertyIx &prop) { return db_->NameToProperty(prop.name); }
 
-  // A scan bound is evaluated where the scan runs, so a filter whose value expression reads a symbol
-  // this branch does not have cannot key one. The node rewriter checks this the same way; without it
-  // the planner emits a scan it cannot execute and every candidate plan is rejected as invalid.
+  // A scan evaluates its key where it runs. A key that reads a symbol with no value there compares against Null, and
+  // the scan loses rows without an error.
   static bool AreBound(const std::unordered_set<Symbol> &bound_symbols, const auto &used_symbols) {
     return std::ranges::all_of(used_symbols, [&bound_symbols](Symbol const &s) { return bound_symbols.contains(s); });
   }
@@ -1015,21 +1014,13 @@ class EdgeIndexRewriter final : public HierarchicalLogicalOperatorVisitor {
     std::unordered_set<Symbol> bound_symbols(modified_symbols.begin(), modified_symbols.end());
     bound_symbols.insert(additional_bound_symbols_.begin(), additional_bound_symbols_.end());
     bound_symbols.insert(inherited_bound_symbols_.begin(), inherited_bound_symbols_.end());
-    // The scan writes both endpoints, so they have no value when its key is evaluated.
+    // The scan writes both endpoints after it evaluates its key. The edge symbol stays: every filter on the edge uses
+    // it, and is_symbol_in_value_ rejects a key that reads it.
     bound_symbols.erase(common.node1_symbol);
     bound_symbols.erase(common.node2_symbol);
 
-    auto are_bound = [&bound_symbols](const auto &used_symbols) {
-      for (const auto &used_symbol : used_symbols) {
-        if (!bound_symbols.contains(used_symbol)) {
-          return false;
-        }
-      }
-      return true;
-    };
-
     for (const auto &filter : filters_.IdFilters(common.edge_symbol)) {
-      if (filter.id_filter->is_symbol_in_value_ || !are_bound(filter.used_symbols)) continue;
+      if (filter.id_filter->is_symbol_in_value_ || !AreBound(bound_symbols, filter.used_symbols)) continue;
       // ScanAllByEdgeId carries no edge types, and we erase the id filter below,
       // so a typed pattern must keep its Expand instead of matching the wrong edge.
       if (!common.edge_types.empty()) continue;

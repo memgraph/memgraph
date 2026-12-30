@@ -45,18 +45,18 @@ class PlanValidator final : public HierarchicalLogicalOperatorVisitor {
     return false;
   }
 
-  bool PreVisit(ScanAllByEdgeType &op) override { return CheckEdgeIndexScan(); }
+  bool PreVisit(ScanAllByEdgeType &op) override { return RateEdgeIndexScan(); }
 
-  bool PreVisit(ScanAllByEdgeTypeProperty &op) override { return CheckEdgeIndexScan(); }
+  bool PreVisit(ScanAllByEdgeTypeProperty &op) override { return RateEdgeIndexScan(); }
 
   bool PreVisit(ScanParallelByEdge &op) override {
     validity_ = PlanValidity::INVALID;
     return false;
   }
 
-  bool PreVisit(ScanParallelByEdgeType &op) override { return CheckEdgeIndexScan(); }
+  bool PreVisit(ScanParallelByEdgeType &op) override { return RateEdgeIndexScan(); }
 
-  bool PreVisit(ScanParallelByEdgeTypeProperty &op) override { return CheckEdgeIndexScan(); }
+  bool PreVisit(ScanParallelByEdgeTypeProperty &op) override { return RateEdgeIndexScan(); }
 
   bool PreVisit(Optional &op) override {
     // create new plan validator that will go into the input branch so we don't recurse
@@ -102,7 +102,7 @@ class PlanValidator final : public HierarchicalLogicalOperatorVisitor {
   Scope scope_;
 
   // The walk goes on: an operator below can still make the plan invalid.
-  bool CheckEdgeIndexScan() {
+  bool RateEdgeIndexScan() {
     if (scope_.should_avoid_edge_index_scan_) validity_ = std::max(validity_, PlanValidity::LAST_RESORT);
     return true;
   }
