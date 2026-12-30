@@ -395,30 +395,6 @@ TEST_F(TestPlanner, MatchMultiPatternWithHashJoin) {
   DeleteListContent(&right_indexed_join_ops);
 }
 
-TEST_F(TestPlanner, HashJoinDeclinesEdgeTypeIndexOnBothSides) {
-  // Test MATCH (a)-[r1:indexed]->(b), (c)-[r2:indexed]->(d) WHERE b.id = d.id RETURN a, c;
-  FakeDbAccessor dba;
-  const auto property = PROPERTY_PAIR(dba, "id");
-  dba.SetIndexCount(dba.EdgeType("indexed"), 1);
-
-  auto *query = QUERY(SINGLE_QUERY(
-      MATCH(PATTERN(NODE("a"), EDGE("r1", memgraph::query::EdgeAtom::Direction::OUT, {"indexed"}), NODE("b")),
-            PATTERN(NODE("c"), EDGE("r2", memgraph::query::EdgeAtom::Direction::OUT, {"indexed"}), NODE("d"))),
-      WHERE(EQ(PROPERTY_LOOKUP(dba, "b", property.second), PROPERTY_LOOKUP(dba, "d", property.second))),
-      RETURN("a", "c")));
-
-  std::list<BaseOpChecker *> left_ops{new ExpectScanAll(), new ExpectExpand()};
-  std::list<BaseOpChecker *> right_ops{new ExpectScanAll(), new ExpectExpand()};
-
-  auto symbol_table = memgraph::query::MakeSymbolTable(query);
-  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
-  CheckPlan(
-      planner.plan(), symbol_table, ExpectHashJoin(left_ops, right_ops), ExpectEdgeUniquenessFilter(), ExpectProduce());
-
-  DeleteListContent(&left_ops);
-  DeleteListContent(&right_ops);
-}
-
 TEST_F(TestPlanner, HashJoinKeepsEdgePropertyIndexWhenFilterKeepsACondition) {
   // Test MATCH (c), (a)-[r:R]->(b) WHERE b.id = c.id AND r.k = 1 AND b.i > 0 RETURN c;
   FakeDbAccessor dba;

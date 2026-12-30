@@ -76,7 +76,7 @@ Feature: Edge Indices Usage
             | l     |
             | ['C'] |
 
-    Scenario: An edge-type index is not used for an edge directly under a hash join
+    Scenario: An edge-type index exists for an edge directly under a hash join
         Given an empty graph
         And with new edge type index :R
         And having executed
@@ -108,7 +108,7 @@ Feature: Edge Indices Usage
             | result |
             | 1      |
 
-    Scenario: An edge property index is not used under a hash join when its key reads the edge's own end node
+    Scenario: An edge property filter under a hash join reads the edge's own end node
         Given an empty graph
         And with new edge type index :R(k)
         And having executed
@@ -140,7 +140,7 @@ Feature: Edge Indices Usage
             | result |
             | 2      |
 
-    Scenario: An edge property index is not used below two nested hash joins and a cartesian product
+    Scenario: An edge property index matches a filter below two nested hash joins and a cartesian product
         Given an empty graph
         And with new edge type index :R(k)
         And having executed
@@ -158,7 +158,7 @@ Feature: Edge Indices Usage
             | result |
             | 1      |
 
-    Scenario: An edge property index is not used when it empties the filter between two nested hash joins
+    Scenario: An edge property index matches the only filter between two nested hash joins
         Given an empty graph
         And with new edge type index :R(k)
         And having executed
@@ -177,7 +177,7 @@ Feature: Edge Indices Usage
             | 5 | 1      |
             | 9 | 0      |
 
-    Scenario: An edge lookup by id is not used directly under a hash join
+    Scenario: An edge directly under a hash join is filtered by id
         Given an empty graph
         And having executed
             """
