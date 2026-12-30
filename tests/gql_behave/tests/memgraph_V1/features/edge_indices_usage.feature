@@ -192,3 +192,64 @@ Feature: Edge Indices Usage
         Then the result should be:
             | result |
             | 1      |
+
+    Scenario Outline: An edge index in an OPTIONAL MATCH whose filter reads an outer name
+        Given an empty graph
+        And with new edge type index <index>
+        And having executed
+            """
+            CREATE (:A {v: 1})-[:R {k: 1}]->(:B {v: 1}), (:A {v: 2})-[:R {k: 2}]->(:B {v: 5}), (:N {v: 2}), (:N {v: 9})
+            """
+        When executing query:
+            """
+            MATCH (n:N) OPTIONAL MATCH (a)-[r:R]->(b) WHERE r.k = n.v RETURN n.v, b.v
+            """
+        Then the result should be:
+            | n.v | b.v  |
+            | 2   | 5    |
+            | 9   | null |
+
+        Examples:
+            | index |
+            | :R    |
+            | :R(k) |
+
+    Scenario: An edge index in an OPTIONAL MATCH whose filter reads an outer name and the edge's own end node
+        Given an empty graph
+        And with new edge type index :R(k)
+        And having executed
+            """
+            CREATE (:A {v: 1})-[:R {k: 1}]->(:B {v: 1}), (:A {v: 2})-[:R {k: 2}]->(:B {v: 5}), (:N {v: 1}), (:N {v: 9})
+            """
+        When executing query:
+            """
+            MATCH (n:N) OPTIONAL MATCH (a)-[r:R]->(b) WHERE r.k = b.v AND r.k >= n.v RETURN n.v, b.v
+            """
+        Then the result should be:
+            | n.v | b.v  |
+            | 1   | 1    |
+            | 9   | null |
+
+    Scenario: An OPTIONAL MATCH expands from a bound node although a later hop has an edge index
+        Given an empty graph
+        And with new edge type index :S
+        And having executed
+            """
+            UNWIND range(1, 20) AS i CREATE (:A) WITH count(*) AS n CREATE ()-[:S]->()
+            """
+        When executing query:
+            """
+            EXPLAIN MATCH (a:A) OPTIONAL MATCH (a)-[r:R]->(b)-[s:S]->(c) RETURN c
+            """
+        Then the result should be, in order:
+            | QUERY PLAN                          |
+            | ' * Produce {c}'                    |
+            | ' * Optional'                       |
+            | ' \|\ '                            |
+            | ' \| * EdgeUniquenessFilter {r : s}' |
+            | ' \| * Expand (b)-[s:S]->(c)'       |
+            | ' \| * Expand (a)-[r:R]->(b)'       |
+            | ' \| * Once'                        |
+            | ' * Filter (a :A)'                  |
+            | ' * ScanAll (a)'                    |
+            | ' * Once'                           |
