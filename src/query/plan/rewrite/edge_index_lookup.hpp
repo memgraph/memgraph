@@ -1198,6 +1198,16 @@ class EdgeIndexRewriter final : public HierarchicalLogicalOperatorVisitor {
     return indexed_scan;
   }
 
+  // TODO: Handle a HashJoin parent here, then delete TryGenScanByEdgeIndex. A HashJoin has two inputs, so this function
+  // must know which side it replaces.
+  // Fix two other defects first. In both, the index scan searches for a value that does not exist yet, so it finds no
+  // edge and the query silently loses rows. Examples with an index on :R(k):
+  //  - The search value is a property of the edge's own end node, which is unknown until the scan finds the edge:
+  //      MATCH (c:C), (a)-[r:R]->(b) WHERE a.v = c.v AND r.k = b.v RETURN r
+  //  - The search value comes from a WHERE after a SET. The scan runs before the SET, so no edge has the value yet, and
+  //    the SET writes nothing:
+  //      MATCH (c:C), (a)-[r:R]->(b) WHERE a.v = c.v SET r.k = 7 WITH * WHERE r.k = 7 RETURN r
+  // Both queries are right today only because TryGenScanByEdgeIndex does not use the index under the HashJoin.
   void SetOnParent(const std::shared_ptr<LogicalOperator> &input) {
     MG_ASSERT(input);
     if (prev_ops_.empty()) {
