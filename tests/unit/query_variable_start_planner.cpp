@@ -84,7 +84,7 @@ void CheckPlansProduce(size_t expected_plan_count, memgraph::query::CypherQuery 
   auto plans = MakeLogicalPlanForSingleQuery<VariableStartPlanner>(query_parts, &planning_context);
   EXPECT_EQ(std::distance(plans.begin(), plans.end()), expected_plan_count);
   for (const auto &plan : plans) {
-    if (!memgraph::query::plan::ValidatePlan(*plan, symbol_table)) {
+    if (memgraph::query::plan::ValidatePlan(*plan, symbol_table) != memgraph::query::plan::PlanValidity::VALID) {
       continue;
     }
     auto *produce = dynamic_cast<Produce *>(plan.get());
