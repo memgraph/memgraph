@@ -1189,6 +1189,8 @@ class EdgeIndexRewriter final : public HierarchicalLogicalOperatorVisitor {
     for (const auto &[parent, child] : std::views::pairwise(prev_ops_)) {
       if (!is_hash_join(parent) || child->GetTypeInfo() != Filter::kType) continue;
       auto *condition = static_cast<const Filter *>(child)->expression_;
+      // Workaround, only to avoid a crash: PostVisit(Filter) would remove this Filter, because no condition is left,
+      // and SetOnParent cannot put the scan under the HashJoin. The TODO at SetOnParent describes the real fix.
       if (!RemoveExpressions(condition, filter_exprs_for_removal_, ast_storage_).trimmed_expression) {
         filters_ = std::move(filters_before);
         filter_exprs_for_removal_ = std::move(removals_before);
