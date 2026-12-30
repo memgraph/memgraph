@@ -9,6 +9,11 @@
 // by the Apache License, Version 2.0, included in the file
 // licenses/APL.txt.
 
+#include <algorithm>
+#include <vector>
+
+#include <boost/unordered/unordered_flat_set.hpp>
+
 #include "query/frontend/ast/ast.hpp"
 #include "query/frontend/ast/ast_visitor.hpp"
 #include "query/frontend/ast/query/auth_query.hpp"
@@ -270,9 +275,10 @@ class PrivilegeExtractor : public QueryVisitor<void>, public HierarchicalTreeVis
     AddPrivilege(AuthQuery::Privilege::PROFILE_RESTRICTION);
   }
 
-  bool PreVisit(Create & /*unused*/) override {
+  bool PreVisit(Create &create) override {
     AddPrivilege(AuthQuery::Privilege::CREATE);
-    return false;
+    exempt_.insert(create.patterns_.begin(), create.patterns_.end());
+    return true;
   }
 
   bool PreVisit(CallProcedure &procedure) override {
@@ -280,47 +286,51 @@ class PrivilegeExtractor : public QueryVisitor<void>, public HierarchicalTreeVis
     if (maybe_proc && maybe_proc->second->info.required_privilege) {
       AddPrivilege(*maybe_proc->second->info.required_privilege);
     }
-    return false;
+    return true;
   }
 
   bool PreVisit(Delete & /*unused*/) override {
     AddPrivilege(AuthQuery::Privilege::DELETE);
-    return false;
+    return true;
   }
 
-  bool PreVisit(Match & /*unused*/) override {
-    AddPrivilege(AuthQuery::Privilege::MATCH);
-    return false;
-  }
-
-  bool PreVisit(Merge & /*unused*/) override {
+  bool PreVisit(Merge &merge) override {
     AddPrivilege(AuthQuery::Privilege::MERGE);
-    return false;
+    exempt_.insert(merge.pattern_);
+    exempt_.insert(merge.on_match_.begin(), merge.on_match_.end());
+    exempt_.insert(merge.on_create_.begin(), merge.on_create_.end());
+    return true;
   }
 
-  bool PreVisit(SetProperty & /*unused*/) override {
-    AddPrivilege(AuthQuery::Privilege::SET);
-    return false;
+  bool PreVisit(SetProperty &set_item) override {
+    AddPrivilegeUnlessExempt(set_item, AuthQuery::Privilege::SET);
+    return true;
   }
 
-  bool PreVisit(SetProperties & /*unused*/) override {
-    AddPrivilege(AuthQuery::Privilege::SET);
-    return false;
+  bool PreVisit(SetProperties &set_item) override {
+    AddPrivilegeUnlessExempt(set_item, AuthQuery::Privilege::SET);
+    return true;
   }
 
-  bool PreVisit(SetLabels & /*unused*/) override {
-    AddPrivilege(AuthQuery::Privilege::SET);
-    return false;
+  bool PreVisit(SetLabels &set_item) override {
+    AddPrivilegeUnlessExempt(set_item, AuthQuery::Privilege::SET);
+    return true;
   }
 
   bool PreVisit(RemoveProperty & /*unused*/) override {
     AddPrivilege(AuthQuery::Privilege::REMOVE);
-    return false;
+    return true;
   }
 
   bool PreVisit(RemoveLabels & /*unused*/) override {
     AddPrivilege(AuthQuery::Privilege::REMOVE);
-    return false;
+    return true;
+  }
+
+  // A pattern reads the graph, unless it is the one that a CREATE or a MERGE writes.
+  bool PreVisit(Pattern &pattern) override {
+    AddPrivilegeUnlessExempt(pattern, AuthQuery::Privilege::MATCH);
+    return true;
   }
 
   bool PreVisit(LoadCsv & /*unused*/) override {
@@ -353,7 +363,14 @@ class PrivilegeExtractor : public QueryVisitor<void>, public HierarchicalTreeVis
     }
   }
 
+  void AddPrivilegeUnlessExempt(const Tree &node, AuthQuery::Privilege privilege) {
+    if (!exempt_.contains(&node)) AddPrivilege(privilege);
+  }
+
   std::vector<AuthQuery::Privilege> privileges_;
+  // The parts of a CREATE or a MERGE that need only that clause's privilege: its own patterns and ON CREATE/ON MATCH
+  // items. An expression inside them is not exempt, so a comprehension in a property map still needs MATCH.
+  boost::unordered_flat_set<const Tree *> exempt_;
 };
 
 std::vector<AuthQuery::Privilege> GetRequiredPrivileges(Query *query) {
