@@ -336,9 +336,8 @@ def test_cross_type_range_on_edge_index_returns_nothing(memgraph):
 
 
 def test_correlated_edge_predicate_still_answers_with_an_edge_index(memgraph):
-    # A correlated string predicate on an edge is not plannable as an edge-index seek: the source node
-    # gets absorbed into the scan that its own seek key then reads, and inside OPTIONAL the plan is
-    # refused. Both must fall back to an expansion rather than lose rows or fail to plan.
+    # An edge index must not change the rows of a correlated string predicate: neither when the edge scan
+    # itself writes the node that the predicate reads, nor inside an OPTIONAL MATCH.
     memgraph.execute("CREATE (:LC {r: 'aa'})-[:EC {w: 'aax'}]->(:MC);")
     memgraph.execute("CREATE (:LC {r: 'bb'})-[:EC {w: 'bby'}]->(:MC);")
     memgraph.execute("CREATE (:DC {s: 'aa'});")
