@@ -395,6 +395,34 @@ TEST_F(TestPlanner, MatchMultiPatternWithHashJoin) {
   DeleteListContent(&right_indexed_join_ops);
 }
 
+TEST_F(TestPlanner, HashJoinKeepsEdgePropertyIndexWhenFilterKeepsACondition) {
+  // Test MATCH (c), (a)-[r:R]->(b) WHERE b.id = c.id AND r.k = 1 AND b.i > 0 RETURN c;
+  FakeDbAccessor dba;
+  const auto id = PROPERTY_PAIR(dba, "id");
+  const auto k = PROPERTY_PAIR(dba, "k");
+  const auto i = PROPERTY_PAIR(dba, "i");
+  const auto edge_type = dba.EdgeType("R");
+  dba.SetIndexCount(edge_type, k.second, 1);
+
+  auto *query = QUERY(
+      SINGLE_QUERY(MATCH(PATTERN(NODE("c")),
+                         PATTERN(NODE("a"), EDGE("r", memgraph::query::EdgeAtom::Direction::OUT, {"R"}), NODE("b"))),
+                   WHERE(AND(AND(EQ(PROPERTY_LOOKUP(dba, "b", id.second), PROPERTY_LOOKUP(dba, "c", id.second)),
+                                 EQ(PROPERTY_LOOKUP(dba, "r", k.second), LITERAL(1))),
+                             GREATER(PROPERTY_LOOKUP(dba, "b", i.second), LITERAL(0)))),
+                   RETURN("c")));
+
+  std::list<BaseOpChecker *> left_ops{new ExpectScanAll()};
+  std::list<BaseOpChecker *> right_ops{new ExpectScanAllByEdgeTypeProperty(edge_type, k), new ExpectFilter()};
+
+  auto symbol_table = memgraph::query::MakeSymbolTable(query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
+  CheckPlan(planner.plan(), symbol_table, ExpectHashJoin(left_ops, right_ops), ExpectProduce());
+
+  DeleteListContent(&left_ops);
+  DeleteListContent(&right_ops);
+}
+
 TEST_F(TestPlanner, MatchMultiPatternWithAsymmetricHashJoin) {
   // Test MATCH (a:label)-[r1]->(b), (c:label)-[r2]->(d) WHERE c.id = a.id2 return a, b, c, d;
   FakeDbAccessor dba;

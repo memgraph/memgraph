@@ -75,3 +75,120 @@ Feature: Edge Indices Usage
         Then the result should be:
             | l     |
             | ['C'] |
+
+    Scenario: An edge-type index exists for an edge directly under a hash join
+        Given an empty graph
+        And with new edge type index :R
+        And having executed
+            """
+            CREATE (:A {v: 1})-[:R {k: 1}]->(:B {v: 1}), (:A {v: 2})-[:R {k: 5}]->(:B {v: 5}), (:A {v: 9})-[:R {k: 9}]->(:B {v: 9}),
+                   (:C {v: 1}), (:C {v: 2}), (:C {v: 9})
+            """
+        When executing query:
+            """
+            MATCH (c:C), (a)-[r:R]->(b) WHERE b.v = c.v RETURN count(*) AS result
+            """
+        Then the result should be:
+            | result |
+            | 2      |
+
+    Scenario: An edge property index matches the only filter under a hash join
+        Given an empty graph
+        And with new edge type index :R(k)
+        And having executed
+            """
+            CREATE (:A {v: 1})-[:R {k: 1}]->(:B {v: 1}), (:A {v: 2})-[:R {k: 5}]->(:B {v: 5}), (:A {v: 9})-[:R {k: 9}]->(:B {v: 9}),
+                   (:C {v: 1}), (:C {v: 2}), (:C {v: 9})
+            """
+        When executing query:
+            """
+            MATCH (c:C), (a)-[r:R]->(b) WHERE b.v = c.v AND r.k = 1 RETURN count(*) AS result
+            """
+        Then the result should be:
+            | result |
+            | 1      |
+
+    Scenario: An edge property filter under a hash join reads the edge's own end node
+        Given an empty graph
+        And with new edge type index :R(k)
+        And having executed
+            """
+            CREATE (:A {v: 1})-[:R {k: 1}]->(:B {v: 1}), (:A {v: 2})-[:R {k: 5}]->(:B {v: 6}), (:A {v: 9})-[:R {k: 9}]->(:B {v: 9}),
+                   (:C {v: 1}), (:C {v: 2}), (:C {v: 9})
+            """
+        When executing query:
+            """
+            MATCH (c:C), (a)-[r:R]->(b) WHERE a.v = c.v AND r.k = b.v RETURN count(*) AS result
+            """
+        Then the result should be:
+            | result |
+            | 2      |
+
+    Scenario: An edge-type index exists for an edge directly under a hash join in EXISTS
+        Given an empty graph
+        And with new edge type index :R
+        And having executed
+            """
+            CREATE (:A {v: 1})-[:R {k: 1}]->(:B {v: 1}), (:A {v: 2})-[:R {k: 5}]->(:B {v: 5}), (:A {v: 9})-[:R {k: 9}]->(:B {v: 9}),
+                   (:C {v: 1}), (:C {v: 2}), (:C {v: 9})
+            """
+        When executing query:
+            """
+            MATCH (q:C) WHERE EXISTS { MATCH (c:C), (a)-[r:R]->(b) WHERE b.v = c.v AND a.v = q.v } RETURN count(q) AS result
+            """
+        Then the result should be:
+            | result |
+            | 2      |
+
+    Scenario: An edge property index matches a filter below two nested hash joins and a cartesian product
+        Given an empty graph
+        And with new edge type index :R(k)
+        And having executed
+            """
+            CREATE ({v: 1})-[:R {k: 1}]->({v: 1}), ({v: 2})-[:R {k: 5}]->({v: 5}),
+                   (:X {v: 3}), (:C {v: 1}), (:C {v: 5}), (:D {v: 1}), (:D {v: 5})
+            """
+        When executing query:
+            """
+            MATCH (x:X), (a)-[r:R]->(b), (c:C), (d:D)
+            WHERE r.k > x.v AND b.v = c.v AND a.v + c.v > 0 AND c.v = d.v
+            RETURN count(*) AS result
+            """
+        Then the result should be:
+            | result |
+            | 1      |
+
+    Scenario: An edge property index matches the only filter between two nested hash joins
+        Given an empty graph
+        And with new edge type index :R(k)
+        And having executed
+            """
+            CREATE ({v: 1})-[:R {k: 1}]->({v: 1}), ({v: 2})-[:R {k: 5}]->({v: 5}), ({v: 9})-[:R {k: 9}]->({v: 9}),
+                   (:C {v: 1}), (:C {v: 5}), (:C {v: 9}), (:D {v: 1}), (:D {v: 5}), (:Q {v: 1}), (:Q {v: 5}), (:Q {v: 9})
+            """
+        When executing query:
+            """
+            MATCH (q:Q)
+            RETURN q.v AS v, COUNT { MATCH (c:C), (a)-[r:R]->(b), (d:D) WHERE b.v = c.v AND r.k = q.v AND b.v > 0 AND d.v = c.v } AS result
+            """
+        Then the result should be:
+            | v | result |
+            | 1 | 1      |
+            | 5 | 1      |
+            | 9 | 0      |
+
+    Scenario: An edge directly under a hash join is filtered by id
+        Given an empty graph
+        And having executed
+            """
+            CREATE ({v: 1})-[:R]->({v: 1}), ({v: 2})-[:R]->({v: 1}), (:C {v: 1})
+            """
+        When executing query:
+            """
+            MATCH ()-[e]->({v: 1}) WITH min(id(e)) AS i
+            MATCH (c:C), (a)-[r]->(b) WHERE b.v = c.v AND id(r) = i
+            RETURN count(*) AS result
+            """
+        Then the result should be:
+            | result |
+            | 1      |

@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <unordered_set>
 #include <vector>
 
@@ -171,7 +172,7 @@ class EdgeIndexRewriter final : public HierarchicalLogicalOperatorVisitor {
                             .node2_symbol = op.common_.node_symbol,
                             .direction = op.common_.direction,
                             .edge_types = op.common_.edge_types};
-    auto indexed_scan = GenScanByEdgeIndex(op, common);
+    auto indexed_scan = TryGenScanByEdgeIndex(op, common);
     if (indexed_scan) {
       // The indexed scan keeps the ScanAll as its (possibly indirect) input: unlink it.
       auto current = indexed_scan;
@@ -333,7 +334,7 @@ class EdgeIndexRewriter final : public HierarchicalLogicalOperatorVisitor {
 
   bool PostVisit(ScanAllByEdge &scan) override {
     prev_ops_.pop_back();
-    auto indexed_scan = GenScanByEdgeIndex(scan, scan.common_);
+    auto indexed_scan = TryGenScanByEdgeIndex(scan, scan.common_);
     if (indexed_scan) {
       TryRecordEdgeScan(indexed_scan.get());
       SetOnParent(std::move(indexed_scan));
@@ -1170,6 +1171,45 @@ class EdgeIndexRewriter final : public HierarchicalLogicalOperatorVisitor {
     return result;
   }
 
+  /// GenScanByEdgeIndex, unless the scan would replace the direct child of a HashJoin, which SetOnParent cannot do:
+  /// either `op` itself, or a Filter above it that the scan leaves without a condition.
+  template <class TOperator>
+  auto TryGenScanByEdgeIndex(const TOperator &op, const ScanByEdgeCommon &common) -> std::shared_ptr<LogicalOperator> {
+    const auto is_hash_join = [](const LogicalOperator *ancestor) {
+      return ancestor->GetTypeInfo() == HashJoin::kType;
+    };
+    if (std::ranges::none_of(prev_ops_, is_hash_join)) return GenScanByEdgeIndex(op, common);
+    if (is_hash_join(prev_ops_.back())) return nullptr;
+
+    auto filters_before = filters_;
+    auto removals_before = filter_exprs_for_removal_;
+    auto indexed_scan = GenScanByEdgeIndex(op, common);
+    if (!indexed_scan) return nullptr;
+
+    for (const auto &[parent, child] : std::views::pairwise(prev_ops_)) {
+      if (!is_hash_join(parent) || child->GetTypeInfo() != Filter::kType) continue;
+      auto *condition = static_cast<const Filter *>(child)->expression_;
+      // Workaround, only to avoid a crash: PostVisit(Filter) would remove this Filter, because no condition is left,
+      // and SetOnParent cannot put the scan under the HashJoin. The TODO at SetOnParent describes the real fix.
+      if (!RemoveExpressions(condition, filter_exprs_for_removal_, ast_storage_).trimmed_expression) {
+        filters_ = std::move(filters_before);
+        filter_exprs_for_removal_ = std::move(removals_before);
+        return nullptr;
+      }
+    }
+    return indexed_scan;
+  }
+
+  // TODO: Handle a HashJoin parent here, then delete TryGenScanByEdgeIndex. A HashJoin has two inputs, so this function
+  // must know which side it replaces.
+  // Fix two other defects first. In both, the index scan searches for a value that does not exist yet, so it finds no
+  // edge and the query silently loses rows. Examples with an index on :R(k):
+  //  - The search value is a property of the edge's own end node, which is unknown until the scan finds the edge:
+  //      MATCH (c:C), (a)-[r:R]->(b) WHERE a.v = c.v AND r.k = b.v RETURN r
+  //  - The search value comes from a WHERE after a SET. The scan runs before the SET, so no edge has the value yet, and
+  //    the SET writes nothing:
+  //      MATCH (c:C), (a)-[r:R]->(b) WHERE a.v = c.v SET r.k = 7 WITH * WHERE r.k = 7 RETURN r
+  // Both queries are right today only because TryGenScanByEdgeIndex does not use the index under the HashJoin.
   void SetOnParent(const std::shared_ptr<LogicalOperator> &input) {
     MG_ASSERT(input);
     if (prev_ops_.empty()) {
