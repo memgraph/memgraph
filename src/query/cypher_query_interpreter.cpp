@@ -225,6 +225,7 @@ ParsedQuery ParseQuery(const std::string &raw_query_string, UserParameters const
       .is_cypher_read = result.is_cypher_read,
       .using_schema_assert = result.using_schema_assert,
       .is_cacheable = is_cacheable,
+      .ast_cache_hit = cached != nullptr,
       .module_generation = module_generation,
       .user_parameters = user_parameters,
       .parameters = std::move(query_parameters),
@@ -296,6 +297,7 @@ std::shared_ptr<PlanWrapper> CypherQueryToPlan(frontend::StrippedQuery const &st
                                                PlanCacheLRU *plan_cache, DbAccessor *db_accessor,
                                                plan::v2::QueryPlannerContext &planner_context,
                                                uint64_t module_generation,
+                                               bool ast_cache_hit,
                                                const std::vector<Identifier *> &predefined_identifiers) {
   // Enforce the global memory limit during query preparation. Without this,
   // MemoryTrackerCanThrow() is false here (the per-cursor
@@ -314,7 +316,7 @@ std::shared_ptr<PlanWrapper> CypherQueryToPlan(frontend::StrippedQuery const &st
   if (use_plan_cache) {
     auto existing_plan =
         plan_cache->WithLock([&](PlanCache_t &cache) { return cache.get(stripped_query.stripped_query()); });
-    if (existing_plan) {
+    if (existing_plan && ast_cache_hit) {
       // validate the index usage
       auto &ptr = existing_plan.value();
 

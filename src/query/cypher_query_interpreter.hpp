@@ -127,6 +127,7 @@ struct ParsedQuery {
   bool is_cypher_read{false};
   bool using_schema_assert{false};
   bool is_cacheable{true};
+  bool ast_cache_hit{false};
   uint64_t module_generation{0};
   UserParameters user_parameters;
   Parameters parameters;
@@ -186,6 +187,7 @@ std::shared_ptr<PlanWrapper> CypherQueryToPlan(frontend::StrippedQuery const &st
                                                PlanCacheLRU *plan_cache, DbAccessor *db_accessor,
                                                plan::v2::QueryPlannerContext &planner_context,
                                                uint64_t module_generation,
+                                               bool ast_cache_hit,
                                                const std::vector<Identifier *> &predefined_identifiers = {});
 
 }  // namespace memgraph::query
