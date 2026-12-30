@@ -157,3 +157,38 @@ Feature: Edge Indices Usage
         Then the result should be:
             | result |
             | 1      |
+
+    Scenario: An edge property index is not used when it empties the filter between two nested hash joins
+        Given an empty graph
+        And with new edge type index :R(k)
+        And having executed
+            """
+            CREATE ({v: 1})-[:R {k: 1}]->({v: 1}), ({v: 2})-[:R {k: 5}]->({v: 5}), ({v: 9})-[:R {k: 9}]->({v: 9}),
+                   (:C {v: 1}), (:C {v: 5}), (:C {v: 9}), (:D {v: 1}), (:D {v: 5}), (:Q {v: 1}), (:Q {v: 5}), (:Q {v: 9})
+            """
+        When executing query:
+            """
+            MATCH (q:Q)
+            RETURN q.v AS v, COUNT { MATCH (c:C), (a)-[r:R]->(b), (d:D) WHERE b.v = c.v AND r.k = q.v AND b.v > 0 AND d.v = c.v } AS result
+            """
+        Then the result should be:
+            | v | result |
+            | 1 | 1      |
+            | 5 | 1      |
+            | 9 | 0      |
+
+    Scenario: An edge lookup by id is not used directly under a hash join
+        Given an empty graph
+        And having executed
+            """
+            CREATE ({v: 1})-[:R]->({v: 1}), ({v: 2})-[:R]->({v: 1}), (:C {v: 1})
+            """
+        When executing query:
+            """
+            MATCH ()-[e]->({v: 1}) WITH min(id(e)) AS i
+            MATCH (c:C), (a)-[r]->(b) WHERE b.v = c.v AND id(r) = i
+            RETURN count(*) AS result
+            """
+        Then the result should be:
+            | result |
+            | 1      |
