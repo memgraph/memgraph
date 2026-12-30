@@ -216,7 +216,10 @@ def test_user_profile_not_enforced_without_licence(test_name):
     first.close()
 
 
-def test_password_not_masked_in_log_without_licence(test_name):
+def test_password_masked_in_log_whether_or_not_licensed(test_name):
+    # The other enterprise behaviours here stop when the licence does, because each is a
+    # restriction the licence pays for. Redaction is not one: it protects whoever reads
+    # the log, so a licence lapsing must not start writing credentials to disk.
     description = instances(test_name)
     setup_licensed_cluster(description)
     main_cursor = cursor("main")
@@ -226,16 +229,18 @@ def test_password_not_masked_in_log_without_licence(test_name):
     def logged(text):
         return any(text in log.read_text() for log in log_dir.glob("main*.log"))
 
-    masked, unmasked = uuid4().hex, uuid4().hex
-    masked_user = f"masked_{uuid4().hex}"
-    execute_and_fetch_all(main_cursor, f"CREATE USER {masked_user} IDENTIFIED BY '{masked}';")
-    assert logged(f"CREATE USER {masked_user} IDENTIFIED BY '****'")
-    assert not logged(masked)
+    licensed, lapsed = uuid4().hex, uuid4().hex
+    licensed_user = f"licensed_{uuid4().hex}"
+    execute_and_fetch_all(main_cursor, f"CREATE USER {licensed_user} IDENTIFIED BY '{licensed}';")
+    assert logged(f"CREATE USER {licensed_user} IDENTIFIED BY '****'")
+    assert not logged(licensed)
 
     break_licence(main_cursor)
 
-    execute_and_fetch_all(main_cursor, f"CREATE USER unmasked IDENTIFIED BY '{unmasked}';")
-    assert logged(unmasked)
+    lapsed_user = f"lapsed_{uuid4().hex}"
+    execute_and_fetch_all(main_cursor, f"CREATE USER {lapsed_user} IDENTIFIED BY '{lapsed}';")
+    assert logged(f"CREATE USER {lapsed_user} IDENTIFIED BY '****'")
+    assert not logged(lapsed)
 
 
 def test_audit_log_stops_without_licence(test_name):

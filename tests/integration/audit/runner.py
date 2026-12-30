@@ -55,11 +55,20 @@ QUERIES = [
     ("MATCH (n {test: $test}) REMOVE n.value", {"test": 48}),
     ("MATCH (n), (m) REMOVE n.value, m.value", {}),
     ("CREATE INDEX ON :User (id)", {}),
+    # Redaction must leave a query that merely looks like a credential clause alone:
+    # "fireplace" ends in "replace". Expected back unchanged, like every other entry here.
+    ("MATCH (n) WHERE n.description = 'the old fireplace' RETURN n", {}),
 ]
 
 CREATE_DB_QUERIES = [
     ("CREATE DATABASE clean", {}),
 ]
+
+# A credential written into the query text must not reach the audit log. The query runs
+# exactly as spelled here and is expected back with the value redacted.
+PASSWORD_SECRET = "s3cr3t-must-not-be-logged"
+PASSWORD_QUERY = f"CREATE USER audited_user IDENTIFIED BY '{PASSWORD_SECRET}'"
+PASSWORD_QUERY_REDACTED = "CREATE USER audited_user IDENTIFIED BY '****'"
 
 AUTH_QUERIES = [
     ("CREATE USER admin", {}),
@@ -70,6 +79,7 @@ AUTH_QUERIES = [
     ("GRANT MULTI_DATABASE_USE TO user2", {}),
     ("GRANT DATABASE memgraph TO user1", {}),
     ("GRANT DATABASE memgraph TO user2", {}),
+    (PASSWORD_QUERY, {}),
 ]
 
 IMP_USER_QUERY = "RETURN 123"  # Used only to test if impersonation is audited correctly
@@ -176,7 +186,13 @@ def execute_test(memgraph_binary, tester_binary):
 
     # Verify the written log
     print("\033[1;36m~~ Starting log verification ~~\033[0m")
-    with open(os.path.join(storage_directory.name, "audit", "audit.log")) as f:
+    audit_log_path = os.path.join(storage_directory.name, "audit", "audit.log")
+
+    with open(audit_log_path) as f:
+        raw_log = f.read()
+    assert PASSWORD_SECRET not in raw_log, "Plaintext password reached the audit log"
+
+    with open(audit_log_path) as f:
         reader = csv.reader(
             f,
             delimiter=",",
@@ -213,6 +229,11 @@ def execute_test(memgraph_binary, tester_binary):
         all_queries += mt_queries2
         all_queries += mt_queries3
         all_queries += auth_queries
+        # Executed with the credential, expected back without it.
+        all_queries = [
+            (db, PASSWORD_QUERY_REDACTED if query == PASSWORD_QUERY else query, params)
+            for db, query, params in all_queries
+        ]
         assert queries == all_queries, f"Logged queries:\n{queries}\ndon't match executed queries:\n{all_queries}\n"
     print("\033[1;36m~~ Finished log verification ~~\033[0m\n")
 
