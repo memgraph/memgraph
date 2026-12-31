@@ -10,6 +10,10 @@ Build script for Memgraph using Conan 2 and CMake.
 
 OPTIONS:
     --build-type TYPE       Build type: Release, RelWithDebInfo, or Debug (default: Release)
+    --toolchain NAME        Bundled toolchain to build against, named by its conan
+                            profile suffix (e.g. v7, v8). Defaults to the value in
+                            environment/toolchain/default_toolchain.sh. Run without a
+                            valid NAME to list what is available.
     --target TARGET...      CMake target(s) to build (default: all targets). Accepts
                             multiple targets in one sequence, e.g.
                             --target memgraph memgraph__unit
@@ -26,6 +30,8 @@ OPTIONS:
     --split-debug           Extract debug info into sidecar .debug files (requires RelWithDebInfo/Debug)
     --fips                  Build for a FIPS 140-3 approved-mode image (maps to -DMG_FIPS=ON; omits
                             components whose crypto cannot come from the validated OpenSSL)
+    --lto                   Optimize across translation units; for packaged builds, and
+                            several times slower to build
     --mage MODE             MAGE query modules (C++, Python, Rust). MODE is one of:
                               off  = no MAGE (default)
                               on   = build MAGE together with Memgraph
@@ -40,6 +46,9 @@ OPTIONS:
     --help                  Show this help message
 
 ENVIRONMENT VARIABLES:
+    MG_TOOLCHAIN            Same as --toolchain.
+    MG_TOOLCHAIN_ROOT       Where the selected toolchain is installed. Only needed
+                            when it is not at the location its profile expects.
     VENV_DIR                Path to Python virtual environment (default: env)
     MG_PYTHON               Python interpreter to use (must be >= 3.10). By
                             default the newest suitable python3/python3.X on
@@ -87,6 +96,9 @@ EXAMPLES:
     # Build without the embedded Python interpreter
     ./build.sh --no-python
 
+    # Build against a different bundled toolchain
+    ./build.sh --toolchain v7
+
     # Configure only, don't build
     ./build.sh --config-only
 
@@ -96,6 +108,12 @@ EXAMPLES:
 EOF
     exit 0
 }
+
+# Which bundled toolchain to build against. The default lives in one place;
+# MG_TOOLCHAIN and --toolchain override it, and MG_TOOLCHAIN_ROOT overrides
+# the install path the selected profile would otherwise pick.
+source "$(dirname "${BASH_SOURCE[0]}")/environment/toolchain/default_toolchain.sh"
+MG_TOOLCHAIN="${MG_TOOLCHAIN:-$MG_TOOLCHAIN_DEFAULT}"
 
 # Default values
 BUILD_TYPE="Release"
@@ -114,6 +132,7 @@ LINK_JOBS=""
 JOB_MEMORY_CAP=on
 SPLIT_DEBUG=off
 FIPS=off
+LTO=off
 PROFILING=""
 MAGE=off
 CUGRAPH=off
@@ -123,6 +142,10 @@ while [[ $# -gt 0 ]]; do
     case $1 in
         --build-type)
             BUILD_TYPE="$2"
+            shift 2
+            ;;
+        --toolchain)
+            MG_TOOLCHAIN="$2"
             shift 2
             ;;
         --target)
@@ -190,6 +213,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --fips)
             FIPS=on
+            shift
+            ;;
+        --lto)
+            LTO=on
             shift
             ;;
         --mage)
@@ -266,6 +293,10 @@ if [[ ! "$CMAKE_ARGS" =~ MG_PYTHON_SUPPORT ]]; then
     else
         CMAKE_ARGS="$CMAKE_ARGS -DMG_PYTHON_SUPPORT=ON"
     fi
+fi
+
+if [[ "$LTO" == "on" ]]; then
+    CMAKE_ARGS="$CMAKE_ARGS -DMG_ENABLE_LTO=ON"
 fi
 
 if [[ "$MAGE" != "off" && "$MAGE" != "on" && "$MAGE" != "only" ]]; then
@@ -346,24 +377,64 @@ case "$DISTRO" in
         BUILD_PROFILE="memgraph_freebsd_build"
         ;;
     *)
-        HOST_PROFILES=("-pr:h" "memgraph_toolchain_v8")
+        # Resolve the toolchain profile, failing here rather than inside conan where a
+        # missing profile reports only the generated name.
+        TOOLCHAIN_PROFILE="memgraph_toolchain_$MG_TOOLCHAIN"
+        if [[ ! -f "conan_config/profiles/$TOOLCHAIN_PROFILE" ]]; then
+            echo "Error: unknown toolchain '$MG_TOOLCHAIN' (no conan_config/profiles/$TOOLCHAIN_PROFILE)" >&2
+            echo "Available:" >&2
+            for p in conan_config/profiles/memgraph_toolchain_*; do
+                echo "    ${p##*/memgraph_toolchain_}" >&2
+            done
+            exit 1
+        fi
+
+        # Each toolchain profile knows where its own toolchain is installed, so the
+        # root is only exported when the caller is overriding that.
+        if [[ -n "${MG_TOOLCHAIN_ROOT:-}" ]]; then
+            export MG_TOOLCHAIN_ROOT
+            echo "Toolchain: $MG_TOOLCHAIN (root $MG_TOOLCHAIN_ROOT)"
+        else
+            echo "Toolchain: $MG_TOOLCHAIN"
+        fi
+
+        HOST_PROFILES=("-pr:h" "$TOOLCHAIN_PROFILE")
         BUILD_PROFILE="memgraph_build_profile"
+
+        # The profile states the floors the toolchain targets, and they are part of
+        # every dependency's package id. A toolchain built for different floors than
+        # its profile claims would produce binaries filed under the wrong id and reused
+        # for builds they do not suit, so check the two agree where the toolchain says.
+        # Toolchains predating floors.env do not report, and are not checked.
+        _tc_root="${MG_TOOLCHAIN_ROOT:-/opt/toolchain-$MG_TOOLCHAIN}"
+        if [[ -f "$_tc_root/floors.env" ]]; then
+            # shellcheck disable=SC1091
+            source "$_tc_root/floors.env"
+            for _f in glibc kernel; do
+                _declared=$(sed -n "s/^os\.$_f=//p" "conan_config/profiles/$TOOLCHAIN_PROFILE")
+                _var="MG_TOOLCHAIN_$(echo "$_f" | tr '[:lower:]' '[:upper:]')_FLOOR"
+                _actual="${!_var}"
+                if [[ -n "$_declared" && "$_declared" != "$_actual" ]]; then
+                    echo "Error: $TOOLCHAIN_PROFILE says os.$_f=$_declared, but the toolchain at" >&2
+                    echo "       $_tc_root was built for $_actual." >&2
+                    echo "       Dependencies would be cached under a floor they were not built for." >&2
+                    exit 1
+                fi
+            done
+        fi
         ;;
 esac
 
+# Initialize arrays for arguments
 CONAN_COMMON_ARGS=(
   -pr:b "$BUILD_PROFILE"
   -s build_type="$BUILD_TYPE"
   -s os.distro="$DISTRO"
 )
 
-# Every conan invocation runs through this, so the toolchain root is named once and
-# only where there is a bundled toolchain to point at. Whether one is used at all is
-# the profile's to say, and conan carries that into the CMake preset it generates.
-CONAN_ENV=(env)
-if [[ "$BUNDLED_TOOLCHAIN" = true ]]; then
-    CONAN_ENV+=("MG_TOOLCHAIN_ROOT=/opt/toolchain-v8")
-else
+# No toolchain root is passed to conan: each profile knows its own, and an override
+# was exported above. Whether a bundled toolchain is used at all is the profile's to say.
+if [[ "$BUNDLED_TOOLCHAIN" != true ]]; then
     # Tools taken from the platform appear as references the Linux lockfile does not
     # carry, so the lock can constrain what it knows and no more.
     CONAN_COMMON_ARGS+=("--lockfile-partial")
@@ -483,7 +554,7 @@ fi
 # generate dependency graph and exit early
 if [[ "$graph_info" = true ]]; then
     echo "Generating dependency graph -> graph.html"
-    "${CONAN_ENV[@]}" conan graph info . \
+    conan graph info . \
       "${HOST_PROFILES[@]}" "${CONAN_COMMON_ARGS[@]}" \
       --format=html > graph.html
     echo "Open graph.html in a browser to view the dependency graph"
@@ -495,7 +566,7 @@ if [[ "$update_lockfile" = true ]]; then
     echo "Updating conan.lock"
     # Resolve recipe revisions from remotes (including local-recipes-index),
     # not from any stale local cache export, so lockfiles stay portable.
-    "${CONAN_ENV[@]}" conan lock create . \
+    conan lock create . \
       "${HOST_PROFILES[@]}" "${CONAN_COMMON_ARGS[@]}" \
       --update \
       --lockfile="" \
@@ -503,7 +574,7 @@ if [[ "$update_lockfile" = true ]]; then
 fi
 
 # install conan dependencies
-"${CONAN_ENV[@]}" conan install . --build=missing \
+conan install . --build=missing \
   "${HOST_PROFILES[@]}" "${CONAN_COMMON_ARGS[@]}"
 
 source build/generators/conanbuild.sh
