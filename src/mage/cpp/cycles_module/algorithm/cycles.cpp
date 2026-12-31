@@ -11,6 +11,8 @@
 
 #include <unordered_set>
 
+#include <map>
+
 #include <mg_exceptions.hpp>
 #include <mg_graph.hpp>
 

@@ -87,9 +87,12 @@ include(ExternalProject)
 include(cugraph)
 
 # gtest shim: module CMakeLists link `mage_gtest`; the actual gtest comes
-# from the root's Conan test requirements.
+# from the root's Conan test requirements. gtest_main supplies the entry point,
+# so a test only writes one to do something before the tests run; a test that
+# defines its own keeps it, because the library's is only pulled in when
+# nothing else has defined it.
 add_library(mage_gtest INTERFACE)
-target_link_libraries(mage_gtest INTERFACE GTest::gtest)
+target_link_libraries(mage_gtest INTERFACE GTest::gtest GTest::gtest_main)
 
 # mg_utility: memgraph's public query-module headers (mgp.hpp,
 # mg_procedure.h) plus the MAGE helper headers (mg_utils.hpp, ...).
@@ -126,6 +129,7 @@ function(mage_add_query_module target_name version src)
 endfunction()
 
 # Available query modules.
+add_subdirectory(graph_view_test)
 add_subdirectory(betweenness_centrality_module)
 add_subdirectory(biconnected_components_module)
 add_subdirectory(bipartite_matching_module)
