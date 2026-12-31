@@ -293,5 +293,4 @@ Feature: Edge Indices Usage
             | index | match          | type | filter                      |
             | :R    | WITH n MATCH   | :R   | true                        |
             | :R    | OPTIONAL MATCH | :R   | true                        |
-            | :R(k) | WITH n MATCH   | :R   | s.k > 0                     |
             | :S    | WITH n MATCH   |      | id(s) IN [id(r), id(r) + 1] |

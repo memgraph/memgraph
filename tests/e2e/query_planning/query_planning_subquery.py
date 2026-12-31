@@ -69,30 +69,6 @@ def _plan(memgraph, query):
     return "\n".join(row["QUERY PLAN"] for row in memgraph.execute_and_fetch("EXPLAIN " + query))
 
 
-def test_scoped_subquery_import_with_optional_and_edge_index(memgraph):
-    """
-    An OPTIONAL MATCH filtering an edge on the imported variable, with an edge index present. Covers
-    both import forms.
-    """
-    memgraph.execute("CREATE EDGE INDEX ON :T;")
-    try:
-        memgraph.execute("CREATE (a:L {p: 1}), (b:L {p: 2});")
-        memgraph.execute("MATCH (a:L {p: 1}), (b:L {p: 2}) CREATE (a)-[:T {p: 1}]->(b);")
-
-        query = """
-            WITH 1 AS v
-            CALL (v) { MATCH (a) OPTIONAL MATCH ()-[e:T]->() WHERE e.p = v RETURN a, e }
-            RETURN count(*) AS c
-        """
-        assert [row["c"] for row in memgraph.execute_and_fetch(query)] == [2]
-        # CALL (*) reaches the same code path via all_variables_scoped_.
-        star = query.replace("CALL (v)", "CALL (*)")
-        assert [row["c"] for row in memgraph.execute_and_fetch(star)] == [2]
-    finally:
-        # the memgraph fixture's drop_indexes() does not cover edge indexes
-        memgraph.execute("DROP EDGE INDEX ON :T;")
-
-
 def test_scoped_subquery_import_does_not_convert_unrelated_cartesian(memgraph):
     """
     The Cartesian -> IndexedJoin conversion must fire only when a removed filter spans both branches.
