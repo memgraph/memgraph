@@ -12,6 +12,7 @@
 #include "query/frontend/stripped.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cstddef>
 #include <cstdint>
@@ -31,6 +32,18 @@ import memgraph.utils.fnv;
 namespace memgraph::query::frontend {
 
 using namespace lexer_constants;
+
+namespace {
+constexpr std::array<std::string_view, 6> kClauseStopKeywords{"order", "skip", "offset", "limit", "union", "query"};
+
+// Keywords followed by an operand or a name, so a clause keyword right after one may be a name.
+constexpr std::array<std::string_view, 13> kOperandExpectingKeywords{
+    "as", "and", "or", "xor", "not", "in", "is", "contains", "with", "case", "when", "then", "else"};
+
+bool IsOperandExpectingKeyword(std::string_view token) {
+  return std::ranges::any_of(kOperandExpectingKeywords, [&](auto kw) { return utils::IEquals(token, kw); });
+}
+}  // namespace
 
 StrippedQuery::StrippedQuery(std::string query) : original_(std::move(query)) {
   enum class Token {
@@ -260,11 +273,38 @@ StrippedQuery::StrippedQuery(std::string query) : original_(std::move(query)) {
       int num_open_braces = 0;
       int num_open_parantheses = 0;
       int num_open_brackets = 0;
+      // A clause keyword S ends the item only at depth 0 and not as its first token. After a SPECIAL it does so only
+      // for a closer or a leading `*`; after any other non-keyword token or a keyword outside the operand list it
+      // always does. After an operand-list keyword P, S ends the item only if P is a name: after `.`/`:`, or (P not
+      // `not`/`case`) when P is first, follows a non-closer SPECIAL, or follows another operand-list keyword (except
+      // `when` after `case`).
+      auto is_stop_keyword = [&] {
+        if (std::ranges::none_of(kClauseStopKeywords, [&](auto kw) { return utils::IEquals(jt->second, kw); })) {
+          return false;
+        }
+        if (jt == it || num_open_braces > 0 || num_open_parantheses > 0 || num_open_brackets > 0) return false;
+        const auto &[prev_kind, prev] = *last_non_space;
+        if (prev_kind == Token::SPECIAL) {
+          return prev == ")" || prev == "]" || prev == "}" || (prev == "*" && last_non_space == it);
+        }
+        if (prev_kind != Token::KEYWORD || !IsOperandExpectingKeyword(prev)) return true;
+        const bool has_before = last_non_space != it;
+        auto before = last_non_space;
+        while (before != it) {
+          --before;
+          if (before->first != Token::SPACE) break;
+        }
+        if (has_before && (before->second == "." || before->second == ":")) return true;
+        if (utils::IEquals(prev, "not") || utils::IEquals(prev, "case")) return false;
+        if (!has_before) return true;
+        if (before->first == Token::SPECIAL)
+          return before->second != ")" && before->second != "]" && before->second != "}";
+        return before->first == Token::KEYWORD && IsOperandExpectingKeyword(before->second) &&
+               !(utils::IEquals(prev, "when") && utils::IEquals(before->second, "case"));
+      };
       for (;
            jt != tokens.end() && (jt->second != "," || num_open_braces || num_open_parantheses || num_open_brackets) &&
-           !utils::IEquals(jt->second, "order") && !utils::IEquals(jt->second, "skip") &&
-           !utils::IEquals(jt->second, "limit") && !utils::IEquals(jt->second, "union") &&
-           !utils::IEquals(jt->second, "query") && jt->second != ";";
+           jt->second != ";" && !is_stop_keyword();
            ++jt) {
         if (jt->second == "(") {
           ++num_open_parantheses;
@@ -279,6 +319,8 @@ StrippedQuery::StrippedQuery(std::string query) : original_(std::move(query)) {
         } else if (jt->second == "}") {
           --num_open_brackets;
         }
+        // A closer with no matching opener belongs to an enclosing construct (e.g. a subquery body); it ends the item.
+        if (num_open_braces < 0 || num_open_parantheses < 0 || num_open_brackets < 0) break;
         has_as |= utils::IEquals(jt->second, "as");
         if (jt->first != Token::SPACE) {
           last_non_space = jt;
