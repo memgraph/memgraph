@@ -183,6 +183,22 @@ def test_fetch_results_with_result_count_on_multitenancy(connection):
     execute_and_fetch_all(cursor, f"DROP DATABASE mg2;")
 
 
+# A query that fails to prepare must not leave its interpreter behind, which would keep the database in use.
+def test_failed_query_does_not_keep_the_database_in_use(connection):
+    cursor = connection.cursor()
+
+    execute_and_fetch_all(cursor, f"CREATE DATABASE mg2;")
+    execute_and_fetch_all(cursor, f"USE DATABASE mg2;")
+
+    with pytest.raises(DatabaseError):
+        execute_and_fetch_all(
+            cursor, f"CALL execution_module.execute_fetch_results('MATCH (n RETURN n') YIELD output RETURN output;"
+        )
+
+    execute_and_fetch_all(cursor, f"USE DATABASE memgraph;")
+    execute_and_fetch_all(cursor, f"DROP DATABASE mg2;")
+
+
 # An AFTER COMMIT trigger can run a batched query of its own through a procedure, on the thread that holds the
 # database's trigger lock. That query's batches must not run the triggers inline, or they wait for that lock forever.
 def test_batched_query_from_after_commit_trigger_completes(connection):

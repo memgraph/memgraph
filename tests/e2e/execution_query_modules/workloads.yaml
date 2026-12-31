@@ -3,12 +3,35 @@ args: &args
   - "7687"
   - "--log-level=TRACE"
 
+authorization_setup_queries: &authorization_setup_queries
+  # Create a role before the first user so builtin role creation (admin/readwrite/readonly) is suppressed.
+  - "CREATE ROLE _dummy_role;"
+  - "CREATE USER admin IDENTIFIED BY 'test';"
+  - "GRANT ALL PRIVILEGES TO admin;"
+  - "GRANT DATABASE * TO admin;"
+  - "GRANT CREATE, READ, UPDATE, DELETE ON NODES CONTAINING LABELS * TO admin;"
+  - "GRANT CREATE, READ, UPDATE, DELETE ON EDGES OF TYPE * TO admin;"
+  - "CREATE USER user IDENTIFIED BY 'test';"
+  - "GRANT DATABASE * TO user;"
+  - "CREATE USER reader IDENTIFIED BY 'test';"
+  - "GRANT DATABASE * TO reader;"
+  - "GRANT MATCH TO reader;"
+  - "GRANT READ ON NODES CONTAINING LABELS * TO reader;"
+
 execution_query_modules_cluster: &execution_query_modules_cluster
   cluster:
     main:
       args: *args
       log_file: "execution-query-modules-e2e.log"
       setup_queries: []
+      validation_queries: []
+
+execution_query_modules_authorization_cluster: &execution_query_modules_authorization_cluster
+  cluster:
+    main:
+      args: *args
+      log_file: "execution-query-modules-authorization-e2e.log"
+      setup_queries: *authorization_setup_queries
       validation_queries: []
 
 
@@ -18,3 +41,9 @@ workloads:
     proc: "tests/e2e/execution_query_modules/procedures/"
     args: ["execution_query_modules/verify_behaviour.py"]
     <<: *execution_query_modules_cluster
+
+  - name: "Execution query modules authorization"
+    binary: "tests/e2e/pytest_runner.sh"
+    proc: "tests/e2e/execution_query_modules/procedures/"
+    args: ["execution_query_modules/verify_authorization.py"]
+    <<: *execution_query_modules_authorization_cluster
