@@ -46,18 +46,18 @@ class PlanValidator final : public HierarchicalLogicalOperatorVisitor {
     return false;
   }
 
-  bool PreVisit(ScanAllByEdgeType &op) override { return RateEdgeIndexScan(); }
+  bool PreVisit(ScanAllByEdgeType & /*op*/) override { return RateEdgeIndexScan(); }
 
-  bool PreVisit(ScanAllByEdgeTypeProperty &op) override { return RateEdgeIndexScan(); }
+  bool PreVisit(ScanAllByEdgeTypeProperty & /*op*/) override { return RateEdgeIndexScan(); }
 
   bool PreVisit(ScanParallelByEdge &op) override {
     validity_ = PlanValidity::INVALID;
     return false;
   }
 
-  bool PreVisit(ScanParallelByEdgeType &op) override { return RateEdgeIndexScan(); }
+  bool PreVisit(ScanParallelByEdgeType & /*op*/) override { return RateEdgeIndexScan(); }
 
-  bool PreVisit(ScanParallelByEdgeTypeProperty &op) override { return RateEdgeIndexScan(); }
+  bool PreVisit(ScanParallelByEdgeTypeProperty & /*op*/) override { return RateEdgeIndexScan(); }
 
   bool PreVisit(Optional &op) override {
     // A separate validator rates the input branch, so the flag for the optional branch does not reach it.

@@ -101,7 +101,7 @@ class PostProcessor final {
     ;
   }
 
-  PlanValidity GetPlanValidity(const std::unique_ptr<LogicalOperator> &plan, const SymbolTable &table) {
+  static PlanValidity GetPlanValidity(const std::unique_ptr<LogicalOperator> &plan, const SymbolTable &table) {
     return query::plan::ValidatePlan(*plan, table);
   }
 
