@@ -186,7 +186,6 @@ auto MakeLogicalPlan(TPlanningContext *context, TPlanPostProcess *post_process, 
         curr_validity = validity;
         curr_plan.reset();
         curr_uses_index_hint = false;
-        total_cost = std::numeric_limits<double>::max();
       }
       auto plan_cost = post_process->EstimatePlanCost(rewritten_plan, &vertex_counts, *context->symbol_table);
 

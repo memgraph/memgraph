@@ -1199,7 +1199,8 @@ class EdgeIndexRewriter final : public HierarchicalLogicalOperatorVisitor {
   // Fix another defect first: the search value of an index scan can come from a WHERE after a SET. The scan runs before
   // the SET, so no edge has the value yet, and the SET writes nothing. Example with an index on :R(k):
   //   MATCH (c:C), (a)-[r:R]->(b) WHERE a.v = c.v SET r.k = 7 WITH * WHERE r.k = 7 RETURN r
-  // This query is right today only because TryGenScanByEdgeIndex does not use the index under the HashJoin.
+  // It is right today only because TryGenScanByEdgeIndex does not use the index under the HashJoin. Without the join,
+  // MATCH (a)-[r:R]->(b) SET r.k = 7 ..., the row is already lost.
   void SetOnParent(const std::shared_ptr<LogicalOperator> &input) {
     MG_ASSERT(input);
     if (prev_ops_.empty()) {

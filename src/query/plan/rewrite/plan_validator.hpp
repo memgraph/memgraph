@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cstdint>
+
 #include "query/plan/operator.hpp"
 
 namespace memgraph::query::plan {
@@ -20,8 +21,8 @@ namespace memgraph::query::plan {
 /// Ordered from best to worst.
 enum class PlanValidity : uint8_t {
   VALID,
-  /// Scans an edge index in an OPTIONAL MATCH that depends on its input. Correct, but slow when the cost model
-  /// underestimates the expansions above the scan, so it is used only when no valid plan exists.
+  /// Scans an edge type or type+property index in an OPTIONAL MATCH that depends on its input. Used only when no
+  /// plan is valid: cost can underestimate the expansions above it. Edge id and global property scans stay VALID.
   LAST_RESORT,
   INVALID,
 };
@@ -59,8 +60,7 @@ class PlanValidator final : public HierarchicalLogicalOperatorVisitor {
   bool PreVisit(ScanParallelByEdgeTypeProperty &op) override { return RateEdgeIndexScan(); }
 
   bool PreVisit(Optional &op) override {
-    // create new plan validator that will go into the input branch so we don't recurse
-    // and invalidate the optional_expand flag early
+    // A separate validator rates the input branch, so the flag for the optional branch does not reach it.
     auto input_validator = PlanValidator{symbol_table_};
     op.input_->Accept(input_validator);
     validity_ = std::max(validity_, input_validator.validity_);
@@ -78,7 +78,6 @@ class PlanValidator final : public HierarchicalLogicalOperatorVisitor {
     }
 
     if (!intersection.empty()) {
-      // we would like to rather expand from existing than use an indexed edge scan
       scope_.should_avoid_edge_index_scan_ = true;
     }
 

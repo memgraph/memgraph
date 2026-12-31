@@ -1251,30 +1251,28 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
 
       visited_expansion_groups.insert(expansion.expansion_group_id);
 
-      const auto earlier_symbols = new_symbols;
-      new_symbols.insert(new_symbols.end(), new_expansion_group_symbols.begin(), new_expansion_group_symbols.end());
       bound_symbols.insert(new_bound_symbols.begin(), new_bound_symbols.end());
 
-      // If we just started and have no beginning operator, make the beginning operator
       if (!last_op) {
+        // If we just started and have no beginning operator, make the beginning operator
         last_op = std::move(expansion_group);
-        continue;
-      }
+      } else {
+        // if there is already a last operator, then we have 2 branches that we can merge into cartesian
+        last_op = GenerateCartesian(std::move(last_op), std::move(expansion_group), symbol_table);
 
-      // if there is already a last operator, then we have 2 branches that we can merge into cartesian
-      last_op = GenerateCartesian(std::move(last_op), std::move(expansion_group), symbol_table);
-
-      // additionally, check for Cyphermorphism of this group with every earlier one of the matching, also with a group
-      // that was expanded from an already seen symbol
-      for (const auto &new_symbol : earlier_symbols) {
-        // A variable-length relationship binds a list of relationships, and those are still
-        // relationships two patterns may not share, so both kinds of symbol are checked.
-        if (new_symbol.type() == Symbol::Type::EDGE || new_symbol.type() == Symbol::Type::EDGE_LIST) {
-          last_op = EnsureCyphermorphism(std::move(last_op), new_symbol, matching, new_bound_symbols);
+        // additionally, check for Cyphermorphism of this group with every earlier one of the matching, also with one
+        // that was expanded from an already seen symbol
+        for (const auto &earlier_symbol : new_symbols) {
+          // A variable-length relationship binds a list of relationships, and those are still
+          // relationships two patterns may not share, so both kinds of symbol are checked.
+          if (earlier_symbol.type() == Symbol::Type::EDGE || earlier_symbol.type() == Symbol::Type::EDGE_LIST) {
+            last_op = EnsureCyphermorphism(std::move(last_op), earlier_symbol, matching, new_bound_symbols);
+          }
         }
-      }
 
-      last_op = GenFilters(std::move(last_op), bound_symbols, filters, storage, symbol_table);
+        last_op = GenFilters(std::move(last_op), bound_symbols, filters, storage, symbol_table);
+      }
+      new_symbols.insert(new_symbols.end(), new_expansion_group_symbols.begin(), new_expansion_group_symbols.end());
     }
 
     if (visited_expansion_groups.size() != all_expansion_groups.size()) {
@@ -1400,7 +1398,7 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
       bound_symbols.insert(edge_symbol);
       bound_symbols.insert(node2_symbol);
 
-      // A pattern on an already bound node is expanded before this scan and can hold the same relationship.
+      // An earlier pattern of this MATCH can hold the same relationship.
       last_op = EnsureCyphermorphism(std::move(last_op), edge_symbol, matching, bound_symbols);
 
       last_op = GenFilters(std::move(last_op), bound_symbols, filters, storage, symbol_table);
