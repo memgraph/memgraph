@@ -1251,25 +1251,21 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
 
       visited_expansion_groups.insert(expansion.expansion_group_id);
 
-      bound_symbols.insert(new_bound_symbols.begin(), new_bound_symbols.end());
-
       if (!last_op) {
         // If we just started and have no beginning operator, make the beginning operator
         last_op = std::move(expansion_group);
+        bound_symbols.insert(new_bound_symbols.begin(), new_bound_symbols.end());
       } else {
         // if there is already a last operator, then we have 2 branches that we can merge into cartesian
         last_op = GenerateCartesian(std::move(last_op), std::move(expansion_group), symbol_table);
 
-        // additionally, check for Cyphermorphism of this group with every earlier one of the matching, also with one
-        // that was expanded from an already seen symbol
-        for (const auto &earlier_symbol : new_symbols) {
-          // A variable-length relationship binds a list of relationships, and those are still
-          // relationships two patterns may not share, so both kinds of symbol are checked.
-          if (earlier_symbol.type() == Symbol::Type::EDGE || earlier_symbol.type() == Symbol::Type::EDGE_LIST) {
-            last_op = EnsureCyphermorphism(std::move(last_op), earlier_symbol, matching, new_bound_symbols);
-          }
+        // additionally, check for Cyphermorphism of each new relationship with those of every earlier group:
+        // bound_symbols does not hold this group yet
+        for (const auto &symbol : new_expansion_group_symbols) {
+          last_op = EnsureCyphermorphism(std::move(last_op), symbol, matching, bound_symbols);
         }
 
+        bound_symbols.insert(new_bound_symbols.begin(), new_bound_symbols.end());
         last_op = GenFilters(std::move(last_op), bound_symbols, filters, storage, symbol_table);
       }
       new_symbols.insert(new_symbols.end(), new_expansion_group_symbols.begin(), new_expansion_group_symbols.end());

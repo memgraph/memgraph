@@ -586,7 +586,7 @@ TEST_F(TestPlanner, MatchPatternFromSeenNodeStaysUniqueAcrossCartesian) {
   auto symbol_table = memgraph::query::MakeSymbolTable(query);
   auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
 
-  // The left branch checks s against r. Above the product, one check compares t with r and one compares it with s.
+  // The left branch checks s against r. Above the product, one check compares t with both.
   std::list<BaseOpChecker *> left_cartesian_ops{new ExpectScanAll(),
                                                 new ExpectProduce(),
                                                 new ExpectExpand(),
@@ -597,7 +597,6 @@ TEST_F(TestPlanner, MatchPatternFromSeenNodeStaysUniqueAcrossCartesian) {
   CheckPlan(planner.plan(),
             symbol_table,
             ExpectCartesian(left_cartesian_ops, right_cartesian_ops),
-            ExpectEdgeUniquenessFilter(),
             ExpectEdgeUniquenessFilter(),
             ExpectProduce());
 

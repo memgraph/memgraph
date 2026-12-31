@@ -115,7 +115,7 @@ def test_scan_all_by_edge_type_property_range_cartesian_index_plan(memgraph):
 
     expected_explain = [
         " * Produce {prop1, prop2}",
-        " * EdgeUniquenessFilter {b : r}",
+        " * EdgeUniquenessFilter {r : b}",
         " * Cartesian {n, m, r : b, a, c}",
         " |\\ ",
         " | * ScanAllByEdgeTypeProperty (a)-[b:TYPE {prop}]->(c)",

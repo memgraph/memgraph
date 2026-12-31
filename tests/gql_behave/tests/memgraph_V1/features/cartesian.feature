@@ -502,3 +502,18 @@ Feature: Cartesian
             | r.k | s.k | t.k |
             | 1   | 2   | 3   |
             | 1   | 3   | 2   |
+
+    Scenario: Each relationship of a longer free pattern differs from the one of an earlier pattern
+        Given an empty graph
+        And having executed
+            """
+            CREATE (:N)-[:R {k: 1}]->(:A)-[:R {k: 2}]->(:B)-[:R {k: 3}]->(:C)
+            """
+        When executing query:
+            """
+            MATCH (a)-[r]->(b), (c)-[s]->(d)-[t]->(e) RETURN r.k, s.k, t.k
+            """
+        Then the result should be:
+            | r.k | s.k | t.k |
+            | 1   | 2   | 3   |
+            | 3   | 1   | 2   |

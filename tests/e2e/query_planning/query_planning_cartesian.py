@@ -73,7 +73,7 @@ def test_indexed_join_with_indices_split(memgraph):
         " * Expand (n4)<-[r2]-(n5)",
         " * ScanAll (n4)",
         " * Unwind",
-        " * EdgeUniquenessFilter {r1 : r0}",
+        " * EdgeUniquenessFilter {r0 : r1}",
         " * IndexedJoin",
         " |\\ ",
         " | * Filter (n3 :Label0)",
