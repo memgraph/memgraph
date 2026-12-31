@@ -178,6 +178,7 @@ MG_OPERATOR_EVALUATION(PrefetchProperties, EvaluatesNoRecord);
 template <>
 struct OperatorEvaluation<Produce> {
   static constexpr auto kEvaluatesAt = std::optional<storage::View>{storage::View::NEW};
+  static constexpr bool kKeepsTheValue = true;
   static constexpr bool kKeepsSlotsFilledBelow = false;
   static constexpr bool kKeepsSlotsAcrossACommit = false;
   static constexpr bool kCommitsPartWayThrough = false;
@@ -193,6 +194,7 @@ struct OperatorEvaluation<Produce> {
 template <>
 struct OperatorEvaluation<Filter> {
   static constexpr auto kEvaluatesAt = std::optional<storage::View>{storage::View::OLD};
+  static constexpr bool kKeepsTheValue = false;
   static constexpr bool kKeepsSlotsFilledBelow = true;
   static constexpr bool kKeepsSlotsAcrossACommit = true;
   static constexpr bool kCommitsPartWayThrough = false;
@@ -210,6 +212,7 @@ struct OperatorEvaluation<Filter> {
 template <>
 struct OperatorEvaluation<Aggregate> {
   static constexpr auto kEvaluatesAt = std::optional<storage::View>{storage::View::NEW};
+  static constexpr bool kKeepsTheValue = false;
   static constexpr bool kKeepsSlotsFilledBelow = false;
   static constexpr bool kKeepsSlotsAcrossACommit = false;
   static constexpr bool kCommitsPartWayThrough = false;
