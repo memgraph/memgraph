@@ -35,27 +35,19 @@ using namespace memgraph::rpc;
 using namespace std::literals::chrono_literals;
 
 TEST(Rpc, Call) {
-  memgraph::communication::ServerContext server_context;
-  Server server({"127.0.0.1", 0}, &server_context);
-  auto const on_exit = memgraph::utils::OnScopeExit{[&] {
-    ASSERT_TRUE(server.Shutdown());
-    server.AwaitShutdown();
-  }};
-  server.Register<Sum>([](std::optional<memgraph::rpc::FileReplicationHandler> const & /*file_replication_handler*/,
-                          uint64_t const request_version,
-                          auto *req_reader,
-                          auto *res_builder) {
+  ScopedRpcServer server{{"127.0.0.1", 0}};
+  server->Register<Sum>([](MG_RPC_HANDLER_ARGS) {
     SumReq req;
     memgraph::rpc::LoadWithUpgrade(req, request_version, req_reader);
     auto const sum = std::accumulate(req.nums_.begin(), req.nums_.end(), 0);
     SumRes const res({sum});
     memgraph::rpc::SendFinalResponse(res, request_version, res_builder);
   });
-  ASSERT_TRUE(server.Start());
+  ASSERT_TRUE(server->Start());
   std::this_thread::sleep_for(100ms);
 
   memgraph::communication::ClientContext client_context;
-  Client client(server.endpoint(), &client_context);
+  Client client(server->endpoint(), &client_context);
   auto sum = client.Call<SumV1>(10, 20);
   EXPECT_EQ(sum.sum, 30);
 }
@@ -89,12 +81,8 @@ TEST(Rpc, Abort) {
   // having reached the client: this handler is the only thing that sends.
   std::atomic<bool> response_sent{false};
 
-  memgraph::communication::ServerContext server_context;
-  Server server({"127.0.0.1", 0}, &server_context);
-  server.Register<Sum>([&](std::optional<memgraph::rpc::FileReplicationHandler> const & /*file_replication_handler*/,
-                           uint64_t const request_version,
-                           auto *req_reader,
-                           auto *res_builder) {
+  ScopedRpcServer server{{"127.0.0.1", 0}};
+  server->Register<Sum>([&](MG_RPC_HANDLER_ARGS) {
     SumReq req;
     memgraph::rpc::LoadWithUpgrade(req, request_version, req_reader);
     auto const sum = std::accumulate(req.nums_.begin(), req.nums_.end(), 0);
@@ -113,10 +101,10 @@ TEST(Rpc, Abort) {
     SumRes const res({sum});
     memgraph::rpc::SendFinalResponse(res, request_version, res_builder);
   });
-  ASSERT_TRUE(server.Start());
+  ASSERT_TRUE(server->Start());
 
   memgraph::communication::ClientContext client_context;
-  Client client(server.endpoint(), &client_context);
+  Client client(server->endpoint(), &client_context);
 
   std::thread thread([&]() {
     {
@@ -146,9 +134,6 @@ TEST(Rpc, Abort) {
 
   thread.join();
   client.Shutdown();
-
-  ASSERT_TRUE(server.Shutdown());
-  server.AwaitShutdown();
 }
 
 TEST(Rpc, ClientPool) {
@@ -176,14 +161,10 @@ TEST(Rpc, ClientPool) {
   static constexpr auto kControlWindow = 100ms;
   bool control_window_used = false;
 
-  memgraph::communication::ServerContext server_context;
   // The worker count otherwise follows the machine, and a machine with fewer cores than this could
   // not run the calls together however well the pool behaved.
-  Server server({"127.0.0.1", 0}, &server_context, kConcurrentCalls);
-  server.Register<Sum>([&](std::optional<memgraph::rpc::FileReplicationHandler> const & /*file_replication_handler*/,
-                           uint64_t const request_version,
-                           const auto &req_reader,
-                           auto *res_builder) {
+  ScopedRpcServer server{{"127.0.0.1", 0}, kConcurrentCalls};
+  server->Register<Sum>([&](MG_RPC_HANDLER_ARGS) {
     SumReq req;
     memgraph::rpc::LoadWithUpgrade(req, request_version, req_reader);
     auto const sum = std::accumulate(req.nums_.begin(), req.nums_.end(), 0);
@@ -217,7 +198,7 @@ TEST(Rpc, ClientPool) {
     memgraph::rpc::SendFinalResponse(res, request_version, res_builder);
   });
   // No wait needed here: the socket is bound and accepting from construction.
-  ASSERT_TRUE(server.Start());
+  ASSERT_TRUE(server->Start());
 
   auto peak_and_reset = [&] {
     std::lock_guard const lock(rendezvous_mutex);
@@ -225,7 +206,7 @@ TEST(Rpc, ClientPool) {
   };
 
   memgraph::communication::ClientContext client_context;
-  Client client(server.endpoint(), &client_context);
+  Client client(server->endpoint(), &client_context);
 
   auto get_sum_client = [&client, &callers_handed_over](int x, int y) {
     callers_handed_over.count_down();
@@ -250,7 +231,7 @@ TEST(Rpc, ClientPool) {
   }
 
   memgraph::communication::ClientContext pool_context;
-  ClientPool pool(server.endpoint(), &pool_context);
+  ClientPool pool(server->endpoint(), &pool_context);
 
   auto get_sum = [&pool](int x, int y) {
     auto sum = pool.Call<SumV1>(x, y);
@@ -267,69 +248,48 @@ TEST(Rpc, ClientPool) {
 
   EXPECT_EQ(peak_and_reset(), kConcurrentCalls)
       << "pooled calls did not overlap in the server; the pool serialised them";
-
-  ASSERT_TRUE(server.Shutdown());
-  server.AwaitShutdown();
 }
 
 TEST(Rpc, LargeMessage) {
-  memgraph::communication::ServerContext server_context;
-  Server server({"127.0.0.1", 0}, &server_context);
-  server.Register<Echo>([](std::optional<memgraph::rpc::FileReplicationHandler> const & /*file_replication_handler*/,
-                           uint64_t const request_version,
-                           auto *req_reader,
-                           auto *res_builder) {
+  ScopedRpcServer server{{"127.0.0.1", 0}};
+  server->Register<Echo>([](MG_RPC_HANDLER_ARGS) {
     EchoMessage req;
     memgraph::rpc::LoadWithUpgrade(req, request_version, req_reader);
     memgraph::rpc::SendFinalResponse(req, request_version, res_builder);
   });
-  ASSERT_TRUE(server.Start());
+  ASSERT_TRUE(server->Start());
   std::this_thread::sleep_for(100ms);
 
   std::string testdata(100'000, 'a');
 
   memgraph::communication::ClientContext client_context;
-  Client client(server.endpoint(), &client_context);
+  Client client(server->endpoint(), &client_context);
   auto echo = client.Call<Echo>(testdata);
   EXPECT_EQ(echo.data, testdata);
-
-  ASSERT_TRUE(server.Shutdown());
-  server.AwaitShutdown();
 }
 
 TEST(Rpc, JumboMessage) {
-  memgraph::communication::ServerContext server_context;
-  Server server({"127.0.0.1", 0}, &server_context);
-  server.Register<Echo>([](std::optional<memgraph::rpc::FileReplicationHandler> const & /*file_replication_handler*/,
-                           uint64_t const request_version,
-                           auto *req_reader,
-                           auto *res_builder) {
+  ScopedRpcServer server{{"127.0.0.1", 0}};
+  server->Register<Echo>([](MG_RPC_HANDLER_ARGS) {
     EchoMessage req;
     memgraph::rpc::LoadWithUpgrade(req, request_version, req_reader);
     memgraph::rpc::SendFinalResponse(req, request_version, res_builder);
   });
-  ASSERT_TRUE(server.Start());
+  ASSERT_TRUE(server->Start());
   std::this_thread::sleep_for(100ms);
 
   // NOLINTNEXTLINE (bugprone-string-constructor)
   std::string testdata(10'000'000, 'a');
 
   memgraph::communication::ClientContext client_context;
-  Client client(server.endpoint(), &client_context);
+  Client client(server->endpoint(), &client_context);
   auto echo = client.Call<Echo>(testdata);
   EXPECT_EQ(echo.data, testdata);
-
-  ASSERT_TRUE(server.Shutdown());
-  server.AwaitShutdown();
 }
 
 TEST(Rpc, Stream) {
-  memgraph::communication::ServerContext server_context;
-  Server server({"127.0.0.1", 0}, &server_context);
-  server.Register<Echo>([](std::optional<memgraph::rpc::FileReplicationHandler> const & /*file_replication_handler*/,
-                           uint64_t const request_version,
-                           auto *req_reader,
-                           auto *res_builder) {
+  ScopedRpcServer server{{"127.0.0.1", 0}};
+  server->Register<Echo>([](MG_RPC_HANDLER_ARGS) {
     EchoMessage req;
     memgraph::rpc::LoadWithUpgrade(req, request_version, req_reader);
     std::string payload;
@@ -337,27 +297,20 @@ TEST(Rpc, Stream) {
     EchoMessage const res(req.data + payload);
     memgraph::rpc::SendFinalResponse(res, request_version, res_builder);
   });
-  ASSERT_TRUE(server.Start());
+  ASSERT_TRUE(server->Start());
   std::this_thread::sleep_for(100ms);
 
   memgraph::communication::ClientContext client_context;
-  Client client(server.endpoint(), &client_context);
+  Client client(server->endpoint(), &client_context);
   auto stream = client.Stream<Echo>("hello");
   memgraph::slk::Save("world", stream.GetBuilder());
   auto echo = stream.SendAndWait();
   EXPECT_EQ(echo.data, "helloworld");
-
-  ASSERT_TRUE(server.Shutdown());
-  server.AwaitShutdown();
 }
 
 TEST(Rpc, StreamLarge) {
-  memgraph::communication::ServerContext server_context;
-  Server server({"127.0.0.1", 0}, &server_context);
-  server.Register<Echo>([](std::optional<memgraph::rpc::FileReplicationHandler> const & /*file_replication_handler*/,
-                           uint64_t const request_version,
-                           auto *req_reader,
-                           auto *res_builder) {
+  ScopedRpcServer server{{"127.0.0.1", 0}};
+  server->Register<Echo>([](MG_RPC_HANDLER_ARGS) {
     EchoMessage req;
     memgraph::rpc::LoadWithUpgrade(req, request_version, req_reader);
     std::string payload;
@@ -365,30 +318,23 @@ TEST(Rpc, StreamLarge) {
     EchoMessage const res(req.data + payload);
     memgraph::rpc::SendFinalResponse(res, request_version, res_builder);
   });
-  ASSERT_TRUE(server.Start());
+  ASSERT_TRUE(server->Start());
   std::this_thread::sleep_for(100ms);
 
   std::string testdata1(50'000, 'a');
   std::string testdata2(50'000, 'b');
 
   memgraph::communication::ClientContext client_context;
-  Client client(server.endpoint(), &client_context);
+  Client client(server->endpoint(), &client_context);
   auto stream = client.Stream<Echo>(testdata1);
   memgraph::slk::Save(testdata2, stream.GetBuilder());
   auto echo = stream.SendAndWait();
   EXPECT_EQ(echo.data, testdata1 + testdata2);
-
-  ASSERT_TRUE(server.Shutdown());
-  server.AwaitShutdown();
 }
 
 TEST(Rpc, StreamJumbo) {
-  memgraph::communication::ServerContext server_context;
-  Server server({"127.0.0.1", 0}, &server_context);
-  server.Register<Echo>([](std::optional<memgraph::rpc::FileReplicationHandler> const & /*file_replication_handler*/,
-                           uint64_t const request_version,
-                           auto *req_reader,
-                           auto *res_builder) {
+  ScopedRpcServer server{{"127.0.0.1", 0}};
+  server->Register<Echo>([](MG_RPC_HANDLER_ARGS) {
     EchoMessage req;
     memgraph::rpc::LoadWithUpgrade(req, request_version, req_reader);
     std::string payload;
@@ -396,7 +342,7 @@ TEST(Rpc, StreamJumbo) {
     EchoMessage const res(req.data + payload);
     memgraph::rpc::SendFinalResponse(res, request_version, res_builder);
   });
-  ASSERT_TRUE(server.Start());
+  ASSERT_TRUE(server->Start());
   std::this_thread::sleep_for(100ms);
 
   // NOLINTNEXTLINE (bugprone-string-constructor)
@@ -405,12 +351,9 @@ TEST(Rpc, StreamJumbo) {
   std::string testdata2(5'000'000, 'b');
 
   memgraph::communication::ClientContext client_context;
-  Client client(server.endpoint(), &client_context);
+  Client client(server->endpoint(), &client_context);
   auto stream = client.Stream<Echo>(testdata1);
   memgraph::slk::Save(testdata2, stream.GetBuilder());
   auto echo = stream.SendAndWait();
   EXPECT_EQ(echo.data, testdata1 + testdata2);
-
-  ASSERT_TRUE(server.Shutdown());
-  server.AwaitShutdown();
 }

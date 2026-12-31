@@ -23,6 +23,7 @@
 #include "rpc/file_replication_handler.hpp"
 #include "rpc/server.hpp"
 #include "rpc/utils.hpp"  // Needs to be included last so that SLK definitions are seen
+#include "rpc_messages.hpp"
 #include "storage/v2/constraints/existence_constraints.hpp"
 #include "storage/v2/constraints/type_constraints.hpp"
 #include "storage/v2/indices/active_indices_updater.hpp"
@@ -360,29 +361,20 @@ TEST_F(SnapshotRpcProgressTest, TestLabelPropertiesIndexMultiThreadedVertices) {
 
 // A handler that answers immediately never trips a configured timeout.
 TEST_F(SnapshotRpcProgressTest, SnapshotRpcNoTimeout) {
-  ServerContext server_context;
-  Server rpc_server{kAnyPort, &server_context, /* workers */ 1};
-  auto const on_exit = memgraph::utils::OnScopeExit{[&rpc_server] {
-    ASSERT_TRUE(rpc_server.Shutdown());
-    rpc_server.AwaitShutdown();
-  }};
+  ScopedRpcServer rpc_server{kAnyPort, /* workers */ 1};
 
-  rpc_server.Register<SnapshotRpc>(
-      [](std::optional<memgraph::rpc::FileReplicationHandler> const & /*file_replication_handler*/,
-         uint64_t const request_version,
-         auto *req_reader,
-         auto *res_builder) {
-        SnapshotReq req;
-        Load(&req, req_reader);
-        SnapshotRes res{1, 2};
-        memgraph::rpc::SendFinalResponse(res, request_version, res_builder);
-      });
+  rpc_server->Register<SnapshotRpc>([](MG_RPC_HANDLER_ARGS) {
+    SnapshotReq req;
+    Load(&req, req_reader);
+    SnapshotRes res{1, 2};
+    memgraph::rpc::SendFinalResponse(res, request_version, res_builder);
+  });
 
-  ASSERT_TRUE(rpc_server.Start());
+  ASSERT_TRUE(rpc_server->Start());
 
   auto const rpc_timeouts = std::array{std::pair{"SnapshotReq"sv, kGenerousTimeoutMs}};
   ClientContext client_context;
-  Client client{rpc_server.endpoint(), &client_context, rpc_timeouts};
+  Client client{rpc_server->endpoint(), &client_context, rpc_timeouts};
 
   auto stream = client.Stream<SnapshotRpc>(UUID{}, UUID{});
   EXPECT_NO_THROW(stream.SendAndWaitProgress());
@@ -399,33 +391,24 @@ TEST_F(SnapshotRpcProgressTest, SnapshotRpcProgress) {
   static_assert(kTotalServerTime >= 2 * std::chrono::milliseconds{kTimeoutMs});
   static_assert(10 * kHeartbeatGap <= std::chrono::milliseconds{kTimeoutMs});
 
-  ServerContext server_context;
-  Server rpc_server{kAnyPort, &server_context, /* workers */ 1};
-  auto const on_exit = memgraph::utils::OnScopeExit{[&rpc_server] {
-    ASSERT_TRUE(rpc_server.Shutdown());
-    rpc_server.AwaitShutdown();
-  }};
+  ScopedRpcServer rpc_server{kAnyPort, /* workers */ 1};
 
-  rpc_server.Register<SnapshotRpc>(
-      [](std::optional<memgraph::rpc::FileReplicationHandler> const & /*file_replication_handler*/,
-         uint64_t const request_version,
-         auto *req_reader,
-         auto *res_builder) {
-        SnapshotReq req;
-        Load(&req, req_reader);
-        for (int i = 0; i < kHeartbeats; ++i) {
-          std::this_thread::sleep_for(kHeartbeatGap);
-          memgraph::rpc::SendInProgressMsg(res_builder);
-        }
-        SnapshotRes res{1, 1};
-        memgraph::rpc::SendFinalResponse(res, request_version, res_builder);
-      });
+  rpc_server->Register<SnapshotRpc>([](MG_RPC_HANDLER_ARGS) {
+    SnapshotReq req;
+    Load(&req, req_reader);
+    for (int i = 0; i < kHeartbeats; ++i) {
+      std::this_thread::sleep_for(kHeartbeatGap);
+      memgraph::rpc::SendInProgressMsg(res_builder);
+    }
+    SnapshotRes res{1, 1};
+    memgraph::rpc::SendFinalResponse(res, request_version, res_builder);
+  });
 
-  ASSERT_TRUE(rpc_server.Start());
+  ASSERT_TRUE(rpc_server->Start());
 
   auto const rpc_timeouts = std::array{std::pair{"SnapshotReq"sv, kTimeoutMs}};
   ClientContext client_context;
-  Client client{rpc_server.endpoint(), &client_context, rpc_timeouts};
+  Client client{rpc_server->endpoint(), &client_context, rpc_timeouts};
 
   auto const start = std::chrono::steady_clock::now();
   auto stream = client.Stream<SnapshotRpc>(UUID{}, UUID{});
@@ -444,34 +427,29 @@ TEST_F(SnapshotRpcProgressTest, SnapshotRpcTimeout) {
   std::condition_variable cv;
   bool response_released = false;
 
-  ServerContext server_context;
-  Server rpc_server{kAnyPort, &server_context, /* workers */ 1};
+  ScopedRpcServer rpc_server{kAnyPort, /* workers */ 1};
 
-  rpc_server.Register<SnapshotRpc>(
-      [&](std::optional<memgraph::rpc::FileReplicationHandler> const & /*file_replication_handler*/,
-          uint64_t const request_version,
-          auto *req_reader,
-          auto *res_builder) {
-        SnapshotReq req;
-        Load(&req, req_reader);
-        memgraph::rpc::SendInProgressMsg(res_builder);
-        {
-          std::unique_lock lock{mutex};
-          cv.wait_for(lock, kStepTimeout, [&] { return response_released; });
-        }
-        try {
-          SnapshotRes res{1, 1};
-          memgraph::rpc::SendFinalResponse(res, request_version, res_builder);
-        } catch (...) {
-          // The client has already timed out and closed the socket.
-        }
-      });
+  rpc_server->Register<SnapshotRpc>([&](MG_RPC_HANDLER_ARGS) {
+    SnapshotReq req;
+    Load(&req, req_reader);
+    memgraph::rpc::SendInProgressMsg(res_builder);
+    {
+      std::unique_lock lock{mutex};
+      cv.wait_for(lock, kStepTimeout, [&] { return response_released; });
+    }
+    try {
+      SnapshotRes res{1, 1};
+      memgraph::rpc::SendFinalResponse(res, request_version, res_builder);
+    } catch (...) {
+      // The client has already timed out and closed the socket.
+    }
+  });
 
-  ASSERT_TRUE(rpc_server.Start());
+  ASSERT_TRUE(rpc_server->Start());
 
   auto const rpc_timeouts = std::array{std::pair{"SnapshotReq"sv, 100}};
   ClientContext client_context;
-  Client client{rpc_server.endpoint(), &client_context, rpc_timeouts};
+  Client client{rpc_server->endpoint(), &client_context, rpc_timeouts};
 
   auto stream = client.Stream<SnapshotRpc>(UUID{}, UUID{});
   EXPECT_THROW(stream.SendAndWaitProgress(), RpcTimeoutException);
@@ -481,9 +459,6 @@ TEST_F(SnapshotRpcProgressTest, SnapshotRpcTimeout) {
     response_released = true;
   }
   cv.notify_all();
-
-  ASSERT_TRUE(rpc_server.Shutdown());
-  rpc_server.AwaitShutdown();
 }
 
 TEST_F(SnapshotRpcProgressTest, TestEdgeTypeIndexSingleThreadedNoVertices) {
