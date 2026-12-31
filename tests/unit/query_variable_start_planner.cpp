@@ -19,6 +19,7 @@
 // and krb5 in conflict on CentOS7.
 #include "query_plan_common.hpp"
 // Do NOT remove this comment because clang-format will reorder includes.
+#include "query/exceptions.hpp"
 #include "query/frontend/semantic/symbol_generator.hpp"
 #include "query/frontend/semantic/symbol_table.hpp"
 #include "query/plan/planner.hpp"
@@ -84,7 +85,7 @@ void CheckPlansProduce(size_t expected_plan_count, memgraph::query::CypherQuery 
   auto plans = MakeLogicalPlanForSingleQuery<VariableStartPlanner>(query_parts, &planning_context);
   EXPECT_EQ(std::distance(plans.begin(), plans.end()), expected_plan_count);
   for (const auto &plan : plans) {
-    if (!memgraph::query::plan::ValidatePlan(*plan, symbol_table)) {
+    if (memgraph::query::plan::ValidatePlan(*plan, symbol_table) == memgraph::query::plan::PlanValidity::INVALID) {
       continue;
     }
     auto *produce = dynamic_cast<Produce *>(plan.get());
@@ -658,4 +659,133 @@ TEST_F(TestVariableStartPlanner, PatternComprehensionVLEAfterCreate) {
     EXPECT_TRUE(found_ids.contains(3)) << "Should find node c (id=3)";
   });
 }
+
+TEST(PlanValidator, RanksEdgeScansInADependentOptional) {
+  memgraph::query::SymbolTable symbol_table;
+  const auto symbol = [&](const std::string &name) { return symbol_table.CreateSymbol(name, true); };
+  const auto n = symbol("n");
+  const auto e = symbol("e");
+  const auto a = symbol("a");
+  const auto b = symbol("b");
+  const auto f = symbol("f");
+  const auto c = symbol("c");
+  const auto d = symbol("d");
+  const auto edge_type = memgraph::storage::EdgeTypeId::FromUint(0);
+
+  using OpPtr = std::shared_ptr<LogicalOperator>;
+  const auto once = [](std::vector<memgraph::query::Symbol> symbols = {}) -> OpPtr {
+    return std::make_shared<Once>(std::move(symbols));
+  };
+  const auto indexed_scan = [&](const OpPtr &input) -> OpPtr {
+    return std::make_shared<ScanAllByEdgeType>(input, e, a, b, Direction::OUT, edge_type);
+  };
+  const auto generic_scan = [&](const OpPtr &input) -> OpPtr {
+    return std::make_shared<ScanAllByEdge>(
+        input, f, c, d, Direction::OUT, std::vector<memgraph::storage::EdgeTypeId>{});
+  };
+  const auto optional = [&](const OpPtr &input, const OpPtr &branch) -> OpPtr {
+    return std::make_shared<Optional>(input, branch, std::vector<memgraph::query::Symbol>{e, a, b});
+  };
+  const auto rate = [&](const OpPtr &plan) { return ValidatePlan(*plan, symbol_table); };
+  const OpPtr input = std::make_shared<ScanAll>(once(), n);
+
+  EXPECT_EQ(rate(optional(input, indexed_scan(once()))), PlanValidity::VALID) << "(a) independent branch";
+  EXPECT_EQ(rate(optional(input, indexed_scan(once({n})))), PlanValidity::LAST_RESORT) << "(b) dependent branch";
+  EXPECT_EQ(rate(optional(input, indexed_scan(generic_scan(once({n}))))), PlanValidity::INVALID)
+      << "(c) generic scan below the indexed scan";
+  EXPECT_EQ(rate(optional(generic_scan(input), indexed_scan(once({n})))), PlanValidity::INVALID)
+      << "(d) generic scan in the input";
+  EXPECT_EQ(rate(optional(optional(input, indexed_scan(once({n}))), once({n}))), PlanValidity::LAST_RESORT)
+      << "(e) the input of an outer Optional";
+  const OpPtr property_scan = std::make_shared<ScanAllByEdgeTypeProperty>(once({n}),
+                                                                          e,
+                                                                          a,
+                                                                          b,
+                                                                          Direction::OUT,
+                                                                          edge_type,
+                                                                          memgraph::storage::PropertyId::FromUint(0),
+                                                                          ExpressionRange::IsNotNull());
+  EXPECT_EQ(rate(optional(input, property_scan)), PlanValidity::LAST_RESORT) << "(f) type and property index";
+}
+
+struct ScriptedCandidate {
+  PlanValidity validity;
+  double cost;
+  bool use_index_hints{false};
+};
+
+// Rates the i-th rewritten plan as the i-th candidate says.
+class ScriptedPostProcessor {
+ public:
+  using ProcessedPlan = std::unique_ptr<LogicalOperator>;
+
+  explicit ScriptedPostProcessor(std::vector<ScriptedCandidate> candidates) : candidates_(std::move(candidates)) {}
+
+  template <class TPlanningContext>
+  ProcessedPlan Rewrite(std::unique_ptr<LogicalOperator> plan, TPlanningContext * /*context*/) {
+    ++rewritten_;
+    return plan;
+  }
+
+  PlanValidity GetPlanValidity(const ProcessedPlan & /*plan*/, const memgraph::query::SymbolTable & /*table*/) {
+    return candidates_.at(rewritten_ - 1).validity;
+  }
+
+  template <class TVertexCounts>
+  PlanCost EstimatePlanCost(const ProcessedPlan & /*plan*/, TVertexCounts * /*vertex_counts*/,
+                            const memgraph::query::SymbolTable & /*table*/) {
+    const auto &candidate = candidates_.at(rewritten_ - 1);
+    return PlanCost{.cost = candidate.cost, .use_index_hints = candidate.use_index_hints};
+  }
+
+  size_t rewritten() const { return rewritten_; }
+
+ private:
+  std::vector<ScriptedCandidate> candidates_;
+  size_t rewritten_{0};
+};
+
+TEST_F(TestVariableStartPlanner, ChoosesPlanByValidityThenHintThenCost) {
+  auto storage_dba = db->Access(memgraph::storage::WRITE);
+  memgraph::query::DbAccessor dba(storage_dba.get());
+  // 3 start entities, so 3 candidate plans.
+  auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("n"), EDGE("r", Direction::OUT), NODE("m"))), RETURN("n")));
+  auto symbol_table = memgraph::query::MakeSymbolTable(query);
+  auto planning_context = MakePlanningContext(&storage, &symbol_table, query, &dba);
+
+  const auto chosen_cost = [&](std::vector<ScriptedCandidate> candidates) {
+    ScriptedPostProcessor post_processor(std::move(candidates));
+    const auto result = MakeLogicalPlan(&planning_context, &post_processor, true);
+    EXPECT_EQ(post_processor.rewritten(), 3);
+    return result.cost;
+  };
+
+  using enum PlanValidity;
+  {
+    SCOPED_TRACE("a worse kind never replaces a better one");
+    EXPECT_EQ(chosen_cost({{VALID, 10}, {LAST_RESORT, 1}, {LAST_RESORT, 2}}), 10);
+  }
+
+  {
+    SCOPED_TRACE("a better kind wins whatever its cost");
+    EXPECT_EQ(chosen_cost({{LAST_RESORT, 1}, {VALID, 10}, {VALID, 20}}), 10);
+  }
+  {
+    SCOPED_TRACE("cost decides between last resorts");
+    EXPECT_EQ(chosen_cost({{LAST_RESORT, 5}, {LAST_RESORT, 3}, {INVALID, 1}}), 3);
+  }
+  {
+    SCOPED_TRACE("a better kind wins whatever the index hint");
+    EXPECT_EQ(chosen_cost({{LAST_RESORT, 1, true}, {VALID, 10}, {INVALID, 1}}), 10);
+  }
+  {
+    SCOPED_TRACE("an index hint wins over cost inside one kind");
+    EXPECT_EQ(chosen_cost({{VALID, 10, true}, {VALID, 1}, {VALID, 2}}), 10);
+  }
+  {
+    SCOPED_TRACE("no usable plan");
+    EXPECT_THROW(chosen_cost({{INVALID, 1}, {INVALID, 2}, {INVALID, 3}}), memgraph::query::QueryException);
+  }
+}
+
 }  // namespace

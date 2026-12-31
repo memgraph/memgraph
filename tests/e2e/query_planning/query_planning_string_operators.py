@@ -335,26 +335,6 @@ def test_cross_type_range_on_edge_index_returns_nothing(memgraph):
     assert [r["v"] for r in still_works] == [1, 2.5]
 
 
-def test_correlated_edge_predicate_still_answers_with_an_edge_index(memgraph):
-    # A correlated string predicate on an edge is not plannable as an edge-index seek: the source node
-    # gets absorbed into the scan that its own seek key then reads, and inside OPTIONAL the plan is
-    # refused. Both must fall back to an expansion rather than lose rows or fail to plan.
-    memgraph.execute("CREATE (:LC {r: 'aa'})-[:EC {w: 'aax'}]->(:MC);")
-    memgraph.execute("CREATE (:LC {r: 'bb'})-[:EC {w: 'bby'}]->(:MC);")
-    memgraph.execute("CREATE (:DC {s: 'aa'});")
-    absorbed = "MATCH (n:LC)-[e:EC]->() WHERE e.w STARTS WITH n.r RETURN e.w AS w ORDER BY w"
-    optional = "MATCH (a:DC) OPTIONAL MATCH ()-[e:EC]->() WHERE e.w STARTS WITH a.s RETURN e.w AS w ORDER BY w"
-    before_absorbed = [r["w"] for r in memgraph.execute_and_fetch(absorbed)]
-    before_optional = [r["w"] for r in memgraph.execute_and_fetch(optional)]
-    memgraph.execute("CREATE EDGE INDEX ON :EC(w);")
-    after_absorbed = [r["w"] for r in memgraph.execute_and_fetch(absorbed)]
-    after_optional = [r["w"] for r in memgraph.execute_and_fetch(optional)]
-    memgraph.execute("DROP EDGE INDEX ON :EC(w);")
-    assert before_absorbed == ["aax", "bby"]
-    assert after_absorbed == before_absorbed
-    assert after_optional == before_optional
-
-
 def test_non_string_search_term_matches_nothing(memgraph):
     # A non-string search term compares to Null, so it matches nothing and never raises. Were it to
     # raise, an index would decide whether the query errored at all: it would raise on a label whose

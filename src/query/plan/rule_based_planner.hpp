@@ -1198,10 +1198,6 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
     // We want to create separate branches of scan operators for each expansion group group of patterns
     // Whenever there are 2 scan branches, they will be joined with a Cartesian operator
 
-    // New symbols from the opposite branch
-    // We need to see what are cross new symbols in order to check for edge uniqueness for cross branch of same
-    // matching Since one matching needs to comfort to Cyphermorphism
-    std::vector<Symbol> cross_branch_new_symbols;
     bool initial_expansion_done = false;
     for (const auto &expansion : matching.expansions) {
       if (visited_expansion_groups.contains(expansion.expansion_group_id)) {
@@ -1255,41 +1251,24 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
 
       visited_expansion_groups.insert(expansion.expansion_group_id);
 
-      new_symbols.insert(new_symbols.end(), new_expansion_group_symbols.begin(), new_expansion_group_symbols.end());
-      bound_symbols.insert(new_bound_symbols.begin(), new_bound_symbols.end());
-
-      // If we just started and have no beginning operator, make the beginning operator and transfer cross symbols
-      // for next iteration
-      bool started_matching_operators = !last_op;
-      bool has_more_expansions = visited_expansion_groups.size() < all_expansion_groups.size();
-      if (started_matching_operators) {
+      if (!last_op) {
+        // If we just started and have no beginning operator, make the beginning operator
         last_op = std::move(expansion_group);
-        if (has_more_expansions) {
-          cross_branch_new_symbols = new_expansion_group_symbols;
+        bound_symbols.insert(new_bound_symbols.begin(), new_bound_symbols.end());
+      } else {
+        // if there is already a last operator, then we have 2 branches that we can merge into cartesian
+        last_op = GenerateCartesian(std::move(last_op), std::move(expansion_group), symbol_table);
+
+        // additionally, check for Cyphermorphism of each new relationship with those of every earlier group:
+        // bound_symbols does not hold this group yet
+        for (const auto &symbol : new_expansion_group_symbols) {
+          last_op = EnsureCyphermorphism(std::move(last_op), symbol, matching, bound_symbols);
         }
-        continue;
+
+        bound_symbols.insert(new_bound_symbols.begin(), new_bound_symbols.end());
+        last_op = GenFilters(std::move(last_op), bound_symbols, filters, storage, symbol_table);
       }
-
-      // if there is already a last operator, then we have 2 branches that we can merge into cartesian
-      last_op = GenerateCartesian(std::move(last_op), std::move(expansion_group), symbol_table);
-
-      // additionally, check for Cyphermorphism of the previous branch with new bound symbols
-      for (const auto &new_symbol : cross_branch_new_symbols) {
-        // A variable-length relationship binds a list of relationships, and those are still
-        // relationships two patterns may not share, so both kinds of symbol are checked.
-        if (new_symbol.type() == Symbol::Type::EDGE || new_symbol.type() == Symbol::Type::EDGE_LIST) {
-          last_op = EnsureCyphermorphism(std::move(last_op), new_symbol, matching, new_bound_symbols);
-        }
-      }
-
-      last_op = GenFilters(std::move(last_op), bound_symbols, filters, storage, symbol_table);
-
-      // we aggregate all the so far new symbols so we can test them in the next iteration against the new
-      // expansion group
-      if (has_more_expansions) {
-        cross_branch_new_symbols.insert(
-            cross_branch_new_symbols.end(), new_expansion_group_symbols.begin(), new_expansion_group_symbols.end());
-      }
+      new_symbols.insert(new_symbols.end(), new_expansion_group_symbols.begin(), new_expansion_group_symbols.end());
     }
 
     if (visited_expansion_groups.size() != all_expansion_groups.size()) {
@@ -1414,6 +1393,9 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
 
       bound_symbols.insert(edge_symbol);
       bound_symbols.insert(node2_symbol);
+
+      // An earlier pattern of this MATCH can hold the same relationship.
+      last_op = EnsureCyphermorphism(std::move(last_op), edge_symbol, matching, bound_symbols);
 
       last_op = GenFilters(std::move(last_op), bound_symbols, filters, storage, symbol_table);
       last_op = impl::GenNamedPaths(std::move(last_op), bound_symbols, named_paths);

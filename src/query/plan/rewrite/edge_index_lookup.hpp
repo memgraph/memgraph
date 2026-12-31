@@ -849,9 +849,8 @@ class EdgeIndexRewriter final : public HierarchicalLogicalOperatorVisitor {
 
   storage::PropertyId GetProperty(const PropertyIx &prop) { return db_->NameToProperty(prop.name); }
 
-  // A scan bound is evaluated where the scan runs, so a filter whose value expression reads a symbol
-  // this branch does not have cannot key one. The node rewriter checks this the same way; without it
-  // the planner emits a scan it cannot execute and every candidate plan is rejected as invalid.
+  // A scan evaluates its key where it runs. A key that reads a symbol with no value there compares against Null, and
+  // the scan loses rows without an error.
   static bool AreBound(const std::unordered_set<Symbol> &bound_symbols, const auto &used_symbols) {
     return std::ranges::all_of(used_symbols, [&bound_symbols](Symbol const &s) { return bound_symbols.contains(s); });
   }
@@ -1015,18 +1014,13 @@ class EdgeIndexRewriter final : public HierarchicalLogicalOperatorVisitor {
     std::unordered_set<Symbol> bound_symbols(modified_symbols.begin(), modified_symbols.end());
     bound_symbols.insert(additional_bound_symbols_.begin(), additional_bound_symbols_.end());
     bound_symbols.insert(inherited_bound_symbols_.begin(), inherited_bound_symbols_.end());
-
-    auto are_bound = [&bound_symbols](const auto &used_symbols) {
-      for (const auto &used_symbol : used_symbols) {
-        if (!bound_symbols.contains(used_symbol)) {
-          return false;
-        }
-      }
-      return true;
-    };
+    // The scan writes both endpoints after it evaluates its key. The edge symbol stays: every filter on the edge uses
+    // it, and is_symbol_in_value_ rejects a key that reads it.
+    bound_symbols.erase(common.node1_symbol);
+    bound_symbols.erase(common.node2_symbol);
 
     for (const auto &filter : filters_.IdFilters(common.edge_symbol)) {
-      if (filter.id_filter->is_symbol_in_value_ || !are_bound(filter.used_symbols)) continue;
+      if (filter.id_filter->is_symbol_in_value_ || !AreBound(bound_symbols, filter.used_symbols)) continue;
       // ScanAllByEdgeId carries no edge types, and we erase the id filter below,
       // so a typed pattern must keep its Expand instead of matching the wrong edge.
       if (!common.edge_types.empty()) continue;
@@ -1202,14 +1196,11 @@ class EdgeIndexRewriter final : public HierarchicalLogicalOperatorVisitor {
 
   // TODO: Handle a HashJoin parent here, then delete TryGenScanByEdgeIndex. A HashJoin has two inputs, so this function
   // must know which side it replaces.
-  // Fix two other defects first. In both, the index scan searches for a value that does not exist yet, so it finds no
-  // edge and the query silently loses rows. Examples with an index on :R(k):
-  //  - The search value is a property of the edge's own end node, which is unknown until the scan finds the edge:
-  //      MATCH (c:C), (a)-[r:R]->(b) WHERE a.v = c.v AND r.k = b.v RETURN r
-  //  - The search value comes from a WHERE after a SET. The scan runs before the SET, so no edge has the value yet, and
-  //    the SET writes nothing:
-  //      MATCH (c:C), (a)-[r:R]->(b) WHERE a.v = c.v SET r.k = 7 WITH * WHERE r.k = 7 RETURN r
-  // Both queries are right today only because TryGenScanByEdgeIndex does not use the index under the HashJoin.
+  // Fix another defect first: the search value of an index scan can come from a WHERE after a SET. The scan runs before
+  // the SET, so no edge has the value yet, and the SET writes nothing. Example with an index on :R(k):
+  //   MATCH (c:C), (a)-[r:R]->(b) WHERE a.v = c.v SET r.k = 7 WITH * WHERE r.k = 7 RETURN r
+  // It is right today only because TryGenScanByEdgeIndex does not use the index under the HashJoin. Without the join,
+  // MATCH (a)-[r:R]->(b) SET r.k = 7 ..., the row is already lost.
   void SetOnParent(const std::shared_ptr<LogicalOperator> &input) {
     MG_ASSERT(input);
     if (prev_ops_.empty()) {

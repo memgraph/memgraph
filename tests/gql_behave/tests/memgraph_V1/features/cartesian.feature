@@ -487,3 +487,33 @@ Feature: Cartesian
             MATCH (n0) OPTIONAL MATCH p0 = (n0), p1 = (n0) RETURN *;
             """
         Then the result should be empty
+
+    Scenario: Two free patterns do not match a relationship that a pattern on a bound node matched
+        Given an empty graph
+        And having executed
+            """
+            CREATE (:N)-[:R {k: 1}]->(:A)-[:R {k: 2}]->(:B)-[:R {k: 3}]->(:C)
+            """
+        When executing query:
+            """
+            MATCH (n:N) WITH n MATCH (n)-[r]->(a), (c)-[s]->(d), (e)-[t]->(f) RETURN r.k, s.k, t.k
+            """
+        Then the result should be:
+            | r.k | s.k | t.k |
+            | 1   | 2   | 3   |
+            | 1   | 3   | 2   |
+
+    Scenario: Each relationship of a longer free pattern differs from the one of an earlier pattern
+        Given an empty graph
+        And having executed
+            """
+            CREATE (:N)-[:R {k: 1}]->(:A)-[:R {k: 2}]->(:B)-[:R {k: 3}]->(:C)
+            """
+        When executing query:
+            """
+            MATCH (a)-[r]->(b), (c)-[s]->(d)-[t]->(e) RETURN r.k, s.k, t.k
+            """
+        Then the result should be:
+            | r.k | s.k | t.k |
+            | 1   | 2   | 3   |
+            | 3   | 1   | 2   |

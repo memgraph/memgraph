@@ -101,7 +101,7 @@ class PostProcessor final {
     ;
   }
 
-  bool IsValidPlan(const std::unique_ptr<LogicalOperator> &plan, const SymbolTable &table) {
+  static PlanValidity GetPlanValidity(const std::unique_ptr<LogicalOperator> &plan, const SymbolTable &table) {
     return query::plan::ValidatePlan(*plan, table);
   }
 
@@ -166,7 +166,7 @@ auto MakeLogicalPlan(TPlanningContext *context, TPlanPostProcess *post_process, 
 
   if (use_variable_planner) {
     auto plans = MakeLogicalPlanForSingleQuery<VariableStartPlanner>(query_parts, context);
-    bool valid_plan_found = false;
+    auto curr_validity = PlanValidity::INVALID;
     for (auto plan : plans) {
       if (!plan) continue;
       // Plans are generated lazily and the current plan will disappear, so
@@ -179,10 +179,14 @@ auto MakeLogicalPlan(TPlanningContext *context, TPlanPostProcess *post_process, 
       }
 
       auto rewritten_plan = post_process->Rewrite(std::move(plan), context);
-      if (!post_process->IsValidPlan(rewritten_plan, *context->symbol_table)) {
-        continue;
+      const auto validity = post_process->GetPlanValidity(rewritten_plan, *context->symbol_table);
+      if (validity == PlanValidity::INVALID || validity > curr_validity) continue;
+      if (validity < curr_validity) {
+        // a better kind of plan wins whatever the cost and the index hints of the current one
+        curr_validity = validity;
+        curr_plan.reset();
+        curr_uses_index_hint = false;
       }
-      valid_plan_found = true;
       auto plan_cost = post_process->EstimatePlanCost(rewritten_plan, &vertex_counts, *context->symbol_table);
 
       if (should_log_query_plans) {
@@ -208,7 +212,7 @@ auto MakeLogicalPlan(TPlanningContext *context, TPlanPostProcess *post_process, 
         total_cost = plan_cost.cost;
       }
     }
-    if (!valid_plan_found) throw QueryException("Could not create a valid query plan, possible ill-formed query");
+    if (!curr_plan) throw QueryException("Could not create a valid query plan, possible ill-formed query");
   } else {
     auto plan = MakeLogicalPlanForSingleQuery<RuleBasedPlanner>(query_parts, context);
     auto rewritten_plan = post_process->Rewrite(std::move(plan), context);

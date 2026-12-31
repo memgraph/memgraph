@@ -11,10 +11,21 @@
 
 #pragma once
 
-#include <memory>
+#include <algorithm>
+#include <cstdint>
+
 #include "query/plan/operator.hpp"
 
 namespace memgraph::query::plan {
+
+/// Ordered from best to worst.
+enum class PlanValidity : uint8_t {
+  VALID,
+  /// Scans an edge type or type+property index in an OPTIONAL MATCH that depends on its input. Used only when no
+  /// plan is valid: cost can underestimate the expansions above it. Edge id and global property scans stay VALID.
+  LAST_RESORT,
+  INVALID,
+};
 
 namespace impl {
 
@@ -31,30 +42,28 @@ class PlanValidator final : public HierarchicalLogicalOperatorVisitor {
   bool Visit(Once &t) override { return true; }
 
   bool PreVisit(ScanAllByEdge &op) override {
-    is_valid_plan_ = false;
+    validity_ = PlanValidity::INVALID;
     return false;
   }
 
-  bool PreVisit(ScanAllByEdgeType &op) override { return ShouldForbidScanAllByEdge(); }
+  bool PreVisit(ScanAllByEdgeType & /*op*/) override { return RateEdgeIndexScan(); }
 
-  bool PreVisit(ScanAllByEdgeTypeProperty &op) override { return ShouldForbidScanAllByEdge(); }
+  bool PreVisit(ScanAllByEdgeTypeProperty & /*op*/) override { return RateEdgeIndexScan(); }
 
   bool PreVisit(ScanParallelByEdge &op) override {
-    is_valid_plan_ = false;
+    validity_ = PlanValidity::INVALID;
     return false;
   }
 
-  bool PreVisit(ScanParallelByEdgeType &op) override { return ShouldForbidScanAllByEdge(); }
+  bool PreVisit(ScanParallelByEdgeType & /*op*/) override { return RateEdgeIndexScan(); }
 
-  bool PreVisit(ScanParallelByEdgeTypeProperty &op) override { return ShouldForbidScanAllByEdge(); }
+  bool PreVisit(ScanParallelByEdgeTypeProperty & /*op*/) override { return RateEdgeIndexScan(); }
 
   bool PreVisit(Optional &op) override {
-    // create new plan validator that will go into the input branch so we don't recurse
-    // and invalidate the optional_expand flag early
-    if (!IsBranchValid(&op.input_)) {
-      is_valid_plan_ = false;
-      return false;
-    }
+    // A separate validator rates the input branch, so the flag for the optional branch does not reach it.
+    auto input_validator = PlanValidator{symbol_table_};
+    op.input_->Accept(input_validator);
+    validity_ = std::max(validity_, input_validator.validity_);
 
     auto input_modified_symbols = op.input_->ModifiedSymbols(symbol_table_);
     auto optional_modified_symbols = op.optional_->ModifiedSymbols(symbol_table_);
@@ -69,50 +78,41 @@ class PlanValidator final : public HierarchicalLogicalOperatorVisitor {
     }
 
     if (!intersection.empty()) {
-      // we should now reject plans which use indexed edge scan since we would like to rather expand from existing
-      scope_.should_forbid_scanallbyedge_ = true;
+      scope_.should_avoid_edge_index_scan_ = true;
     }
 
     op.optional_->Accept(*this);
 
-    scope_.should_forbid_scanallbyedge_ = false;
+    scope_.should_avoid_edge_index_scan_ = false;
 
     // we have manually gotten through the input and the optional so we can quit the execution
     return false;
   }
 
-  bool IsValidPlan() { return is_valid_plan_; }
+  PlanValidity Validity() const { return validity_; }
 
  private:
   struct Scope {
-    bool should_forbid_scanallbyedge_{false};
+    bool should_avoid_edge_index_scan_{false};
   };
 
   const SymbolTable &symbol_table_;
-  bool is_valid_plan_{true};
+  PlanValidity validity_{PlanValidity::VALID};
   Scope scope_;
 
-  bool IsBranchValid(std::shared_ptr<LogicalOperator> *branch) {
-    auto rewriter = PlanValidator{symbol_table_};
-    (*branch)->Accept(rewriter);
-    return rewriter.IsValidPlan();
-  }
-
-  bool ShouldForbidScanAllByEdge() {
-    if (scope_.should_forbid_scanallbyedge_) {
-      is_valid_plan_ = false;
-      return false;
-    }
+  // The walk goes on: an operator below can still make the plan invalid.
+  bool RateEdgeIndexScan() {
+    if (scope_.should_avoid_edge_index_scan_) validity_ = std::max(validity_, PlanValidity::LAST_RESORT);
     return true;
   }
 };
 
 }  // namespace impl
 
-inline bool ValidatePlan(LogicalOperator &root_op, const SymbolTable &symbol_table) {
+inline PlanValidity ValidatePlan(LogicalOperator &root_op, const SymbolTable &symbol_table) {
   auto validator = impl::PlanValidator{symbol_table};
   root_op.Accept(validator);
-  return validator.IsValidPlan();
+  return validator.Validity();
 }
 
 }  // namespace memgraph::query::plan

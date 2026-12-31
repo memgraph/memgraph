@@ -457,11 +457,8 @@ struct FilterInfo {
   std::optional<PointFilter> point_filter{};
 };
 
-/// Whether this filter searches for a term read from somewhere other than the entity being scanned.
-/// Such a term describes a single row of the branch that produces it, while the scan it would key
-/// makes a pass per row of that branch, so the planner leaves it as a filter over a scan: keying a
-/// seek on it either absorbs that branch into the scan which then reads what it produces, or is
-/// refused outright inside an OPTIONAL branch.
+/// Whether this filter searches for a term read from somewhere other than the entity being scanned. A scan keyed on
+/// such a term makes a pass for each row of the branch that produces it, so the planner keeps it as a filter.
 inline bool IsCorrelatedStringPredicate(Symbol const &scanned_symbol, FilterInfo const &filter) {
   if (!filter.property_filter || !PropertyFilter::IsStringPredicate(filter.property_filter->type_)) return false;
   return std::ranges::any_of(filter.used_symbols, [&scanned_symbol](Symbol const &s) { return s != scanned_symbol; });
