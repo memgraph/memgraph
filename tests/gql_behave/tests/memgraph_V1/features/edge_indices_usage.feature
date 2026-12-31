@@ -273,3 +273,25 @@ Feature: Edge Indices Usage
             | import |
             | (v)    |
             | (*)    |
+
+    Scenario Outline: An edge scan does not match a relationship that an earlier pattern of the MATCH matched
+        Given an empty graph
+        And with new edge type index <index>
+        And having executed
+            """
+            CREATE (:N)-[:R {k: 1}]->(:A)-[:R {k: 2}]->(:B)
+            """
+        When executing query:
+            """
+            MATCH (n:N) <match> (n)-[r:R]->(a), (c)-[s<type>]->(d) WHERE <filter> RETURN r.k, s.k
+            """
+        Then the result should be:
+            | r.k | s.k |
+            | 1   | 2   |
+
+        Examples:
+            | index | match          | type | filter                      |
+            | :R    | WITH n MATCH   | :R   | true                        |
+            | :R    | OPTIONAL MATCH | :R   | true                        |
+            | :R(k) | WITH n MATCH   | :R   | s.k > 0                     |
+            | :S    | WITH n MATCH   |      | id(s) IN [id(r), id(r) + 1] |

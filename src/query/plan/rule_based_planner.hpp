@@ -1415,6 +1415,9 @@ class RuleBasedPlanner : public SubqueryBranchPlanner {
       bound_symbols.insert(edge_symbol);
       bound_symbols.insert(node2_symbol);
 
+      // A pattern on an already bound node is expanded before this scan and can hold the same relationship.
+      last_op = EnsureCyphermorphism(std::move(last_op), edge_symbol, matching, bound_symbols);
+
       last_op = GenFilters(std::move(last_op), bound_symbols, filters, storage, symbol_table);
       last_op = impl::GenNamedPaths(std::move(last_op), bound_symbols, named_paths);
       last_op = GenFilters(std::move(last_op), bound_symbols, filters, storage, symbol_table);
