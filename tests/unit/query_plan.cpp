@@ -574,6 +574,37 @@ TEST_F(TestPlanner, MultiMatch) {
   DeleteListContent(&right_cartesian_ops);
 }
 
+TEST_F(TestPlanner, MatchPatternFromSeenNodeStaysUniqueAcrossCartesian) {
+  // Test MATCH (z) WITH z MATCH (z) -[r]- (b), (c) -[s]- (d), (e) -[t]- (f) RETURN z
+  FakeDbAccessor dba;
+  auto *query = QUERY(SINGLE_QUERY(MATCH(PATTERN(NODE("z"))),
+                                   WITH("z"),
+                                   MATCH(PATTERN(NODE("z"), EDGE("r"), NODE("b")),
+                                         PATTERN(NODE("c"), EDGE("s"), NODE("d")),
+                                         PATTERN(NODE("e"), EDGE("t"), NODE("f"))),
+                                   RETURN("z")));
+  auto symbol_table = memgraph::query::MakeSymbolTable(query);
+  auto planner = MakePlanner<Planner>(&dba, storage, symbol_table, query);
+
+  // The left branch checks s against r. Above the product, one check compares t with r and one compares it with s.
+  std::list<BaseOpChecker *> left_cartesian_ops{new ExpectScanAll(),
+                                                new ExpectProduce(),
+                                                new ExpectExpand(),
+                                                new ExpectScanAll(),
+                                                new ExpectExpand(),
+                                                new ExpectEdgeUniquenessFilter()};
+  std::list<BaseOpChecker *> right_cartesian_ops{new ExpectScanAll(), new ExpectExpand()};
+  CheckPlan(planner.plan(),
+            symbol_table,
+            ExpectCartesian(left_cartesian_ops, right_cartesian_ops),
+            ExpectEdgeUniquenessFilter(),
+            ExpectEdgeUniquenessFilter(),
+            ExpectProduce());
+
+  DeleteListContent(&left_cartesian_ops);
+  DeleteListContent(&right_cartesian_ops);
+}
+
 TEST_F(TestPlanner, MultiMatchSameStart) {
   // Test MATCH (n) MATCH (n) -[r]- (m) RETURN n
   FakeDbAccessor dba;
