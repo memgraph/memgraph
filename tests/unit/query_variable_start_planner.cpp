@@ -19,6 +19,7 @@
 // and krb5 in conflict on CentOS7.
 #include "query_plan_common.hpp"
 // Do NOT remove this comment because clang-format will reorder includes.
+#include "query/exceptions.hpp"
 #include "query/frontend/semantic/symbol_generator.hpp"
 #include "query/frontend/semantic/symbol_table.hpp"
 #include "query/plan/planner.hpp"
@@ -696,6 +697,15 @@ TEST(PlanValidator, RanksEdgeScansInADependentOptional) {
       << "(d) generic scan in the input";
   EXPECT_EQ(rate(optional(optional(input, indexed_scan(once({n}))), once({n}))), PlanValidity::LAST_RESORT)
       << "(e) the input of an outer Optional";
+  const OpPtr property_scan = std::make_shared<ScanAllByEdgeTypeProperty>(once({n}),
+                                                                          e,
+                                                                          a,
+                                                                          b,
+                                                                          Direction::OUT,
+                                                                          edge_type,
+                                                                          memgraph::storage::PropertyId::FromUint(0),
+                                                                          ExpressionRange::IsNotNull());
+  EXPECT_EQ(rate(optional(input, property_scan)), PlanValidity::LAST_RESORT) << "(f) type and property index";
 }
 
 struct ScriptedCandidate {
@@ -767,6 +777,10 @@ TEST_F(TestVariableStartPlanner, ChoosesPlanByValidityThenHintThenCost) {
   {
     SCOPED_TRACE("a better kind wins whatever the index hint");
     EXPECT_EQ(chosen_cost({{LAST_RESORT, 1, true}, {VALID, 10}, {INVALID, 1}}), 10);
+  }
+  {
+    SCOPED_TRACE("an index hint wins over cost inside one kind");
+    EXPECT_EQ(chosen_cost({{VALID, 10, true}, {VALID, 1}, {VALID, 2}}), 10);
   }
   {
     SCOPED_TRACE("no usable plan");

@@ -46,7 +46,7 @@ Feature: Index seeks read only bound symbols
         Given with new edge type index :R(k)
         When executing query:
             """
-            MATCH (a)-[r:R]->(b), (c:N), (d:N) WHERE r.k = b.v AND b.v = c.v RETURN r.k, c.v, d.v
+            MATCH (a)-[r:R]->(b), (c:N), (d:N) WHERE r.k = b.v AND a.v + b.v > 0 AND b.v = c.v RETURN r.k, c.v, d.v
             """
         Then the result should be:
             | r.k | c.v | d.v |
