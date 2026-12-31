@@ -30,7 +30,7 @@ import inspect
 import sys
 import typing
 from collections import namedtuple
-from functools import wraps
+from functools import partial, wraps
 
 import _mgp
 
@@ -1427,6 +1427,37 @@ class ProcCtx:
         if self.must_abort():
             raise AbortError
 
+    def has_privilege(self, privilege: str) -> bool:
+        """
+        Check whether the user running the query holds a privilege.
+
+        Meant for a procedure that reaches outside the database (a file, a
+        network connection, another system) only for some of its arguments. One
+        that always does should declare it with `required_privileges` when it is
+        registered, so that the call is refused before the procedure runs.
+
+        Args:
+            privilege: Name the privilege is granted by, as in
+                `GRANT READ_FILE TO user`.
+
+        Returns:
+            A `bool` saying whether the user holds the privilege.
+
+        Raises:
+            InvalidContextError: If context is invalid.
+            InvalidArgumentError: If `privilege` is not the name of a privilege.
+
+        Examples:
+            ```context.has_privilege("READ_FILE")```
+        """
+        if not self.is_valid():
+            raise InvalidContextError()
+        return self._graph._graph.has_privilege(privilege)
+
+    def check_privilege(self, privilege: str):
+        if not self.has_privilege(privilege):
+            raise AuthorizationError("The {} privilege is required.".format(privilege))
+
 
 # Additional typing support
 
@@ -1793,7 +1824,7 @@ def raise_if_does_not_meet_requirements(func: typing.Callable[..., Record]):
         raise NotImplementedError("Generator functions are not supported")
 
 
-def _register_proc(func: typing.Callable[..., Record], is_write: bool):
+def _register_proc(func: typing.Callable[..., Record], is_write: bool, required_privileges: typing.Iterable[str] = ()):
     raise_if_does_not_meet_requirements(func)
     register_func = _mgp.Module.add_write_procedure if is_write else _mgp.Module.add_read_procedure
     sig = inspect.signature(func)
@@ -1813,6 +1844,8 @@ def _register_proc(func: typing.Callable[..., Record], is_write: bool):
             return func(*args)
 
         mgp_proc = register_func(_mgp._MODULE, wrapper)
+    for privilege in required_privileges:
+        mgp_proc.add_required_privilege(privilege)
     for param in params:
         name = param.name
         type_ = param.annotation
@@ -1836,7 +1869,9 @@ def _register_proc(func: typing.Callable[..., Record], is_write: bool):
     return func
 
 
-def read_proc(func: typing.Callable[..., Record]):
+def read_proc(
+    func: typing.Optional[typing.Callable[..., Record]] = None, *, required_privileges: typing.Iterable[str] = ()
+):
     """
     Register `func` as a read-only procedure of the current module.
 
@@ -1874,11 +1909,30 @@ def read_proc(func: typing.Callable[..., Record]):
       CALL example.procedure(1, 2) YIELD args, result;
       CALL example.procedure(1) YIELD args, result;
     Naturally, you may pass in different arguments or yield less fields.
+
+    A procedure that reads or writes files, opens network connections or
+    otherwise reaches outside the database must name the privileges its caller
+    needs, as they are named in `GRANT READ_FILE TO user`:
+
+    ```
+    @mgp.read_proc(required_privileges=["READ_FILE"])
+    def load(path: str) -> mgp.Record(content=str):
+        ...
+    ```
+
+    Reading a file or URL of the caller's choosing needs `READ_FILE`, as
+    `LOAD CSV` does. Writing or deleting such a file needs `MODULE_WRITE`,
+    because the path can name a query module. When the need depends on the
+    arguments, use `ProcCtx.check_privilege` in the procedure instead.
     """
-    return _register_proc(func, False)
+    if func is None:
+        return partial(read_proc, required_privileges=required_privileges)
+    return _register_proc(func, False, required_privileges)
 
 
-def write_proc(func: typing.Callable[..., Record]):
+def write_proc(
+    func: typing.Optional[typing.Callable[..., Record]] = None, *, required_privileges: typing.Iterable[str] = ()
+):
     """
     Register `func` as a writeable procedure of the current module.
 
@@ -1924,12 +1978,20 @@ def write_proc(func: typing.Callable[..., Record]):
       CALL example.procedure("property value", "another one") YIELD result;
       CALL example.procedure("single argument") YIELD result;
     Naturally, you may pass in different arguments.
+
+    `required_privileges` works as for `read_proc`.
     """
-    return _register_proc(func, True)
+    if func is None:
+        return partial(write_proc, required_privileges=required_privileges)
+    return _register_proc(func, True, required_privileges)
 
 
 def _register_batch_proc(
-    func: typing.Callable[..., Record], initializer: typing.Callable, cleanup: typing.Callable, is_write: bool
+    func: typing.Callable[..., Record],
+    initializer: typing.Callable,
+    cleanup: typing.Callable,
+    is_write: bool,
+    required_privileges: typing.Iterable[str] = (),
 ):
     raise_if_does_not_meet_requirements(func)
     register_func = _mgp.Module.add_batch_write_procedure if is_write else _mgp.Module.add_batch_read_procedure
@@ -1975,6 +2037,9 @@ def _register_batch_proc(
 
         mgp_proc = register_func(_mgp._MODULE, wrapper_func, wrapper_initializer, cleanup)
 
+    for privilege in required_privileges:
+        mgp_proc.add_required_privilege(privilege)
+
     for func_param, initializer_param in zip(func_params, initializer_params):
         func_param_name = func_param.name
         func_param_type_ = func_param.annotation
@@ -2006,12 +2071,24 @@ def _register_batch_proc(
     return func
 
 
-def add_batch_write_proc(func: typing.Callable[..., Record], initializer: typing.Callable, cleanup: typing.Callable):
-    return _register_batch_proc(func, initializer, cleanup, True)
+def add_batch_write_proc(
+    func: typing.Callable[..., Record],
+    initializer: typing.Callable,
+    cleanup: typing.Callable,
+    *,
+    required_privileges: typing.Iterable[str] = (),
+):
+    return _register_batch_proc(func, initializer, cleanup, True, required_privileges)
 
 
-def add_batch_read_proc(func: typing.Callable[..., Record], initializer: typing.Callable, cleanup: typing.Callable):
-    return _register_batch_proc(func, initializer, cleanup, False)
+def add_batch_read_proc(
+    func: typing.Callable[..., Record],
+    initializer: typing.Callable,
+    cleanup: typing.Callable,
+    *,
+    required_privileges: typing.Iterable[str] = (),
+):
+    return _register_batch_proc(func, initializer, cleanup, False, required_privileges)
 
 
 class InvalidMessageError(Exception):
@@ -2219,6 +2296,16 @@ class FuncCtx:
 
     def is_valid(self) -> bool:
         return self._graph.is_valid()
+
+    def has_privilege(self, privilege: str) -> bool:
+        """Check whether the user running the query holds a privilege, as `ProcCtx.has_privilege` does."""
+        if not self.is_valid():
+            raise InvalidContextError()
+        return self._graph._graph.has_privilege(privilege)
+
+    def check_privilege(self, privilege: str):
+        if not self.has_privilege(privilege):
+            raise AuthorizationError("The {} privilege is required.".format(privilege))
 
 
 def function(func: typing.Callable):

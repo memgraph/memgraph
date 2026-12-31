@@ -13,6 +13,7 @@
 
 #include <sstream>
 #include <string_view>
+#include <vector>
 
 #include "query/procedure/mg_procedure_impl.hpp"
 #include "utils/memory.hpp"
@@ -145,4 +146,20 @@ TEST(Module, ReadWriteProcedures) {
                                        [](mgp_list *, mgp_graph *, mgp_result *, mgp_memory *) {}},
                                    memgraph::utils::NewDeleteResource()};
   EXPECT_EQ(read_proc_with_function.info.graph_access, memgraph::query::GraphAccess::Read);
+}
+
+TEST(Module, ProcedureRequiredPrivileges) {
+  using memgraph::query::AuthQuery;
+  mgp_module module(memgraph::utils::NewDeleteResource());
+  auto *proc = EXPECT_MGP_NO_ERROR(mgp_proc *, mgp_module_add_read_procedure, &module, "proc", &DummyCallback);
+  EXPECT_TRUE(proc->info.required_privileges.empty());
+  EXPECT_EQ(mgp_proc_add_required_privilege(proc, "READ_FILE"), mgp_error::MGP_ERROR_NO_ERROR);
+  EXPECT_EQ(mgp_proc_add_required_privilege(proc, "MODULE_WRITE"), mgp_error::MGP_ERROR_NO_ERROR);
+  EXPECT_EQ(mgp_proc_add_required_privilege(proc, "READ_FILE"), mgp_error::MGP_ERROR_NO_ERROR);
+  EXPECT_EQ(proc->info.required_privileges,
+            (std::vector{AuthQuery::Privilege::READ_FILE, AuthQuery::Privilege::MODULE_WRITE}));
+  // Names are the ones privileges are granted by, and coordinator privileges gate nothing a module does.
+  EXPECT_EQ(mgp_proc_add_required_privilege(proc, "read_file"), mgp_error::MGP_ERROR_INVALID_ARGUMENT);
+  EXPECT_EQ(mgp_proc_add_required_privilege(proc, "COORDINATOR_WRITE"), mgp_error::MGP_ERROR_INVALID_ARGUMENT);
+  EXPECT_EQ(proc->info.required_privileges.size(), 2U);
 }

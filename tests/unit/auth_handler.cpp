@@ -259,6 +259,22 @@ TEST_F(AuthQueryHandlerFixture, GivenUserWhenGrantedTwoPrivilegesThenBothAreRetu
   ASSERT_EQ(privileges.size(), 2);
 }
 
+TEST_F(AuthQueryHandlerFixture, GivenUserWhenGrantedEveryPrivilegeThenEachIsReturnedUnderTheNameItResolvesFrom) {
+  for (const auto permission : memgraph::auth::kPermissionsAll) {
+    perms.Grant(permission);
+  }
+  memgraph::auth::User user = memgraph::auth::User{user_name, std::nullopt, perms};
+  auth.value()->SaveUser(user);
+
+  auto privileges = auth_handler.GetPrivileges(
+      user_name, std::optional<std::string>{std::string{memgraph::dbms::kDefaultDB}}, nullptr);
+  ASSERT_EQ(privileges.size(), memgraph::query::kPrivilegesAll.size());
+
+  for (size_t i = 0; i < privileges.size(); ++i) {
+    EXPECT_EQ(memgraph::query::PrivilegeFromName(privileges[i][0].ValueString()), memgraph::query::kPrivilegesAll[i]);
+  }
+}
+
 TEST_F(AuthQueryHandlerFixture, GivenUserAndRoleWhenOneGrantedAndOtherGrantedThenBothArePrinted) {
   perms.Grant(memgraph::auth::Permission::MATCH);
   memgraph::auth::Role role = memgraph::auth::Role{"Mates_role", perms};

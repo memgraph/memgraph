@@ -1961,6 +1961,19 @@ enum mgp_error mgp_proc_add_result(struct mgp_proc *proc, const char *name, stru
 /// RETURN mgp_error::MGP_ERROR_LOGIC_ERROR if a result field with the same name was already added.
 enum mgp_error mgp_proc_add_deprecated_result(struct mgp_proc *proc, const char *name, struct mgp_type *type);
 
+/// Require a privilege of whoever calls a procedure.
+///
+/// `privilege` is the name the privilege is granted by, as in `GRANT READ_FILE TO user`. The call is refused, before
+/// the procedure runs, for a user who does not hold every privilege added here. Add what the procedure needs whatever
+/// its arguments are; when the need depends on them, check with mgp_has_privilege instead.
+///
+/// Reading a file or URL of the caller's choosing needs READ_FILE, as LOAD CSV does. Writing or deleting such a file
+/// needs MODULE_WRITE, because the path can name a query module.
+///
+/// Return mgp_error::MGP_ERROR_UNABLE_TO_ALLOCATE if unable to allocate memory for the privilege.
+/// Return mgp_error::MGP_ERROR_INVALID_ARGUMENT if `privilege` is not the name of a privilege.
+enum mgp_error mgp_proc_add_required_privilege(struct mgp_proc *proc, const char *privilege);
+
 /// Log a message on a certain level.
 enum mgp_error mgp_log(enum mgp_log_level log_level, const char *output);
 ///@}
@@ -1984,6 +1997,15 @@ enum mgp_error mgp_log(enum mgp_log_level log_level, const char *output);
 /// this mechanism is purely cooperative and depends on the procedure doing the
 /// checking and aborting on its own.
 int mgp_must_abort(struct mgp_graph *graph);
+
+/// Result is non-zero if the user the query runs as holds `privilege`, named as in `GRANT READ_FILE TO user`.
+///
+/// For a procedure that reaches outside the database only for some of its arguments, such as an export that writes a
+/// file only when given a path. One that always does should declare it with mgp_proc_add_required_privilege, which
+/// refuses the call before the procedure runs.
+///
+/// Return mgp_error::MGP_ERROR_INVALID_ARGUMENT if `privilege` is not the name of a privilege.
+enum mgp_error mgp_has_privilege(struct mgp_graph *graph, const char *privilege, int *result);
 
 /// @}
 

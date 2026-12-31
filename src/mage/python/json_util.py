@@ -81,7 +81,7 @@ def from_json_list(json_str: mgp.Nullable[str]):
     return value
 
 
-@mgp.read_proc
+@mgp.read_proc(required_privileges=["READ_FILE"])
 def load_from_path(ctx: mgp.ProcCtx, path: str) -> mgp.Record(objects=mgp.List[object]):
     file = Path(path)
     if file.exists():
@@ -112,7 +112,7 @@ def load_from_str(ctx: mgp.ProcCtx, json_str: str) -> mgp.Record(objects=mgp.Lis
     return mgp.Record(objects=objects)
 
 
-@mgp.read_proc
+@mgp.read_proc(required_privileges=["READ_FILE"])
 def load_from_url(ctx: mgp.ProcCtx, url: str) -> mgp.Record(objects=mgp.List[object]):
     request = Request(url)
     request.add_header("User-Agent", "MAGE module")

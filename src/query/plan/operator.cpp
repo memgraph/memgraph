@@ -9902,6 +9902,10 @@ class CallProcedureCursor : public Cursor {
       if (!has_accessor && proc_->info.graph_access != GraphAccess::None) {
         throw QueryRuntimeException("The procedure named '{}' requires graph access.", self_->procedure_name_);
       }
+      if (!procedure::IsAuthorized(context.user_or_role.get(), proc_->info.required_privileges, context.db_accessor)) {
+        throw QueryRuntimeException("The procedure named '{}' requires privileges the user does not hold.",
+                                    self_->procedure_name_);
+      }
       const auto storage_mode =
           has_accessor ? context.db_accessor->GetStorageMode() : storage::StorageMode::IN_MEMORY_TRANSACTIONAL;
       result_.is_transactional = storage::IsTransactional(storage_mode);

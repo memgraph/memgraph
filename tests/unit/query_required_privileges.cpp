@@ -252,6 +252,14 @@ TEST_F(TestPrivilegeExtractor, ShowVersion) {
 
 TEST_F(TestPrivilegeExtractor, CallProcedureQuery) {
   {
+    auto *query = QUERY(SINGLE_QUERY(CALL_PROCEDURE("mg.load_all")));
+    EXPECT_THAT(GetRequiredPrivileges(query), UnorderedElementsAre(AuthQuery::Privilege::MODULE_WRITE));
+  }
+  {
+    auto *query = QUERY(SINGLE_QUERY(CALL_PROCEDURE("mg.load", {LITERAL("some_name")})));
+    EXPECT_THAT(GetRequiredPrivileges(query), UnorderedElementsAre(AuthQuery::Privilege::MODULE_WRITE));
+  }
+  {
     auto *query = QUERY(SINGLE_QUERY(CALL_PROCEDURE("mg.get_module_files")));
     EXPECT_THAT(GetRequiredPrivileges(query), UnorderedElementsAre(AuthQuery::Privilege::MODULE_READ));
   }

@@ -27,7 +27,8 @@ extern "C" int mgp_init_module(mgp_module *module, mgp_memory *memory) {
                       },
                       {mgp::Return(CsvUtils::kArgumentDeleteCsvFile1, mgp::Type::String)},
                       module,
-                      memory);
+                      memory,
+                      {CsvUtils::kRequiredPrivilege});
     mgp::AddProcedure(CsvUtils::DeleteCsvFile,
                       CsvUtils::kProcedureDeleteCsvFile,
                       mgp::ProcedureType::Read,
@@ -36,7 +37,8 @@ extern "C" int mgp_init_module(mgp_module *module, mgp_memory *memory) {
                       },
                       {},
                       module,
-                      memory);
+                      memory,
+                      {CsvUtils::kRequiredPrivilege});
   } catch (const std::exception &e) {
     return 1;
   }

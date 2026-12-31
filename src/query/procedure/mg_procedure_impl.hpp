@@ -19,6 +19,7 @@
 #include <memory>
 #include <optional>
 #include <ostream>
+#include <vector>
 
 #include "integrations/kafka/consumer.hpp"
 #include "integrations/pulsar/consumer.hpp"
@@ -837,6 +838,8 @@ struct mgp_graph {
   // `ctx` field is out of place here.
   memgraph::query::ExecutionContext *ctx;
   memgraph::storage::StorageMode storage_mode;
+  /// Who a function is evaluated for. A function is handed no `ctx`, so its caller travels here instead.
+  const memgraph::query::QueryUserOrRole *user_or_role{nullptr};
 
   /// Null for the graph handed to a procedure that declared it needs none.
   [[nodiscard]] memgraph::query::DbAccessor *TryGetImpl() const {
@@ -863,6 +866,11 @@ struct mgp_graph {
     if (TryGetImpl() == nullptr) [[unlikely]] {
       throw std::logic_error{"Procedure reached for the graph, but it declared that it needs none."};
     }
+  }
+
+  /// Whoever the query runs as, or null where nobody was carried this far.
+  [[nodiscard]] const memgraph::query::QueryUserOrRole *UserOrRole() const {
+    return ctx != nullptr ? ctx->user_or_role.get() : user_or_role;
   }
 
   /// A stand-in for the graph a procedure declared it does not need, so that one can run with no storage
@@ -930,6 +938,7 @@ struct mgp_func_result {
 struct mgp_func_context {
   memgraph::query::DbAccessor *impl;
   memgraph::storage::View view;
+  const memgraph::query::QueryUserOrRole *user_or_role{nullptr};
 };
 
 struct mgp_properties_iterator {
@@ -1084,7 +1093,7 @@ struct mgp_type {
 struct ProcedureInfo {
   memgraph::query::GraphAccess graph_access{memgraph::query::GraphAccess::Read};
   bool is_batched{false};
-  std::optional<memgraph::query::AuthQuery::Privilege> required_privilege = std::nullopt;
+  std::vector<memgraph::query::AuthQuery::Privilege> required_privileges{};
 };
 
 struct mgp_proc {
@@ -1314,6 +1323,10 @@ void PrintProcSignature(const mgp_proc &, std::ostream *);
 void PrintFuncSignature(const mgp_func &, std::ostream &);
 
 bool IsValidIdentifierName(const char *name);
+
+/// Whether `user` holds every one of `privileges` on the database `dba` is on.
+bool IsAuthorized(const QueryUserOrRole *user, const std::vector<AuthQuery::Privilege> &privileges,
+                  const DbAccessor *dba);
 
 }  // namespace memgraph::query::procedure
 
