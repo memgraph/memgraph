@@ -1,0 +1,10 @@
+query: >
+  MATCH (n:Node)-[r]->(m)
+  WHERE n.id IS NULL
+  RETURN n.name AS from_name, type(r) AS type, properties(r) AS props, m.name AS to_name;
+
+output:
+  - from_name: "A"
+    type: "REL"
+    props: {w: 1}
+    to_name: "B"
