@@ -1,0 +1,7 @@
+query: >
+  MATCH (a:Node {id: 'a'})
+  CALL refactor.clone_subgraph([a], [], {skipProperties: ['id', null]})
+  YIELD output
+  RETURN output;
+
+exception_contains: "The skipProperties configuration entry must be a list of strings."

@@ -13,35 +13,37 @@
 
 #include "algorithm/refactor.hpp"
 
+namespace {
+void AddResults(mgp_proc *proc, mgp_type *output_type) {
+  mgp::proc_add_result(proc, Refactor::kResultInput, mgp::type_int());
+  mgp::proc_add_result(proc, Refactor::kResultOutput, output_type);
+  mgp::proc_add_result(proc, Refactor::kResultError, mgp::type_nullable(mgp::type_string()));
+}
+}  // namespace
+
 extern "C" int mgp_init_module(struct mgp_module *module, struct mgp_memory *memory) {
   try {
     const mgp::MemoryDispatcherGuard guard{memory};
 
-    AddProcedure(Refactor::From,
-                 Refactor::kProcedureFrom,
-                 mgp::ProcedureType::Write,
-                 {mgp::Parameter(Refactor::kFromArg1, mgp::Type::Relationship),
-                  mgp::Parameter(Refactor::kFromArg2, mgp::Type::Node),
-                  mgp::Parameter(Refactor::kFromArg3, mgp::Type::Map, mgp::Value(mgp::Map{}))},
-                 {mgp::Return(Refactor::kFromResult, mgp::Type::Relationship),
-                  mgp::Return(Refactor::kFromResultInput, mgp::Type::Int),
-                  mgp::Return(Refactor::kFromResultOutput, mgp::Type::Relationship),
-                  mgp::Return(Refactor::kFromResultError, mgp::Type::String)},
-                 module,
-                 memory);
-
-    AddProcedure(Refactor::To,
-                 Refactor::kProcedureTo,
-                 mgp::ProcedureType::Write,
-                 {mgp::Parameter(Refactor::kToArg1, mgp::Type::Relationship),
-                  mgp::Parameter(Refactor::kToArg2, mgp::Type::Node),
-                  mgp::Parameter(Refactor::kToArg3, mgp::Type::Map, mgp::Value(mgp::Map{}))},
-                 {mgp::Return(Refactor::kToResult, mgp::Type::Relationship),
-                  mgp::Return(Refactor::kToResultInput, mgp::Type::Int),
-                  mgp::Return(Refactor::kToResultOutput, mgp::Type::Relationship),
-                  mgp::Return(Refactor::kToResultError, mgp::Type::String)},
-                 module,
-                 memory);
+    // mgp::AddProcedure cannot declare a nullable result, so procedures that need one use the C API.
+    {
+      auto *proc = mgp::module_add_write_procedure(module, Refactor::kProcedureFrom, Refactor::From);
+      const auto default_config = mgp::Value(mgp::Map{});
+      mgp::proc_add_arg(proc, Refactor::kFromArg1, mgp::type_relationship());
+      mgp::proc_add_arg(proc, Refactor::kFromArg2, mgp::type_node());
+      mgp::proc_add_opt_arg(proc, Refactor::kFromArg3, mgp::type_map(), default_config.ptr());
+      mgp::proc_add_result(proc, Refactor::kFromResult, mgp::type_nullable(mgp::type_relationship()));
+      AddResults(proc, mgp::type_nullable(mgp::type_relationship()));
+    }
+    {
+      auto *proc = mgp::module_add_write_procedure(module, Refactor::kProcedureTo, Refactor::To);
+      const auto default_config = mgp::Value(mgp::Map{});
+      mgp::proc_add_arg(proc, Refactor::kToArg1, mgp::type_relationship());
+      mgp::proc_add_arg(proc, Refactor::kToArg2, mgp::type_node());
+      mgp::proc_add_opt_arg(proc, Refactor::kToArg3, mgp::type_map(), default_config.ptr());
+      mgp::proc_add_result(proc, Refactor::kToResult, mgp::type_nullable(mgp::type_relationship()));
+      AddResults(proc, mgp::type_nullable(mgp::type_relationship()));
+    }
 
     AddProcedure(
         Refactor::Categorize,
@@ -60,44 +62,33 @@ extern "C" int mgp_init_module(struct mgp_module *module, struct mgp_memory *mem
         module,
         memory);
 
-    AddProcedure(
-        Refactor::CloneNodes,
-        Refactor::kProcedureCloneNodes,
-        mgp::ProcedureType::Write,
-        {mgp::Parameter(Refactor::kArgumentsNodesToClone, {mgp::Type::List, mgp::Type::Node}),
-         mgp::Parameter(Refactor::kArgumentsCloneRels, mgp::Type::Bool, false),
-         mgp::Parameter(
-             Refactor::kArgumentsSkipPropClone, {mgp::Type::List, mgp::Type::String}, mgp::Value(mgp::List{}))},
-        {mgp::Return(Refactor::kResultClonedNodeId, mgp::Type::Int),
-         mgp::Return(Refactor::kResultNewNode, mgp::Type::Node),
-         mgp::Return(Refactor::kResultCloneNodeError, mgp::Type::String)},
-        module,
-        memory);
-
-    AddProcedure(
-        Refactor::CloneSubgraphFromPaths,
-        Refactor::kProcedureCSFP,
-        mgp::ProcedureType::Write,
-        {mgp::Parameter(Refactor::kArgumentsPath, {mgp::Type::List, mgp::Type::Path}),
-         mgp::Parameter(Refactor::kArgumentsConfigMap, {mgp::Type::Map, mgp::Type::Any}, mgp::Value(mgp::Map{}))},
-        {mgp::Return(Refactor::kResultClonedNodeId, mgp::Type::Int),
-         mgp::Return(Refactor::kResultNewNode, mgp::Type::Node),
-         mgp::Return(Refactor::kResultCloneNodeError, mgp::Type::String)},
-        module,
-        memory);
-
-    AddProcedure(
-        Refactor::CloneSubgraph,
-        Refactor::kProcedureCloneSubgraph,
-        mgp::ProcedureType::Write,
-        {mgp::Parameter(Refactor::kArgumentsNodes, {mgp::Type::List, mgp::Type::Node}),
-         mgp::Parameter(Refactor::kArgumentsRels, {mgp::Type::List, mgp::Type::Relationship}, mgp::Value(mgp::List())),
-         mgp::Parameter(Refactor::kArgumentsConfigMap, {mgp::Type::Map, mgp::Type::Any}, mgp::Value(mgp::Map{}))},
-        {mgp::Return(Refactor::kResultClonedNodeId, mgp::Type::Int),
-         mgp::Return(Refactor::kResultNewNode, mgp::Type::Node),
-         mgp::Return(Refactor::kResultCloneNodeError, mgp::Type::String)},
-        module,
-        memory);
+    {
+      auto *proc = mgp::module_add_write_procedure(module, Refactor::kProcedureCloneNodes, Refactor::CloneNodes);
+      const auto default_clone_rels = mgp::Value(false);
+      const auto default_skip_props = mgp::Value(mgp::List{});
+      mgp::proc_add_arg(proc, Refactor::kArgumentsNodesToClone, mgp::type_list(mgp::type_node()));
+      mgp::proc_add_opt_arg(proc, Refactor::kArgumentsCloneRels, mgp::type_bool(), default_clone_rels.ptr());
+      mgp::proc_add_opt_arg(
+          proc, Refactor::kArgumentsSkipPropClone, mgp::type_list(mgp::type_string()), default_skip_props.ptr());
+      AddResults(proc, mgp::type_node());
+    }
+    {
+      auto *proc = mgp::module_add_write_procedure(module, Refactor::kProcedureCSFP, Refactor::CloneSubgraphFromPaths);
+      const auto default_config = mgp::Value(mgp::Map{});
+      mgp::proc_add_arg(proc, Refactor::kArgumentsPath, mgp::type_list(mgp::type_path()));
+      mgp::proc_add_opt_arg(proc, Refactor::kArgumentsConfigMap, mgp::type_map(), default_config.ptr());
+      AddResults(proc, mgp::type_node());
+    }
+    {
+      auto *proc = mgp::module_add_write_procedure(module, Refactor::kProcedureCloneSubgraph, Refactor::CloneSubgraph);
+      const auto default_rels = mgp::Value(mgp::List{});
+      const auto default_config = mgp::Value(mgp::Map{});
+      mgp::proc_add_arg(proc, Refactor::kArgumentsNodes, mgp::type_list(mgp::type_node()));
+      mgp::proc_add_opt_arg(
+          proc, Refactor::kArgumentsRels, mgp::type_list(mgp::type_relationship()), default_rels.ptr());
+      mgp::proc_add_opt_arg(proc, Refactor::kArgumentsConfigMap, mgp::type_map(), default_config.ptr());
+      AddResults(proc, mgp::type_node());
+    }
 
     AddProcedure(Refactor::RenameLabel,
                  Refactor::kProcedureRenameLabel,
@@ -119,15 +110,11 @@ extern "C" int mgp_init_module(struct mgp_module *module, struct mgp_memory *mem
                  module,
                  memory);
 
-    AddProcedure(Refactor::Invert,
-                 std::string(Refactor::kProcedureInvert),
-                 mgp::ProcedureType::Write,
-                 {mgp::Parameter(std::string(Refactor::kArgumentRelationship), mgp::Type::Any)},
-                 {mgp::Return(std::string(Refactor::kResultIdInvert), mgp::Type::Int),
-                  mgp::Return(std::string(Refactor::kResultRelationshipInvert), mgp::Type::Relationship),
-                  mgp::Return(std::string(Refactor::kResultErrorInvert), mgp::Type::String)},
-                 module,
-                 memory);
+    {
+      auto *proc = mgp::module_add_write_procedure(module, Refactor::kProcedureInvert, Refactor::Invert);
+      mgp::proc_add_arg(proc, Refactor::kArgumentRelationship, mgp::type_any());
+      AddResults(proc, mgp::type_relationship());
+    }
 
     AddProcedure(Refactor::CollapseNode,
                  std::string(Refactor::kProcedureCollapseNode),
@@ -150,18 +137,14 @@ extern "C" int mgp_init_module(struct mgp_module *module, struct mgp_memory *mem
                  module,
                  memory);
 
-    AddProcedure(Refactor::ExtractNode,
-                 Refactor::kProcedureExtractNode,
-                 mgp::ProcedureType::Write,
-                 {mgp::Parameter(Refactor::kExtractNodeArg1, mgp::Type::Any),
-                  mgp::Parameter(Refactor::kExtractNodeArg2, {mgp::Type::List, mgp::Type::String}),
-                  mgp::Parameter(Refactor::kExtractNodeArg3, mgp::Type::String),
-                  mgp::Parameter(Refactor::kExtractNodeArg4, mgp::Type::String)},
-                 {mgp::Return(Refactor::kResultExtractNode1, mgp::Type::Int),
-                  mgp::Return(Refactor::kResultExtractNode2, mgp::Type::Node),
-                  mgp::Return(Refactor::kResultExtractNode3, mgp::Type::String)},
-                 module,
-                 memory);
+    {
+      auto *proc = mgp::module_add_write_procedure(module, Refactor::kProcedureExtractNode, Refactor::ExtractNode);
+      mgp::proc_add_arg(proc, Refactor::kExtractNodeArg1, mgp::type_any());
+      mgp::proc_add_arg(proc, Refactor::kExtractNodeArg2, mgp::type_list(mgp::type_string()));
+      mgp::proc_add_arg(proc, Refactor::kExtractNodeArg3, mgp::type_string());
+      mgp::proc_add_arg(proc, Refactor::kExtractNodeArg4, mgp::type_string());
+      AddResults(proc, mgp::type_node());
+    }
 
     AddProcedure(Refactor::NormalizeAsBoolean,
                  Refactor::kProcedureNormalizeAsBoolean,
