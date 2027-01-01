@@ -862,6 +862,12 @@ TEST_F(VersioningReadTest, SubgraphExpansionOnABranchFollowsTheBranchAndTheSubgr
         mq::SubgraphVertexAccessor const subgraph_hub{vertex, &graph};
         EXPECT_EQ(EdgeGids(subgraph_hub.OutEdges(ms::View::NEW)->edges),
                   (std::vector<int64_t>{rows[0][0], native_accessor->Gid().AsInt()}));
+        auto const base_only = subgraph_hub.OutEdges(ms::View::NEW, {Main()->NameToEdgeType("R")});
+        ASSERT_TRUE(base_only.has_value());
+        EXPECT_EQ(EdgeGids(base_only->edges), (std::vector<int64_t>{rows[0][0]}));
+        auto const native_only = subgraph_hub.OutEdges(ms::View::NEW, {native_accessor->EdgeType()});
+        ASSERT_TRUE(native_only.has_value());
+        EXPECT_EQ(EdgeGids(native_only->edges), (std::vector<int64_t>{native_accessor->Gid().AsInt()}));
 
         auto const in_of = [&](const mq::VertexAccessor &v) {
           return EdgeGids(mq::SubgraphVertexAccessor{v, &graph}.InEdges(ms::View::NEW)->edges);
@@ -1495,6 +1501,10 @@ TEST_F(VersioningReadTest, SubgraphAdjacencyOnBranchIncludesNativeInEdgesAndBran
     for (auto const &edge : in_edges) types.push_back(dba.EdgeTypeToName(edge.EdgeType()));
     std::ranges::sort(types);
     EXPECT_EQ(types, (std::vector<std::string>{"R2", "R3"}));
+    auto const native_only = sc.InEdges(ms::View::NEW, {dba.NameToEdgeType("R3")});
+    ASSERT_TRUE(native_only.has_value());
+    ASSERT_EQ(native_only->edges.size(), 1U);
+    EXPECT_EQ(native_only->edges[0].From().Gid().AsInt(), b_gid);
 
     mq::SubgraphVertexAccessor const sa{by_name.at("a"), &full};
     auto const out_edges = sa.OutEdges(ms::View::NEW)->edges;
